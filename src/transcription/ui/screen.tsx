@@ -3,6 +3,7 @@ import { t } from '../../services/i18nService';
 import { appState, mutate, navigate } from '../../store';
 import { GearIcon, ExternalLinkIcon, ResetIcon, UploadIcon, CloudUpIcon, TrashIcon } from '../../components/icons';
 import { downloadIcon } from '../../components/playbackIcons';
+import { hasLibrary } from '../../services/pageMode';
 import { alertModal, confirmModal } from '../../components/modal';
 import type { ContextMenuEntry } from '../../components/contextMenu';
 import { mountScoreViewer, type ScoreViewer } from '../../components/scoreViewer';
@@ -331,14 +332,14 @@ export function TranscriptionScreen({ id }: { id: string }) {
   const Icon = SOURCE_ICON[record.source];
   const fileName = `${sanitizeFileBase(record.name) || 'transcription'}.abc`;
   const audioIcon = <span class="flex items-center" dangerouslySetInnerHTML={{ __html: downloadIcon(14) }} />;
-  // The analysis's order (SessionSummary's title menu): the export first,
-  // with its icon; then the two that replace what is written, as re-analysing
+  // The analysis's order (SessionSummary's title menu), the export aside: it
+  // is a button under the score since 2026-11-28 (the user: "le plus
+  // important", and hidden in here). First the two that replace what is written, as re-analysing
   // is — its icon, not red, asked first, the question not red either: nothing
   // is deleted (2026-11-28, the user); then the score's own; then, under a
   // heading, what can be done with the recording — the analysis's section,
   // only what applies NOW (2026-11-28, the user), the two deletions red.
   const menu: ContextMenuEntry[] = [
-    { label: t('transcription.menu.export'), icon: <UploadIcon size={14} />, onClick: () => showExportAbcModal(viewerRef.current?.pendingText() ?? currentAbc(record), fileName) },
     ...(corrected ? [{ label: t('transcription.menu.revert'), icon: <ResetIcon size={14} />, onClick: () => confirmModal(
       t('transcription.menu.revert'), t('transcription.revert.message'), t('transcription.revert.confirm'),
       () => { dropPending.current = true; void revertToDraft(id).then(() => setEpoch(e => e + 1)); },
@@ -419,11 +420,28 @@ export function TranscriptionScreen({ id }: { id: string }) {
         <div ref={hostRef} />
       </div>
 
-      {/* One way into the cards, a new one or an existing one (cardModals.tsx
-          — 2026-11-28, the user: a button saved). */}
-      <button type="button" class="btn-primary w-full justify-center shrink-0" data-tour="transcription-to-card" onClick={() => leave(() => showAddToCard(record))}>
-        {t('transcription.toCard.add')}
-      </button>
+      {/* What a transcription is for, under it: the .abc out — a file or the
+          clipboard, the edit on screen included — and one way into the cards,
+          a new one or an existing one (cardModals.tsx). The export alone, and
+          primary, without a library (the standalone page): no card to add to.
+          Side by side when both fit on one line, one under the other else —
+          never a label cut in two (a phone at 125 %, 2026-11-28). */}
+      <div class="flex flex-wrap gap-2 shrink-0">
+        <button
+          type="button"
+          class={`${hasLibrary() ? 'btn-outline' : 'btn-primary'} grow basis-40 whitespace-nowrap inline-flex items-center justify-center gap-1.5`}
+          data-tour="transcription-export"
+          onClick={() => showExportAbcModal(viewerRef.current?.pendingText() ?? currentAbc(record), fileName)}
+        >
+          <UploadIcon size={14} />
+          {t('transcription.menu.export')}
+        </button>
+        {hasLibrary() && (
+          <button type="button" class="btn-primary grow basis-40 whitespace-nowrap inline-flex items-center justify-center" data-tour="transcription-to-card" onClick={() => leave(() => showAddToCard(record))}>
+            {t('transcription.toCard.add')}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

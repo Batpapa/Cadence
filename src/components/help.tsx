@@ -237,8 +237,8 @@ function getInfoContent(ctx: AppContext): { title: string; sections: HelpSection
         return {
           title: t('help.context.transcriptionPage'),
           sections: [
-            { style: 'definition', heading: t('help.transcription.score.heading'), items: [t('help.transcription.score.1'), t('help.transcription.score.2'), t('help.transcription.score.4')] },
-            { style: 'logic',      heading: t('help.transcription.menu.heading'),  items: [t('help.transcription.menu.1'), t('help.transcription.menu.2'), t('help.transcription.menu.3')] },
+            { style: 'definition', heading: t('help.transcription.score.heading'), items: [t('help.transcription.score.1'), t('help.transcription.score.2'), t('help.transcription.score.5'), t('help.transcription.score.4')] },
+            { style: 'logic',      heading: t('help.transcription.menu.heading'),  items: [t('help.transcription.menu.2'), t('help.transcription.menu.3')] },
             { style: 'logic',      heading: t('help.transcription.cards.heading'), items: [t('help.transcription.score.3'), t('help.transcription.cards.2')] },
           ],
         };

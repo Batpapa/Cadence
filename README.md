@@ -44,16 +44,19 @@ first; this is what it adds for trad musicians.
   recordings, Cadence can rank them by how well they match.
 - **Play-along** — through the microphone, the score follows what you play, and suggests another version of the tune
   if it fits what you play better.
+- **Transcription** — a recording of a tune written out as ABC sheet music, entirely on-device: listen to it under
+  the score, correct it, export the .abc or make a card of it.
 - **Tune analyser** — record a session live, or import a recording (audio or video, up to several hours), and Cadence
   recognises which tunes and sets are played and when — entirely on-device. Edit the boundaries, see each tune's
   tempo, clip extracts straight onto cards, export the list as CSV, back a live recording up to Drive as it goes. On
   Android it can also listen to what the phone itself is playing.
 - **Trending** — which tunes are rising in TheSession members' tunebooks, corrected for the site's own growth.
 
-Both modules can be tried without an account:
+These three modules can be tried without an account:
+**[Transcription](https://batpapa.github.io/Cadence/Transcription/)** ·
 **[Tune analyser](https://batpapa.github.io/Cadence/TuneAnalyser/)** ·
-**[Trending](https://batpapa.github.io/Cadence/Trending/)** — nothing is kept, and finished analyses can be carried
-into the app.
+**[Trending](https://batpapa.github.io/Cadence/Trending/)** — nothing is kept, and finished transcriptions and
+analyses can be carried into the app.
 
 ## Tech stack
 

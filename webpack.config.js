@@ -15,8 +15,8 @@ const TEMPLATE = './src/index.html';
 const EMBED_ENTRY = 'thesessionEmbed';
 const EMBED_PAGE = 'TuneAnalyser/thesession-embed/index.html';
 
-/** The standalone pages (src/standalone/, 2026-10-26): two of the app's
- *  modules for using once, one folder down from the app, their bundles at the
+/** The standalone pages (src/standalone/, 2026-10-26; Transcription/ since
+ *  2026-11-28): the app's modules for using once, one folder down from the app, their bundles at the
  *  root beside the rest as the widget's are. */
 const STANDALONE = [
   {
@@ -28,6 +28,11 @@ const STANDALONE = [
     entry: 'standaloneTrending', file: 'standalone-trending', src: './src/standalone/trending.tsx', page: 'Trending/index.html',
     title: 'Trending tunes — Cadence',
     description: "The tunes gaining ground on The Session, week by week, from its members' tunebooks.",
+  },
+  {
+    entry: 'standaloneTranscription', file: 'standalone-transcription', src: './src/standalone/transcription.tsx', page: 'Transcription/index.html',
+    title: 'Transcription — Cadence',
+    description: 'Turn a recording of a tune into ABC sheet music, to listen to, correct and export. Free, nothing to sign up for.',
   },
 ];
 

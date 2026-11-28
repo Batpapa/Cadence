@@ -1,5 +1,4 @@
 import './styles.css';
-import 'abcjs/abcjs-audio.css';
 import { initDb, loadUser, saveUser, getAllUserIds, loadAllUsers, getLastUserId, setLastUserId, touchUserOrder } from './db';
 import { markBootSettled } from './bootSettled';
 import { emptyState } from './services/migration';
@@ -33,6 +32,7 @@ import { getContext } from './store';
 import { anyOverlayOpen, closeTopOverlay } from './components/overlayStack';
 import { isNative } from './native/platform';
 import { importStagedAnalyses, hasStagedAnalyses } from './services/standaloneHandoff';
+import { importStagedTranscriptions, hasStagedTranscriptions } from './services/transcriptionHandoff';
 import { showUsageChoiceModal } from './components/usageChoice';
 import { showRecoveryScreen } from './recoveryScreen';
 import type { User } from './types';
@@ -124,7 +124,9 @@ async function openBrandNewUser(user: User, root: HTMLElement): Promise<void> {
   // Asked BEFORE finishBoot, which takes the standalone analyser's waiting
   // analyses in: someone bringing those has answered already — their import
   // switches the extension on, and "Default" would then hide them.
-  const broughtAnalyses = await hasStagedAnalyses().catch(() => false);
+  // The standalone transcriber's the same (transcriptionHandoff.ts).
+  const broughtAnalyses = await hasStagedAnalyses().catch(() => false)
+    || await hasStagedTranscriptions().catch(() => false);
   finishBoot(root);
   // What the new user is here for, then the tour of the interface — once
   // answered, not over the question (2026-10-27: the walkthrough replaced the
@@ -451,6 +453,8 @@ function finishBoot(root: HTMLElement): void {
   // Analyses carried over from the standalone analyser, if its "sign in to
   // keep them" was used (standaloneHandoff.ts): into this user's analyser.
   void importStagedAnalyses(getContext());
+  // …and the standalone transcriber's, into its module (transcriptionHandoff.ts).
+  void importStagedTranscriptions(getContext()).catch(e => console.warn('[transcription] could not take in the transcriptions of the standalone page', e));
 
   // Alt+← / Alt+→ used to be handled here. Removed on 2026-09-10: they are
   // the browser's OWN shortcut for back and forward, and since the history

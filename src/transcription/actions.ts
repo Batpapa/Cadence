@@ -22,10 +22,11 @@ export function wholeTune(abc: string, title: string): string {
  *  the record that names it — a recording's rule everywhere in this app (a
  *  record never points at bytes that were not written). Filed in `folderId`
  *  when it still exists (the one on screen when the recording was chosen), at
- *  the root else. Its id. */
-export async function addTranscription(record: Omit<TranscriptionRecord, 'id'>, audio: Blob, folderId: string | null = null): Promise<string> {
+ *  the root else. Its id. No recording (null) only for one brought from the
+ *  standalone page whose recording was deleted there (transcriptionHandoff.ts). */
+export async function addTranscription(record: Omit<TranscriptionRecord, 'id'>, audio: Blob | null, folderId: string | null = null): Promise<string> {
   const id = generateId();
-  await putTranscriptionAudio(id, audio);
+  if (audio) await putTranscriptionAudio(id, audio);
   await mutate(s => {
     editTranscriptionModule(s, m => { m.transcriptions[id] = { ...record, id }; });
     // a folder only: the root needs no entry (an id in no folder is at the root)
@@ -34,6 +35,7 @@ export async function addTranscription(record: Omit<TranscriptionRecord, 'id'>, 
   // Then to Drive, as the module's settings say — once the record is written,
   // which the retries look for (companionAudio.ts). Never in the way: a copy
   // that fails is tried again, and the recording is here meanwhile.
+  if (!audio) return id;
   void refreshStorageEstimate();
   void transcriptionAudio.queueUpload(id).catch(e => console.warn('[transcription] could not queue the copy to Drive', e));
   return id;

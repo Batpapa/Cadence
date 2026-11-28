@@ -23,7 +23,7 @@ const DEVICE_KEYS = new Set([
   'cadence_keep_recordings', 'cadence_play_along_offset_ms',
   // Keyed by a recording's or a page's own id (UUIDs), not by a user.
   'cadence_live_backup_discarded', 'cadence_recovery_attempt:', 'cadence_finder_runs:',
-  'cadence_standalone_analyser_left',
+  'cadence_standalone_analyser_left', 'cadence_standalone_transcription_left',
 ]);
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));

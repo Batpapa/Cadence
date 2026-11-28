@@ -560,6 +560,7 @@ export const SCENARIOS: ReadonlyArray<Scenario> = [
         { target: 'abc-tabs', titleKey: 'walkthrough.transcription.faces.title', textKey: 'walkthrough.transcription.faces.text', available: hasOne },
         { target: 'abc-sources', optional: true, titleKey: 'walkthrough.transcription.sync.title', textKey: 'walkthrough.transcription.sync.text', available: hasOne },
         { target: 'summary-audio', titleKey: 'walkthrough.transcription.menu.title', textKey: 'walkthrough.transcription.menu.text', available: hasOne },
+        { target: 'transcription-export', titleKey: 'walkthrough.transcription.export.title', textKey: 'walkthrough.transcription.export.text', available: hasOne },
         { target: 'transcription-to-card', titleKey: 'walkthrough.transcription.toCard.title', textKey: 'walkthrough.transcription.toCard.text', available: hasOne },
       ];
     },

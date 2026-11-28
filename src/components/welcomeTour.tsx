@@ -1,15 +1,17 @@
 import type { ComponentChildren } from 'preact';
 import { t } from '../services/i18nService';
-import { FolderIcon, DeckIcon, MusicNoteIcon, ModulesIcon, WaveformIcon, TrendIcon, ArrowRightIcon, MicIcon, PlayIcon, VideoIcon } from './icons';
+import { FolderIcon, DeckIcon, MusicNoteIcon, ModulesIcon, WaveformIcon, TrendIcon, ArrowRightIcon, MicIcon, PlayIcon, VideoIcon, TranscribeIcon } from './icons';
 
 // ── What Cadence does, on the welcome screen (2026-10-26) ────────────────────
-// Two sections under the user list, as tiles of uneven sizes ("bento", picked
-// from mockups): the core first — organising, reviewing, sharing — since
-// Cadence is for anything worth remembering; then Irish trad, the TheSession
-// connection, the score that follows the music (audio sync and play-along,
-// 2026-11-05) and the two modules that open without an account (their
-// standalone pages, TuneAnalyser/ and Trending/). Those two are the only links
-// and the only tinted tiles, so that what can be clicked shows at a glance.
+// Three sections under the user list, as tiles of uneven sizes ("bento",
+// picked from mockups): the core first — organising, reviewing, sharing —
+// since Cadence is for anything worth remembering; then music (2026-11-28):
+// the score that follows the music (audio sync and play-along, 2026-11-05)
+// and the Transcription module; then Irish trad, the TheSession connection
+// and its two modules. The modules open without an account (their standalone
+// pages, Transcription/, TuneAnalyser/ and Trending/); they are the only
+// links and the only tinted tiles, so that what can be clicked shows at a
+// glance, each section's announced by the ⊞ line (ModulesHint).
 //
 // The pictures are drawings of the app, not screenshots: the same icons, the
 // knowledge bar's four colours, a forgetting curve. Examples ("Reels", the
@@ -25,6 +27,7 @@ import { FolderIcon, DeckIcon, MusicNoteIcon, ModulesIcon, WaveformIcon, TrendIc
 /** Relative to the app, which sits at the site's root. */
 const ANALYSER_URL = 'TuneAnalyser/';
 const TRENDING_URL = 'Trending/';
+const TRANSCRIPTION_URL = 'Transcription/';
 
 /** A waveform's bars, one path each: a drawing, the same every time. */
 function waveBars(bars: number, step: number, mid: number, amp: number): string[] {
@@ -36,6 +39,8 @@ function waveBars(bars: number, step: number, mid: number, amp: number): string[
   return out;
 }
 const MODULE_WAVE = waveBars(34, 4, 15, 18).join('');
+/** The Transcription tile's sound, before its score. */
+const SCORE_WAVE = waveBars(29, 4, 17, 18).join('');
 
 /** The "follows" tile's sound under its score: the bars left of the cursor
  *  (x = 62, the fourth note) are the part already heard. */
@@ -204,13 +209,15 @@ function FollowWay({ icon, name, text }: { icon: ComponentChildren; name: string
  *  2026-11-11). The tint and the frame are layers under the content, an
  *  opacity on a layer rather than an alpha on the colour, which a CSS
  *  variable does not take (color-mix would, but not on iOS 15.4). */
-function ModuleTile({ href, icon, name, text, picture }: {
+function ModuleTile({ href, icon, name, text, picture, wide }: {
   href: string; icon: ComponentChildren; name: string; text: string; picture: ComponentChildren;
+  /** Across both columns: a section's only module. */
+  wide?: boolean;
 }) {
   return (
     <a
       href={href}
-      class="group relative isolate flex flex-col gap-1.5 min-h-[196px] rounded-[18px] p-3.5 bg-surface text-primary no-underline" // ui-ok: Vitrine register (18 px tiles)
+      class={`${wide ? 'col-span-2 min-h-[164px]' : 'min-h-[196px]'} group relative isolate flex flex-col gap-1.5 rounded-[18px] p-3.5 bg-surface text-primary no-underline`} // ui-ok: Vitrine register (18 px tiles)
       title={t('welcome.tour.try')}
     >
       <span class="absolute inset-0 -z-10 rounded-[18px] bg-[color:var(--tour-brand)] opacity-[0.08]" aria-hidden="true" />{/* ui-ok: Vitrine register */}
@@ -225,6 +232,36 @@ function ModuleTile({ href, icon, name, text, picture }: {
       <TileText>{text}</TileText>
       <span class="mt-auto pt-1 text-[color:var(--tour-brand)] opacity-80" aria-hidden="true">{picture}</span>
     </a>
+  );
+}
+
+/** The ⊞ the modules sit under in the app, shown here so that it is
+ *  recognised there: before each section's modules. */
+function ModulesHint() {
+  return (
+    <div class="col-span-2 mt-1.5 flex items-center gap-2 text-xs text-muted">
+      <span class="flex text-[color:var(--tour-brand)]"><ModulesIcon size={16} /></span>
+      <span><span class="text-primary font-medium">{t('modules.title')}</span> · {t('welcome.tour.modules.hint')}</span>
+    </div>
+  );
+}
+
+/** The Transcription tile's picture: a sound, then the score written out of
+ *  it — ImportedTune's reel, its notes and beams. */
+function SoundToScore() {
+  return (
+    <svg viewBox="0 0 290 34" class="w-full max-w-[290px] h-[34px]">
+      <path d={SCORE_WAVE} stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      <path d="M124 17H148M142 11L148 17L142 23" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      <g transform="translate(168 0)">
+        <path d="M0 8H118M0 14H118M0 20H118M0 26H118M0 32H118" stroke="currentColor" stroke-opacity="0.35" stroke-width="0.8" />
+        {NOTES.map(([x, y]) => (
+          <ellipse key={x} cx={x} cy={y} rx="3.2" ry="2.3" transform={`rotate(-20 ${x} ${y})`} fill="currentColor" />
+        ))}
+        <path d="M23 22V4M37 19V4M51 16V4M65 19V4M83 13V2M97 16V2M111 22V2" stroke="currentColor" stroke-width="0.9" />
+        <path d="M23 4.5H65M83 2.5H111" stroke="currentColor" stroke-width="2.2" />
+      </g>
+    </svg>
   );
 }
 
@@ -276,15 +313,7 @@ export function WelcomeTour() {
         </Tile>
       </Section>
 
-      <Section label={t('welcome.tour.trad.label')} title={t('welcome.tour.trad.title')}>
-        <Tile wide class="flex gap-3">
-          <div class="flex-1 min-w-0 flex flex-col gap-1.5">
-            <TileTitle>{t('welcome.tour.thesession.title')}</TileTitle>
-            <TileText>{t('welcome.tour.thesession.text')}</TileText>
-          </div>
-          <ImportedTune />
-        </Tile>
-
+      <Section label={t('welcome.tour.music.label')} title={t('welcome.tour.music.title')}>
         <Tile wide class="flex gap-3">
           <div class="flex-1 min-w-0 flex flex-col gap-2">
             <TileTitle>{t('welcome.tour.follow.title')}</TileTitle>
@@ -294,12 +323,28 @@ export function WelcomeTour() {
           <FollowingScore />
         </Tile>
 
-        {/* The ⊞ the modules sit under in the app, shown here so that it is
-            recognised there. */}
-        <div class="col-span-2 mt-1.5 flex items-center gap-2 text-xs text-muted">
-          <span class="flex text-[color:var(--tour-brand)]"><ModulesIcon size={16} /></span>
-          <span><span class="text-primary font-medium">{t('modules.title')}</span> · {t('welcome.tour.modules.hint')}</span>
-        </div>
+        <ModulesHint />
+
+        <ModuleTile
+          wide
+          href={TRANSCRIPTION_URL}
+          icon={<TranscribeIcon size={18} />}
+          name={t('transcription.moduleTitle')}
+          text={t('welcome.tour.transcription.text')}
+          picture={<SoundToScore />}
+        />
+      </Section>
+
+      <Section label={t('welcome.tour.trad.label')} title={t('welcome.tour.trad.title')}>
+        <Tile wide class="flex gap-3">
+          <div class="flex-1 min-w-0 flex flex-col gap-1.5">
+            <TileTitle>{t('welcome.tour.thesession.title')}</TileTitle>
+            <TileText>{t('welcome.tour.thesession.text')}</TileText>
+          </div>
+          <ImportedTune />
+        </Tile>
+
+        <ModulesHint />
 
         <ModuleTile
           href={ANALYSER_URL}

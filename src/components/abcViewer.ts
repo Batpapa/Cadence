@@ -1,4 +1,8 @@
 import LZString from 'lz-string';
+// The play controls' own stylesheet (playControls, below), imported here
+// rather than by the app's entry: every page that shows a score gets it —
+// the standalone Transcription/ had them unstyled (2026-11-28).
+import 'abcjs/abcjs-audio.css';
 import type { AbcPaper, ScoreFace } from '../types';
 import { sanitizeEmphasisOnly } from './markdown';
 import { qualityColour, faded } from './followColour';

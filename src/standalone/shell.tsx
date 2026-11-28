@@ -6,8 +6,8 @@ import { installAction } from '../components/installOffer';
 import './shell.css';
 
 // ── The standalone pages' frame (2026-10-26) ─────────────────────────────────
-// TuneAnalyser/ and Trending/: two of the app's modules with nothing to sign
-// in to and nothing kept — for using once, from a link. Both under the same
+// TuneAnalyser/, Trending/ and Transcription/ (2026-11-28): the app's modules
+// with nothing to sign in to and nothing kept — for using once, from a link. All under the same
 // header: Cadence's mark leading to the app, the install offer, and the
 // language, theme and zoom — no module name (the module says it, and the tab's title), no second
 // link to the app (the mark is one). Each page then shows the app's own module,
@@ -18,12 +18,14 @@ const APP_URL = new URL('../', location.href).href;
 
 /** `onLanguageChange`: the language picked in the header (WelcomePrefs has
  *  already switched to it), for the page to redraw in it. */
-export function StandaloneShell({ lang, onLanguageChange, onBack, notice, scroll, children }: {
+export function StandaloneShell({ lang, onLanguageChange, onBack, backLabel, notice, scroll, children }: {
   lang: Lang;
   onLanguageChange: () => void;
   /** Shown as an arrow before the mark, when there is somewhere to go back to
    *  inside the page (an analysis, back to the list of them). */
   onBack?: () => void;
+  /** What the arrow says, when it is not "back to the analyses". */
+  backLabel?: string;
   /** A line at the foot of the screen, on every screen of the page. */
   notice?: ComponentChildren;
   /** The page scrolls as a whole (Trending), rather than inside (the analyser). */
@@ -35,7 +37,7 @@ export function StandaloneShell({ lang, onLanguageChange, onBack, notice, scroll
     <div class="sa-page">
       <header class="sa-header">
         {onBack && (
-          <button type="button" class="sa-back" title={tIn(lang, 'standalone.back')} aria-label={tIn(lang, 'standalone.back')} onClick={onBack}>
+          <button type="button" class="sa-back" title={backLabel ?? tIn(lang, 'standalone.back')} aria-label={backLabel ?? tIn(lang, 'standalone.back')} onClick={onBack}>
             <ArrowLeftIcon size={20} />
           </button>
         )}
