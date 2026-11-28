@@ -207,7 +207,9 @@ function showExportModal(cards: Card[], user: AppState): void {
     backBtn.classList.remove('hidden');
     backBtn.onclick = renderRoot;
     body.innerHTML = '';
-    body.appendChild(mkChoice(iconFile,  t('library.export.file'),  t('library.export.cdcDesc'),  () => { close(); void exportCards(cards, askIncompleteExport); }));
+    // The cards these refer to go with them (cardDependencies), for the
+    // receiver to take or leave.
+    body.appendChild(mkChoice(iconFile,  t('library.export.file'),  t('library.export.cdcDesc'),  () => { close(); void exportCards(cards, askIncompleteExport, appState.value.cards); }));
     body.appendChild(mkChoice(iconShare, t('library.share.label'),  t('library.share.desc'),       () => { void renderShareResult(); }));
   };
 
@@ -222,7 +224,7 @@ function showExportModal(cards: Card[], user: AppState): void {
       // Built before anything is sent: a share is the one export that leaves
       // this device for good, so an attachment it could not fetch back has to
       // be settled here rather than discovered by whoever receives the key.
-      const pkg = await cardPackageBlob(cards, askIncompleteExport);
+      const pkg = await cardPackageBlob(cards, askIncompleteExport, appState.value.cards);
       if (pkg === null) { renderCdc(); return; }
       const { key, secondsRemaining } = await uploadShare(pkg, {
         signal: shareAbort.signal,

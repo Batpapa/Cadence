@@ -28,7 +28,7 @@ import { DetectionSeekBar } from './DetectionSeekBar';
 import { showDetectionTempo } from './LiveTempo';
 import { useSlicePlayer } from './PassRow';
 import { showShareSessionModal } from './ShareSessionModal';
-import { showAnalysisNotesModal } from './AnalysisNotesModal';
+import { showAnalysisNotesModal, NotesShown } from './AnalysisNotesModal';
 import { detectAudioFile } from '../audio/clipExtract';
 import { audioExtension } from '../../services/zip';
 import { fmtLongTime, TitleRow, DateRow, NotOnDriveBtn, driveAudioStateOf, type DriveAudioState } from './sessionUiShared';
@@ -40,7 +40,7 @@ import { showBoundEditor, type TwinEdit } from './BoundEditor';
 import { showAddDetection } from './AddDetection';
 import { lastImportDump, lastLiveDump } from './sessionStore';
 import {
-  analysisView, analysisStudy, showsDetails, showsEditing, showsFocus,
+  analysisView, analysisStudy, showsDetails, showsEditing, showsFocus, showsNotes,
 } from './analysisView';
 import { AnalysisViewBar } from './AnalysisViewBar';
 import { FocusView, type FocusSpot } from './FocusView';
@@ -48,7 +48,7 @@ import { devMode } from '../../services/devMode';
 import { appState } from '../../store';
 import { headPosition, withChains, withGaps, chainsOf, shortGapsOf, type ListAnn, type ListChain, type ListGap, type ShortGap } from './timelineModel';
 import { SetMarkButton, setRows, withCutMark, type SetOpens } from './setBreaks';
-import { setDetectionOn, sessionsOf } from '../detections';
+import { setDetectionOn, sessionsOf, notesInAnalysis } from '../detections';
 import { useMediaVolume } from '../../components/useMediaVolume';
 import { returningToOffset } from '../../components/scrollRestoration';
 import { generateId } from '../../utils';
@@ -909,6 +909,13 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   const shortGaps = editing ? shortGapsOf(session.annotations, session.duration) : null;
   const study = analysisStudy.value;
   const focusOn = showsFocus(view);
+  /** Notes on the page (notesInAnalysis): the analysis's always, its tunes'
+   *  and sets' but in the Simple view (2026-11-28, the user). */
+  const notesShown = notesInAnalysis(ctx.user);
+  const cardNotes = notesShown && showsNotes(view);
+  const openNotes = () => showAnalysisNotesModal(session.notes ?? '', (notes) => {
+    void edit(a => { if (notes.trim()) a.notes = notes; else delete a.notes; });
+  });
 
   /** What the Focus view shows: wherever the head stands, as the list lights
    *  it. A silence when it stands in one; of several tunes lit across a join,
@@ -982,6 +989,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     getPinnedDeckIds: () => pinnedDeckIdsRef.current,
     onToggleLike: (id) => editDetection(id, d => { d.liked = !d.liked; }),
     onEditNotes: (id, notes) => editDetection(id, d => { if (notes.trim()) d.notes = notes; else delete d.notes; }),
+    showNotes: cardNotes,
     // No engine to delegate to for a finished session — an edit of the stored
     // detection, through the same alternatePickFields both engines use, so a
     // confirmation means exactly the same thing here as it does on a live one.
@@ -1280,6 +1288,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       sessionStartMs: session.date === null ? undefined : Date.parse(session.date),
       onToggleLike: (r) => editSet(r.id, s => { if (s.liked) delete s.liked; else s.liked = true; }),
       onEditNotes: (r, notes) => editSet(r.id, s => { if (notes.trim()) s.notes = notes; else delete s.notes; }),
+      showNotes: cardNotes,
       clip: { audioAvailable: !!audioUrl, getAudio: () => loadSessionAudio(session.id) },
     };
   };
@@ -1473,9 +1482,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
         }}
         menu={titleMenu}
         hasNotes={!!session.notes?.trim()}
-        onNotes={() => showAnalysisNotesModal(session.notes ?? '', (notes) => {
-          void edit(a => { if (notes.trim()) a.notes = notes; else delete a.notes; });
-        })}
+        onNotes={openNotes}
       />
       <AnalysisFolderPicker ctx={ctx} sessionId={session.id} />
       <DateRow
@@ -1505,6 +1512,11 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
         }}
         onChange={bump}
       />
+      {/* Its note, whatever the view (2026-11-28, the user) — under the date,
+          before the player: read before listening. */}
+      {notesShown && session.notes?.trim() && (
+        <div class="mt-3"><NotesShown notes={session.notes} /></div>
+      )}
 
       <audio ref={audioRef} class="hidden" src={playUrl ?? undefined} />
       <audio {...drivePlayer.audioProps} />

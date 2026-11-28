@@ -12,7 +12,7 @@ import { analyserDownloads } from '../audioDownloads';
 import { AudioUploadsBlock, AudioDownloadsBlock, BlockTitle, type AudioSettingsBinding } from './audioSettingsBlocks';
 import { isDriveConnected } from '../../services/driveService';
 import { editAnalyserModule, analyserModuleOf } from '../model';
-import { detectionsOnCards, setDetectionOn } from '../detections';
+import { detectionsOnCards, setDetectionOn, notesInAnalysis } from '../detections';
 import { appState, mutate, getContext } from '../../store';
 import { listLiveBackups, restoreLiveBackup, discardLiveBackup, type LiveBackupEntry } from '../liveBackup';
 import { keepRecordings, setKeepRecordings } from '../keepRecordings';
@@ -447,6 +447,18 @@ function SessionSettingsBody() {
         onToggle={(next) => {
           void mutate(s => editAnalyserModule(s, m => {
             if (next) delete m.experimentalSets; else m.experimentalSets = false;
+          }));
+        }}
+      />
+
+      {/* On by default. Written only to turn it OFF: absence is the default. */}
+      <SettingRow
+        checked={notesInAnalysis(appState.value)}
+        label={t('sessions.notesInAnalysis')}
+        hint={t('sessions.notesInAnalysis.hint')}
+        onToggle={(next) => {
+          void mutate(s => editAnalyserModule(s, m => {
+            if (next) delete m.notesInAnalysis; else m.notesInAnalysis = false;
           }));
         }}
       />

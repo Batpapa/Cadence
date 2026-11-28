@@ -5,6 +5,7 @@ import { SCHEMA_VERSION, stampTuneType, settleImportTags } from './migration';
 import { migrateClipTags } from './attachmentNames';
 import { migrateAudioMimeTypes } from './audioSniff';
 import { cardAliases } from './aliasService';
+import { resolveCardRef } from './cardRefService';
 import { externalAttachmentBlobs, type ExportGate } from './attachmentStore';
 import { sanitizeAudioPresets } from './audioPresets';
 import { buildZipBlob, readZipBlob, isZipBlob, type ZipBlobEntry } from './zip';
@@ -58,25 +59,60 @@ export async function exportSnapshotBackup(state: AppState, ts: number, gate: Ex
 const CDC_DATA_ENTRY = 'cards.json';
 const CDC_ATTACH_DIR = 'attachments/';
 
-/** The package of `cards`, without downloading it. Null if the gate refused
- *  an export missing some of its attachments. */
-export async function cardPackageBlob(cards: Card[], gate: ExportGate): Promise<Blob | null> {
+// ── The cards a package's cards refer to (2026-11-28) ────────────────────────
+// A set exported alone arrived as a list of references to tunes the receiver
+// did not have (a tester sharing his sets). So the cards the exported ones
+// refer to — a set's tunes, a card attached to a card — travel with them, in
+// `dependencies` beside `cards`: the receiver is offered them in a second step,
+// to a deck of their own (the user's design). The whole graph: what the
+// exported cards name, what those name in turn, and so on (the user, same day:
+// one level left a tune's own links dangling). A reader from before this
+// ignores the field, and imports the cards as it always did.
+
+/** Every card `cards` lead to through their references, however far, that is
+ *  not among them — each once, found as the app finds a reference
+ *  (resolveCardRef). A cycle (two cards naming each other) ends where a card
+ *  is already known. */
+export function cardDependencies(cards: Card[], all: Record<string, Card>): Card[] {
+  const seen = new Set(cards.map(c => c.id));
+  const found: Card[] = [];
+  const queue = [...cards];
+  for (let card = queue.shift(); card; card = queue.shift()) {
+    const refs = [...(card.tunes ?? []), ...(card.content?.attachments ?? []).filter(a => a.type === 'card')];
+    for (const ref of refs) {
+      const target = resolveCardRef(ref, all);
+      if (!target || seen.has(target.id)) continue;
+      seen.add(target.id);
+      found.push(target);
+      queue.push(target);
+    }
+  }
+  return found;
+}
+
+/** The package of `cards`, without downloading it — with the cards they refer
+ *  to, when `all` is given to find them in. Null if the gate refused an export
+ *  missing some of its attachments. */
+export async function cardPackageBlob(cards: Card[], gate: ExportGate, all?: Record<string, Card>): Promise<Blob | null> {
   const copy = structuredClone(cards);
-  const { blobs, missing } = await externalAttachmentBlobs(copy);
+  const deps = all ? structuredClone(cardDependencies(cards, all)) : [];
+  const { blobs, missing } = await externalAttachmentBlobs([...copy, ...deps]);
   if (missing.length > 0 && !(await gate(missing))) return null;
-  for (const card of copy) {
+  for (const card of [...copy, ...deps]) {
     for (const att of card.content?.attachments ?? []) {
       if (att.type === 'file' && att.external && blobs.has(att.external.id)) delete att.external.driveFileId;
     }
   }
-  const entries: ZipBlobEntry[] = [{ name: CDC_DATA_ENTRY, data: JSON.stringify({ schemaVersion: SCHEMA_VERSION, cards: copy }) }];
+  const data = { schemaVersion: SCHEMA_VERSION, cards: copy, ...(deps.length > 0 ? { dependencies: deps } : {}) };
+  const entries: ZipBlobEntry[] = [{ name: CDC_DATA_ENTRY, data: JSON.stringify(data) }];
   for (const [extId, blob] of blobs) entries.push({ name: CDC_ATTACH_DIR + extId, data: blob });
   return buildZipBlob(entries);
 }
 
-/** Card-only export — no history, no decks, no personal data. */
-export async function exportCards(cards: Card[], gate: ExportGate): Promise<void> {
-  const zip = await cardPackageBlob(cards, gate);
+/** Card-only export — no history, no decks, no personal data. With `all`, the
+ *  cards they refer to go too (cardDependencies). */
+export async function exportCards(cards: Card[], gate: ExportGate, all?: Record<string, Card>): Promise<void> {
+  const zip = await cardPackageBlob(cards, gate, all);
   if (zip) downloadCadenceFile(zip, `cadence-cards-${toDateStr(new Date())}.cdc`);
 }
 
@@ -93,7 +129,7 @@ async function readCardPackageZip(file: Blob): Promise<unknown> {
   try { data = JSON.parse(await dataItem.text()); } catch { throw new Error('Invalid file'); }
   if (!isCardPackage(data)) throw new Error('File is not a valid card package');
   const bytes = new Map(items.filter(i => i.name.startsWith(CDC_ATTACH_DIR)).map(i => [i.name.slice(CDC_ATTACH_DIR.length), i]));
-  for (const raw of data.cards) {
+  for (const raw of [...data.cards, ...(Array.isArray(data.dependencies) ? data.dependencies : [])]) {
     const content = isRecord(raw) ? raw['content'] : null;
     if (!isRecord(content) || !Array.isArray(content['attachments'])) continue;
     for (const att of content['attachments']) {
@@ -107,7 +143,7 @@ async function readCardPackageZip(file: Blob): Promise<unknown> {
   return data;
 }
 
-function isCardPackage(data: unknown): data is { schemaVersion?: number; cards: unknown[] } {
+function isCardPackage(data: unknown): data is { schemaVersion?: number; cards: unknown[]; dependencies?: unknown } {
   return isRecord(data) && Array.isArray(data['cards']);
 }
 
@@ -329,18 +365,26 @@ function stripCodeFence(text: string): string {
 function parseCardPackageText(text: string): Card[] {
   let data: unknown;
   try { data = JSON.parse(stripCodeFence(text)); } catch { throw new Error('Invalid file'); }
-  return parseCardPackageData(data);
+  return parseCardPackageParts(data).cards;
 }
 
-function parseCardPackageData(data: unknown): Card[] {
+/** A package read: its cards, and the cards they refer to that were sent
+ *  along (cardDependencies) — none from a package written before, or by hand. */
+export interface CardPackageParts { cards: Card[]; dependencies: Card[] }
+
+function parseCardPackageParts(data: unknown): CardPackageParts {
   if (!isCardPackage(data)) throw new Error('File is not a valid card package');
   const from = typeof data.schemaVersion === 'number' ? data.schemaVersion : 0;
+  const rawDeps = Array.isArray(data.dependencies) ? data.dependencies.filter(isRecord) : [];
   migrateRawCards(data.cards, from);
+  migrateRawCards(rawDeps, from);
   resolvePlaceholderIds(data.cards);
   const cards = data.cards.map(sanitizeCard);
+  const dependencies = rawDeps.map(sanitizeCard);
   resolveLocalCardRefs(cards);
-  typeSetMembers(cards);
-  return cards;
+  // Over both: a set's tunes sent as dependencies are tunes all the same.
+  typeSetMembers([...cards, ...dependencies]);
+  return { cards, dependencies };
 }
 
 /** A set may only contain tunes, so a card listed in some set's `tunes` within
@@ -362,10 +406,18 @@ function typeSetMembers(cards: Card[]): void {
   }
 }
 
-export async function parseCardPackage(file: File): Promise<Card[]> {
+/** A .cdc's cards and the cards sent along with them. */
+export async function readCardPackage(file: File): Promise<CardPackageParts> {
   if (!file.name.endsWith('.cdc')) throw new Error('Expected a .cdc file');
-  if (await isZipBlob(file)) return parseCardPackageData(await readCardPackageZip(file));
-  return parseCardPackageText(await file.text());
+  if (await isZipBlob(file)) return parseCardPackageParts(await readCardPackageZip(file));
+  let data: unknown;
+  try { data = JSON.parse(stripCodeFence(await file.text())); } catch { throw new Error('Invalid file'); }
+  return parseCardPackageParts(data);
+}
+
+/** A .cdc's cards alone. */
+export async function parseCardPackage(file: File): Promise<Card[]> {
+  return (await readCardPackage(file)).cards;
 }
 
 /** Same as `parseCardPackage`, for JSON pasted directly as text (e.g. an AI's

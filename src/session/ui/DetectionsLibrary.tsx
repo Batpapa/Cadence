@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { useTuneNames } from './tuneNames';
-import { TuneRankingPanel, tuneFilterCount, type TuneViewState } from './TuneRankingPanel';
+import { TuneRankingPanel, tuneFilterCount, OTHER_LIKED, type TuneViewState } from './TuneRankingPanel';
+import { HeartIcon } from '../../components/icons';
 import { FiltersButton, useFiltersPanel } from '../../components/filterSection';
 import { SearchField } from '../../components/searchField';
 import { FitText } from '../../components/fitText';
@@ -31,8 +32,14 @@ function tuneViewFromRoute(r: DetectionsRoute): TuneViewState {
     sortAsc: r.sortAsc ?? TUNE_SORT_DEFAULT_ASC,
     analyses: new Map(r.analyses ?? []),
     analysesOr: r.analysesOr ?? true,
-    others: new Map(r.others ?? []),
-    othersOr: r.othersOr ?? false,
+    // A heart saved EXCLUDED (the old "Other" section's third state) has no
+    // control left to show or undo it: dropped rather than left filtering
+    // from nowhere (2026-11-28).
+    others: new Map((r.others ?? []).filter(([key, state]) => key !== OTHER_LIKED || state !== 'exclude')),
+    // No "any of" any more: the heart and "Without a card" are two controls
+    // in two places, each its own condition (2026-11-28). A route saved with
+    // it on reads as off rather than keeping a reading nothing shows.
+    othersOr: false,
     // A route saved while types and keys were two sections lands in Tags.
     tags: new Map(r.tags ?? [...(r.dances ?? []), ...(r.modes ?? [])]),
     tagsOr: r.tagsOr ?? false,
@@ -58,10 +65,25 @@ export function DetectionsLibrary({ ctx, route }: { ctx: AppContext; route: Dete
    *  analyses chips then count for nothing, and the sections open once the
    *  read brings them in (useFiltersPanel). */
   const filterCount = tuneFilterCount(view, sessions, ctx.user);
+  // The heart stays: it is not one of the funnel's sections, and clearing
+  // those does not reach it (2026-11-28).
   const filters = useFiltersPanel(filterCount, () => setView(v => ({
-    ...v, analyses: new Map(), tags: new Map(), others: new Map(), kinds: new Map(),
+    ...v, analyses: new Map(), tags: new Map(), kinds: new Map(),
+    others: new Map([...v.others].filter(([key]) => key === OTHER_LIKED)),
     detectedFrom: '', detectedTo: '', decks: new Map(), cardTags: new Map(),
   })));
+  /** Only the hearted ones — the heart beside the search (2026-11-28, Bédou:
+   *  the filters were too far for the one question asked most; the user's pick
+   *  of three drawn). The same chip as before, `OTHER_LIKED` in `others`, so
+   *  routes saved with it still land on the hearted list. A chip saved as
+   *  EXCLUDED (the old section's third state) reads as off here, and a press
+   *  turns it into "only the hearted". */
+  const likedOnly = view.others.get(OTHER_LIKED) === 'include';
+  const toggleLiked = () => setView(v => {
+    const others = new Map(v.others);
+    if (likedOnly) others.delete(OTHER_LIKED); else others.set(OTHER_LIKED, 'include');
+    return { ...v, others };
+  });
   useTuneNames();
 
   // Everything that shapes the list lives in the route, like the card
@@ -112,6 +134,18 @@ export function DetectionsLibrary({ ctx, route }: { ctx: AppContext; route: Dete
       </div>
       <div class="flex gap-2">
         <SearchField value={query} onInput={setQuery} placeholder={t('sessions.ranking.search')} />
+        {/* The funnel's shape and size, red and filled while on. */}
+        <button
+          type="button"
+          class={`shrink-0 inline-flex items-center justify-center px-2.5 rounded-md border transition-colors cursor-pointer ${
+            likedOnly ? 'bg-danger/10 border-danger/60 text-danger' : 'border-border text-muted hoverable:border-danger/60 hoverable:text-danger'}`}
+          title={t(likedOnly ? 'sessions.ranking.likedOnly.off' : 'sessions.ranking.likedOnly.on')}
+          aria-label={t('sessions.ranking.likedOnly.on')}
+          aria-pressed={likedOnly}
+          onClick={toggleLiked}
+        >
+          <HeartIcon size={14} filled={likedOnly} />
+        </button>
         <FiltersButton shown={filters.shown} count={filterCount} onPress={filters.press} />
       </div>
       {loaded && (

@@ -3,7 +3,7 @@ import type { ComponentChild } from 'preact';
 import type { AppContext } from '../../types';
 import { t } from '../../services/i18nService';
 import { HeartIcon, HourglassIcon, TuneSetIcon, NotesIcon } from '../../components/icons';
-import { showDetectionNotesModal } from './AnalysisNotesModal';
+import { showDetectionNotesModal, NotesShown } from './AnalysisNotesModal';
 import { IconButton } from '../../components/ui';
 import { fromAttrs } from '../../components/navOrigin';
 import { getContext } from '../../store';
@@ -46,6 +46,9 @@ export interface TunesetCardOptions {
   /** Saves the set's note, whole text — blank clears it. The button sits
    *  right of the set's heart, as a tune's does (2026-11-16). */
   onEditNotes?: (record: TunesetRecord, notes: string) => void;
+  /** Its note shown on the card, under its header (NotesShown) — the
+   *  analyser's "Show notes in the analysis", but in the Simple view. */
+  showNotes?: boolean;
   /** Unix ms of the session's t=0 — what a rating is filed against. */
   sessionStartMs?: number;
   /** Where the clip controls go — absent on the feeds, which have none. */
@@ -237,6 +240,9 @@ export function TunesetDetectionCard({ chain, opts, children }: {
             : t('sessions.set.notSettled')}
         </p>
       )}
+
+      {/* Under its header, above its tunes: the set's own, as its heart. */}
+      {opts.showNotes && opts.record && <NotesShown notes={opts.record.notes} />}
 
       <div class="space-y-1.5">{children}</div>
 

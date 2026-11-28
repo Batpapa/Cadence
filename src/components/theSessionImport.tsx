@@ -5,7 +5,7 @@ import type { AppContext, Card } from '../types';
 import { generateId } from '../utils';
 import { focusIfDesktop, ownFormatAccept } from '../services/device';
 import { sortByRelevance } from '../services/nameSearch';
-import { parseCardPackage } from '../services/importExport';
+import { readCardPackage } from '../services/importExport';
 import { addCardsToDecks } from '../services/deckService';
 import { externaliseIncoming, uploadAttachmentSoon, mutateWithRule } from '../services/attachmentStore';
 import { downloadShareBlob } from '../services/shareService';
@@ -29,7 +29,7 @@ import { showDeckChoiceModal } from './deckSelector';
 import { CheckIcon, ArrowLeftIcon, ArrowRightIcon, CrossIcon, ImportTrayIcon, SearchIcon, GlobeIcon, FileIcon, ShareIcon } from './icons';
 import { ChoiceCard, InlineStatus, Segmented } from './ui';
 import { registerOverlay } from './overlayStack';
-import { usePinnedTop, useBackdropClose, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
+import { usePinnedTop, useBackdropClose, confirmModal, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
 
 // ── Shared: import a batch of cards from a .cdc package (file or share key) ────
 // Dedupes on externalId when present (two independent shares of the same
@@ -55,6 +55,36 @@ async function importCardPackage(cards: Card[], deckIds: Iterable<string>): Prom
   let summary = t('theSession.status.batchDone', { count: imported });
   if (skipped > 0) summary = summary.replace('.', '') + t('theSession.status.batchSkipped', { count: skipped }) + '.';
   return summary;
+}
+
+/** After a package's own cards: the cards they refer to that were sent along
+ *  (importExport.ts, cardDependencies) and that this library does not have —
+ *  offered in a second step, to a deck of their own, none ticked to start
+ *  with: nothing ticked puts them in the library alone (the user, 2026-11-28).
+ *  "Have" is importCardPackage's own rule, so a card offered is a card it
+ *  would really add. Declined, the references stay as they were, each to be
+ *  repaired from its card if wanted. */
+function offerDependencies(deps: Card[], setStatus: (c: ComponentChild) => void): void {
+  const cards = appState.value.cards;
+  const missing = deps.filter(d => !(d.externalId ? findByExternalId(d.externalId, cards) : cards[d.id]));
+  if (missing.length === 0) return;
+  // The first few by name, the count saying the rest: a package of twenty sets
+  // can bring sixty tunes, and a question is not the place to list them.
+  const SHOWN = 8;
+  const names = missing.slice(0, SHOWN).map(c => c.name).join(', ') + (missing.length > SHOWN ? ', …' : '');
+  confirmModal(
+    t('newCard.import.deps.title'),
+    t(missing.length === 1 ? 'newCard.import.deps.message' : 'newCard.import.deps.messagePlural', { count: missing.length, names }),
+    t('newCard.import.deps.confirm'),
+    () => showDeckChoiceModal({
+      pinned: new Set(),
+      onConfirm: (deckIds) => { void (async () => {
+        try { setStatus(successLine(await importCardPackage(missing, deckIds))); }
+        catch (e) { setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }))); }
+      })(); },
+    }),
+    { destructive: false },
+  );
 }
 
 /** A failed member lookup, told apart: removed, never existed, or the network.
@@ -994,9 +1024,9 @@ function JsonFileStep({ getChosenDeckIds, withDeckChoice }: {
 
   const doImportFile = async (file: File) => {
     setBusy(true); setStatus(t('newCard.import.importing'));
-    let cards;
+    let cards, dependencies;
     try {
-      cards = await parseCardPackage(file);
+      ({ cards, dependencies } = await readCardPackage(file));
     } catch (e) {
       setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) })));
       setBusy(false);
@@ -1005,7 +1035,10 @@ function JsonFileStep({ getChosenDeckIds, withDeckChoice }: {
     if (cards.length === 0) { setStatus(t('newCard.import.empty')); setBusy(false); return; }
     withDeckChoice(
       () => { void (async () => {
-        try { setStatus(successLine(await importCardPackage(cards, getChosenDeckIds()))); }
+        try {
+          setStatus(successLine(await importCardPackage(cards, getChosenDeckIds())));
+          offerDependencies(dependencies, setStatus);
+        }
         catch (e) { setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }))); }
         finally { setBusy(false); }
       })(); },
@@ -1051,11 +1084,11 @@ function ShareStep({ getChosenDeckIds, withDeckChoice }: {
     const trimmed = key.trim();
     if (trimmed.length !== 6) return;
     setBusy(true); setStatus(t('newCard.import.importing'));
-    let cards;
+    let cards, dependencies;
     try {
       // Bytes, not text: a package is a zip since 2026-11-15 (importExport.ts).
       const file = new File([await downloadShareBlob(trimmed)], `share-${trimmed}.cdc`, { type: 'application/octet-stream' });
-      cards = await parseCardPackage(file);
+      ({ cards, dependencies } = await readCardPackage(file));
     } catch (e) {
       setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) })));
       setBusy(false);
@@ -1064,7 +1097,10 @@ function ShareStep({ getChosenDeckIds, withDeckChoice }: {
     if (cards.length === 0) { setStatus(t('newCard.import.empty')); setBusy(false); return; }
     withDeckChoice(
       () => { void (async () => {
-        try { setStatus(successLine(await importCardPackage(cards, getChosenDeckIds()))); }
+        try {
+          setStatus(successLine(await importCardPackage(cards, getChosenDeckIds())));
+          offerDependencies(dependencies, setStatus);
+        }
         catch (e) { setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }))); }
         finally { setBusy(false); }
       })(); },

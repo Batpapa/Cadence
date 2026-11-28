@@ -154,6 +154,8 @@ class FakeContext {
 let ctx: FakeContext;
 let opened: FakeStream[];
 let refuseNext: Error | null;
+/** Every asking refused, until set back. */
+let refuseAll = false;
 let workletMessages: unknown[];
 let audioSession: { type: string };
 
@@ -170,6 +172,7 @@ function onDevice(userAgent: string, maxTouchPoints: number): void {
     audioSession,
     mediaDevices: {
       getUserMedia: async () => {
+        if (refuseAll) throw Object.assign(new Error('busy'), { name: 'NotReadableError' });
         if (refuseNext) { const e = refuseNext; refuseNext = null; throw e; }
         const s = new FakeStream();
         opened.push(s);
@@ -194,6 +197,7 @@ describe('MicSource pause', () => {
     ctx = new FakeContext();
     opened = [];
     refuseNext = null;
+    refuseAll = false;
     workletMessages = [];
     vi.stubGlobal('AudioContext', function () { return ctx; });
     vi.stubGlobal('AudioWorkletNode', function (this: FakeNode) {
@@ -376,6 +380,82 @@ describe('MicSource pause', () => {
     await mic.resume();
     expect(opened).toHaveLength(1);
     expect(workletMessages.at(-1)).toEqual({ paused: false });
+    mic.stop();
+  });
+
+  // ── A microphone taken by another app (2026-11-28) ─────────────────────────
+  // A camera filming on Android: the track ends once the camera lets go. The
+  // recording goes on in silence and takes the microphone back.
+
+  it('a microphone lost elsewhere than on an iPhone is taken back, the recording never ending', async () => {
+    vi.useFakeTimers();
+    onDevice(ANDROID, 5);
+    const mic = await recordingMic();
+    const dest = node('dest');
+    const onEnded = vi.fn(), onMicLost = vi.fn();
+    mic.onEnded = onEnded;
+    mic.onMicLost = onMicLost;
+
+    opened[0]!.track.end();
+    expect(onEnded).not.toHaveBeenCalled();
+    expect(onMicLost.mock.calls).toEqual([[true]]);
+    expect(opened[0]!.track.stopped).toBe(true);
+    expect(feeding(dest)).toEqual([]);              // silence into the same recorder
+    expect(ctx.state).toBe('running');
+
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(opened).toHaveLength(2);
+    expect(node('dest')).toBe(dest);
+    expect(feeding(dest)).toEqual([opened[1]]);
+    expect(feeding(node('analyser'))).toEqual([opened[1]]);
+    expect(feeding(node('worklet'))).toEqual([opened[1]]);
+    expect(onMicLost.mock.calls).toEqual([[true], [false]]);
+    expect(onEnded).not.toHaveBeenCalled();
+    mic.stop();
+    vi.useRealTimers();
+  });
+
+  it('asks again while it is refused, for as long as it takes — never ending the recording', async () => {
+    vi.useFakeTimers();
+    onDevice(ANDROID, 5);
+    const mic = await recordingMic();
+    const onEnded = vi.fn(), onMicLost = vi.fn();
+    mic.onEnded = onEnded;
+    mic.onMicLost = onMicLost;
+    refuseAll = true;
+
+    opened[0]!.track.end();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(onEnded).not.toHaveBeenCalled();
+    expect(onMicLost.mock.calls).toEqual([[true]]);
+
+    refuseAll = false;
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(feeding(node('dest'))).toEqual([opened[1]]);
+    expect(onMicLost.mock.calls).toEqual([[true], [false]]);
+    expect(onEnded).not.toHaveBeenCalled();
+    mic.stop();
+    vi.useRealTimers();
+  });
+
+  it('stopping while the microphone is being taken back asks for it no more', async () => {
+    vi.useFakeTimers();
+    onDevice(ANDROID, 5);
+    const mic = await recordingMic();
+    opened[0]!.track.end();
+    mic.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(opened).toHaveLength(1);
+    vi.useRealTimers();
+  });
+
+  it('an iPhone microphone ending still ends the recording', async () => {
+    onDevice(IPHONE, 5);
+    const mic = await recordingMic();
+    const onEnded = vi.fn();
+    mic.onEnded = onEnded;
+    opened[0]!.track.end();
+    expect(onEnded).toHaveBeenCalledTimes(1);
     mic.stop();
   });
 });

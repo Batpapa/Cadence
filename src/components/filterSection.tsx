@@ -46,7 +46,12 @@ export function cycleFilter(prev: FilterMap, key: string, back = false): FilterM
 }
 
 export function FilterSection({ labelKey, items, folderItems = [], tree, covered, activeMap, labelOf, titleOf, available, onToggle, highlight, orMode, onToggleOr, onRename }: {
-  labelKey: string;
+  /** Left out, the section is its chips alone: no heading, nothing to fold
+   *  (2026-11-28: a lone chip under a heading of its own read as one word
+   *  said twice — the analyser's "Without a card"). Its chips then show
+   *  always, and the controls that live on the heading (any of / all, rename)
+   *  are not drawn. */
+  labelKey?: string;
   items: string[];
   /** Drawn instead of `items` and `folderItems`: each group's chip (with a
    *  folder glyph) on a line of its own; under it, one step in, a line of its
@@ -139,6 +144,13 @@ export function FilterSection({ labelKey, items, folderItems = [], tree, covered
   // line of its values, then its own groups; the top level's plain values
   // close the section.
   const step = (depth: number) => ({ paddingLeft: `${depth * 0.875}rem` });
+  const flat = () => (
+    <>
+      {folderItems.map(id => chip(id, true))}
+      {folderItems.length > 0 && items.length > 0 && <span class="w-px h-4 bg-border mx-0.5" aria-hidden="true" />}
+      {items.map(id => chip(id, false))}
+    </>
+  );
   /** One line of values, `depth` steps in. */
   const valueRow = (values: FilterTreeNode[], depth: number): ComponentChildren => values.length > 0 && (
     <div class="flex flex-wrap items-center gap-1.5" style={step(depth)}>
@@ -158,6 +170,12 @@ export function FilterSection({ labelKey, items, folderItems = [], tree, covered
       {valueRow(nodes.filter(n => !isGroupNode(n)), 0)}
     </div>
   );
+
+  if (!labelKey) {
+    return tree
+      ? <div class="py-0.5">{level(tree)}</div>
+      : <div class="flex flex-wrap items-center gap-1.5 py-0.5">{flat()}</div>;
+  }
 
   return (
     <div>
@@ -206,11 +224,7 @@ export function FilterSection({ labelKey, items, folderItems = [], tree, covered
         <div class="pt-1">{level(tree)}</div>
       )}
       {open && !tree && (
-        <div class="flex flex-wrap items-center gap-1.5 pt-1">
-          {folderItems.map(id => chip(id, true))}
-          {folderItems.length > 0 && items.length > 0 && <span class="w-px h-4 bg-border mx-0.5" aria-hidden="true" />}
-          {items.map(id => chip(id, false))}
-        </div>
+        <div class="flex flex-wrap items-center gap-1.5 pt-1">{flat()}</div>
       )}
     </div>
   );

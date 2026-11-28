@@ -117,6 +117,12 @@ export function setDetectionOn(user: { modules?: Record<string, unknown> }): boo
   return analyserModuleOf(user)?.experimentalSets !== false;
 }
 
+/** Whether notes are shown on the page rather than behind their buttons —
+ *  "Show notes in the analysis", on by default. Absent = on. */
+export function notesInAnalysis(user: { modules?: Record<string, unknown> }): boolean {
+  return analyserModuleOf(user)?.notesInAnalysis !== false;
+}
+
 
 /** The module's slice of a user blob — read here rather than through db.ts so
  *  this stays a pure function of state, testable without a database. */

@@ -8,7 +8,8 @@ import { DetectionCard, type DetectionCardOptions } from './DetectionCard';
 import { finishingTrackerFor } from './finishingModal';
 import { TunesetDetectionCard, FeedList, feedItems, feedChains } from './TunesetDetectionCard';
 import { AnalysisViewBar } from './AnalysisViewBar';
-import { analysisView, analysisStudy, showsDetails, showsEditing, showsFocus } from './analysisView';
+import { analysisView, analysisStudy, showsDetails, showsEditing, showsFocus, showsNotes } from './analysisView';
+import { notesInAnalysis } from '../detections';
 import { FocusView, useFeedFocus } from './FocusView';
 import { recordOf } from '../tunesets';
 import { useAutoFollowScroll } from './domInterop';
@@ -133,6 +134,8 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
   // The analysis views and "Study", as on the live feed (2026-10-30).
   const view = analysisView.value;
   const details = showsDetails(view);
+  // The notes on the cards, as the finished analysis shows them.
+  const cardNotes = notesInAnalysis(ctx.user) && showsNotes(view);
   const editing = showsEditing(view);
   const study = analysisStudy.value;
   const focus = useFeedFocus(annotations);
@@ -147,6 +150,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
     getPinnedDeckIds: () => imp.pinnedDeckIds,
     onToggleLike: (id) => { imp.toggleLike(id); setDetections(imp.getDetections()); },
     onEditNotes: (id, notes) => { imp.setNotes(id, notes); setDetections(imp.getDetections()); },
+    showNotes: cardNotes,
     onSelectAlternate: (id, pick) => { imp.selectAlternate(id, pick); setDetections(imp.getDetections()); },
     onAddManualAlternate: (id, tune) => { imp.addManualAlternate(id, tune); setDetections(imp.getDetections()); },
     onRemoveManualAlternate: (id, tuneId) => { imp.removeManualAlternate(id, tuneId); setDetections(imp.getDetections()); },
@@ -256,6 +260,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
                 record: recordOf(table, chain),
                 onToggleLike: (r) => { imp.toggleSetLike(r.id); setDetections(imp.getDetections()); },
                 onEditNotes: (r, notes) => { imp.setSetNotes(r.id, notes); setDetections(imp.getDetections()); },
+                showNotes: cardNotes,
                 sessionStartMs: imp.dateOverride ? Date.parse(imp.dateOverride) : undefined,
                 details,
                 study,

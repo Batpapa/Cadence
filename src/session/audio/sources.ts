@@ -35,6 +35,14 @@ export interface PcmSource {
 
 // ── Live stream sources (microphone, device audio) ───────────────────────────
 
+/** A microphone lost to the system (LiveStreamSource.recoverLostTrack): asked
+ *  for again this often, for as long as the recording lasts — no limit (the
+ *  user, 2026-11-28: silence recorded is better than a recording that
+ *  stopped). A video filmed meanwhile keeps the microphone the whole time it
+ *  lasts, but the track only ends once the camera lets go (measured,
+ *  2026-11-28) — so the first asking usually gets it back. */
+const RECOVER_RETRY_MS = 1500;
+
 /** Everything a live MediaStream needs, whatever produced it: the Web Audio
  *  graph, the VU meter, the recording tap and the worklet feed are identical
  *  for a microphone and for captured device audio. Subclasses differ by exactly
@@ -170,8 +178,76 @@ export abstract class LiveStreamSource implements PcmSource {
   private watchTrack(track: MediaStreamTrack | undefined): void {
     if (!track) return;
     track.addEventListener('ended', () => {
-      if (!this.stopping && this._stream?.getAudioTracks()[0] === track) this.onEnded?.();
+      if (this.stopping || this._stream?.getAudioTracks()[0] !== track) return;
+      if (this.recoversLostTrack) this.recoverLostTrack(); else this.onEnded?.();
     });
+  }
+
+  /** Whether a track that ends on its own is taken back rather than ending
+   *  the recording — see recoverLostTrack(). */
+  protected get recoversLostTrack(): boolean { return false; }
+
+  /** Fired when the microphone was lost and is being taken back (true), and
+   *  when it is back (false). The recording goes on meanwhile, in silence. */
+  onMicLost: ((lost: boolean) => void) | null = null;
+  private recovery: ReturnType<typeof setTimeout> | null = null;
+
+  /** A microphone the system took away goes on recording — silence — and is
+   *  taken back as soon as it can be (2026-11-28: a tester filming during a
+   *  session, the user's call: "laisser le micro enregistrer un signal
+   *  plat"). Measured on a Samsung A22 (Android 14, the app): the camera
+   *  starts its video with a microphone of its own, which moves the input to
+   *  another device; Chromium's AAudio stream is disconnected, reopened and
+   *  disconnected again, about 150 times over a 12 s video, and the track
+   *  ENDS when the camera lets go — and the recording stopped as if Stop had
+   *  been pressed (onEnded, the end of a captured tab's).
+   *
+   *  The graph stays: the context runs on, the recorder reads `recordingDest`,
+   *  which records silence while nothing feeds it, and the recognition worker
+   *  pads its own timeline with silence when the next chunk comes in late
+   *  (ffWorker.ts, padToWallClock) — the two stay in step with no pause.
+   *  Asked for again every RECOVER_RETRY_MS until it comes back, or until the
+   *  user stops: never given up on. */
+  private recoverLostTrack(): void {
+    if (this.recovery) return;
+    this.recordInput?.disconnect();
+    this.workletInput?.disconnect();
+    this.recordInput = null;
+    this.workletInput = null;
+    const dead = this._stream;
+    this._stream = null;            // before stop(): its 'ended' is history
+    dead?.getTracks().forEach(trk => trk.stop());
+    if (DEBUG_LIVE_AUDIO) console.log('[live] micro perdu, reprise…');
+    this.onMicLost?.(true);
+    const attempt = async () => {
+      this.recovery = null;
+      if (this.stopping) return;
+      try {
+        const stream = await this.openStream();
+        if (this.stopping) { stream.getTracks().forEach(trk => trk.stop()); return; }
+        const ctx = this.audioContext!;
+        if (ctx.state !== 'running') await ctx.resume().catch(() => { /* said by checkStall */ });
+        this.plugIn(ctx, stream);
+        if (DEBUG_LIVE_AUDIO) console.log('[live] micro repris');
+        this.onMicLost?.(false);
+      } catch {
+        if (!this.stopping) this.recovery = setTimeout(() => void attempt(), RECOVER_RETRY_MS);
+      }
+    };
+    // Not at once: the system is still handing the input over.
+    this.recovery = setTimeout(() => void attempt(), RECOVER_RETRY_MS);
+  }
+
+  /** A stream into the graph in place of the one gone: the meter, the
+   *  recording and the recognition all read it from here on. */
+  private plugIn(ctx: AudioContext, stream: MediaStream): void {
+    this._stream = stream;
+    this.watchTrack(stream.getAudioTracks()[0]);
+    this.recordInput = ctx.createMediaStreamSource(stream);
+    if (this.analyser) this.recordInput.connect(this.analyser);
+    if (this.recordingDest) this.recordInput.connect(this.recordingDest);
+    this.workletInput = ctx.createMediaStreamSource(stream);
+    if (this.workletNode) this.workletInput.connect(this.workletNode);
   }
 
   get sampleRate(): number {
@@ -291,13 +367,7 @@ export abstract class LiveStreamSource implements PcmSource {
       throw err;
     }
     if (ctx.state !== 'running') await ctx.resume();
-    this._stream = stream;
-    this.watchTrack(stream.getAudioTracks()[0]);
-    this.recordInput = ctx.createMediaStreamSource(stream);
-    if (this.analyser) this.recordInput.connect(this.analyser);
-    if (this.recordingDest) this.recordInput.connect(this.recordingDest);
-    this.workletInput = ctx.createMediaStreamSource(stream);
-    if (this.workletNode) this.workletInput.connect(this.workletNode);
+    this.plugIn(ctx, stream);
     this.released = false;
   }
 
@@ -326,6 +396,8 @@ export abstract class LiveStreamSource implements PcmSource {
   stop(): void {
     this.stopping = true;
     this.onEnded = null;
+    this.onMicLost = null;
+    if (this.recovery) { clearTimeout(this.recovery); this.recovery = null; }
     this.checkStall();   // stopping: never stalled any more, said once
     this.onStall = null;
     if (this.capturing) { this.capturing = false; endCaptureSession(); }
@@ -349,6 +421,11 @@ export class MicSource extends LiveStreamSource {
   /** iPhone and iPad only — see releaseMic(). Elsewhere the pause keeps the
    *  microphone, which is what the resume was built around. */
   protected get releasesOnPause(): boolean { return isAppleTouchDevice(); }
+  /** Everywhere but the iPhone and iPad, which give the microphone back on
+   *  every pause already, and where asking for it again outside a tap is not
+   *  something to count on. A captured tab's end (DeviceAudioSource) is the
+   *  user's own Stop: it is never taken back. */
+  protected get recoversLostTrack(): boolean { return !isAppleTouchDevice(); }
 }
 
 /** A browser tab, a window, or a whole screen's system audio — whatever the

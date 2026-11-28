@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cardPackageBlob, parseCardPackage } from './importExport';
+import { cardPackageBlob, cardDependencies, parseCardPackage, readCardPackage } from './importExport';
 import { readZipBlob } from './zip';
 import type { Attachment, Card } from '../types';
 
@@ -92,5 +92,74 @@ describe('parseCardPackage', () => {
     const [imported] = await parseCardPackage(new File([json], 'old.cdc'));
     expect(imported!.name).toBe('Cooley');
     expect((imported!.content.attachments[0] as { data: string }).data).toBe('QUJD');
+  });
+});
+
+// ── The cards a package's cards refer to (2026-11-28) ───────────────────────
+// A set shared alone arrived as references to tunes the receiver did not have.
+// Its tunes now travel beside it, as `dependencies`, for the import to offer.
+
+const tune = (id: string, name: string, attachments: Attachment[] = []): Card =>
+  ({ id, guid: `g-${id}`, name, type: 'tune', defaultImportance: 1, tags: [], content: { notes: '', attachments } }) as unknown as Card;
+const set = (id: string, tunes: Card[]): Card =>
+  ({ id, guid: `g-${id}`, name: tunes.map(t => t.name).join(' / '), type: 'tuneset', defaultImportance: 1, tags: [],
+    tunes: tunes.map(t => ({ id: t.id, guid: t.guid, title: t.name })), content: { notes: '', attachments: [] } }) as unknown as Card;
+
+describe('cardDependencies', () => {
+  const a = tune('a', 'Cooley'), b = tune('b', 'The Banshee'), c = tune('c', 'Drowsy Maggie');
+  const all = Object.fromEntries([a, b, c].map(x => [x.id, x]));
+
+  it('names the tunes of a set, each once, and not those exported anyway', () => {
+    const s1 = set('s1', [a, b]), s2 = set('s2', [b, c]);
+    expect(cardDependencies([s1, s2], all).map(x => x.id).sort()).toEqual(['a', 'b', 'c']);
+    expect(cardDependencies([s1, a], all).map(x => x.id)).toEqual(['b']);
+  });
+
+  it('finds a reference as the app does: by its guid when the id is not there', () => {
+    const s = set('s', [a]);
+    s.tunes![0]!.id = 'gone';
+    expect(cardDependencies([s], all).map(x => x.id)).toEqual(['a']);
+  });
+
+  it('follows the whole graph: a card attached to a tune of the set, and on', () => {
+    const withRef = tune('w', 'With a ref', [{ type: 'card', id: 'a', guid: 'g-a', title: 'Cooley' } as Attachment]);
+    const s = set('s', [withRef]);
+    expect(cardDependencies([s], { ...all, w: withRef }).map(x => x.id)).toEqual(['w', 'a']);
+  });
+
+  it('ends a cycle where a card is already known', () => {
+    const x = tune('x', 'X', [{ type: 'card', id: 'y', guid: 'g-y', title: 'Y' } as Attachment]);
+    const y = tune('y', 'Y', [{ type: 'card', id: 'x', guid: 'g-x', title: 'X' } as Attachment]);
+    expect(cardDependencies([set('s', [x])], { x, y }).map(c => c.id)).toEqual(['x', 'y']);
+  });
+
+  it('has nothing to send for a reference it cannot find', () => {
+    expect(cardDependencies([set('s', [tune('x', 'Elsewhere')])], all)).toEqual([]);
+  });
+});
+
+describe('a package with its dependencies', () => {
+  it('travels beside the cards and comes back apart from them', async () => {
+    const a = tune('a', 'Cooley'), b = tune('b', 'The Banshee');
+    const s = set('s', [a, b]);
+    const pkg = await cardPackageBlob([s], never, { a, b, s });
+    const parts = await readCardPackage(new File([pkg!], 'x.cdc'));
+    expect(parts.cards.map(c => c.id)).toEqual(['s']);
+    expect(parts.dependencies.map(c => c.id)).toEqual(['a', 'b']);
+    // A reader that only wants the cards gets the cards, as before.
+    expect((await parseCardPackage(new File([pkg!], 'x.cdc'))).map(c => c.id)).toEqual(['s']);
+  });
+
+  it('writes no field at all when there is nothing to send', async () => {
+    const pkg = await cardPackageBlob([tune('a', 'Cooley')], never, {});
+    expect('dependencies' in (await cardsJson(pkg!))).toBe(false);
+  });
+
+  it('carries the dependencies’ files too', async () => {
+    held.set('e9', new Blob([new Uint8Array([4, 5])]));
+    const a = tune('a', 'Cooley', [externalised('e9', 'd9')]);
+    const pkg = await cardPackageBlob([set('s', [a])], never, { a });
+    const parts = await readCardPackage(new File([pkg!], 'x.cdc'));
+    expect((parts.dependencies[0]!.content.attachments[0] as { data: string }).data).toBe('BAU=');
   });
 });

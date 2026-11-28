@@ -148,7 +148,9 @@ function knownAnalysisChips(chips: FilterMap, sessionIds: ReadonlySet<string>, t
 export function tuneFilterCount(view: TuneViewState, sessions: readonly Analysis[], user: AppState): number {
   const known = knownAnalysisChips(view.analyses, new Set(sessions.map(s => s.id)), sessionTreeOf(user));
   const card = liveCardChips(view, user);
-  return known.size + view.tags.size + view.others.size + view.kinds.size
+  // Not the heart: it sits beside the search, outside the funnel (2026-11-28).
+  const others = [...view.others.keys()].filter(key => key !== OTHER_LIKED).length;
+  return known.size + view.tags.size + others + view.kinds.size
     + (view.detectedFrom !== '' || view.detectedTo !== '' ? 1 : 0)
     + card.decks.size + card.cardTags.size;
 }
@@ -402,7 +404,11 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
    *  row has a card. Never without a library. */
   const showDecks = hasLibrary() && deckSection.hasMix;
   const showCardTags = hasLibrary() && hasCardTagMix;
-  const cardChipCount = deckSection.live.size + liveCardTags.size;
+  /** "Without a card", in the "Cards" group since 2026-11-28 — it is about
+   *  the card (the old "Other" section went: its heart moved beside the
+   *  search). Wherever there is a library at all. */
+  const showNoCard = hasLibrary();
+  const cardChipCount = deckSection.live.size + liveCardTags.size + (others.has(OTHER_NO_CARD) ? 1 : 0);
 
   /** A row through the two card sections. `skip` leaves one out — what that
    *  section could still add is asked of the list without it (see below). */
@@ -926,20 +932,6 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
             onToggleOr={() => onView({ tagsOr: !tagsOr })}
           />
         )}
-        <FilterSection
-          labelKey="sessions.ranking.filterOther"
-          items={[OTHER_LIKED, OTHER_NO_CARD]}
-          activeMap={others}
-          // Two literal calls rather than one built key: the i18n test can
-          // only verify what it can read, and there is no reason to hide two
-          // labels from it to save a line.
-          labelOf={id => id === OTHER_LIKED ? t('sessions.ranking.other.liked') : t('sessions.ranking.other.noCard')}
-          titleOf={() => ''}
-          available={availOthers}
-          onToggle={(id, back) => onView({ others: cycleFilter(others, id, back) })}
-          orMode={othersOr}
-          onToggleOr={() => onView({ othersOr: !othersOr })}
-        />
         {/* Not a library filter: the standalone page has it too. */}
         <ReviewedRangeSection
           labelKey="sessions.ranking.filterDetected"
@@ -951,8 +943,21 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
             holding the library's own two, under their library names.
             Cycled from the live chips, as the library does, so the first click
             after a deletion also drops the dead key from the route. */}
-        {(showDecks || showCardTags) && (
+        {(showDecks || showCardTags || showNoCard) && (
         <FilterGroup labelKey="sessions.ranking.filterCards" active={cardChipCount > 0}>
+        {/* First: the one question every row can answer. Its three states
+            ask for the card-less, or for those that have one. A lone chip,
+            no heading of its own (the user, 2026-11-28). */}
+        {showNoCard && (
+          <FilterSection
+            items={[OTHER_NO_CARD]}
+            activeMap={others}
+            labelOf={() => t('sessions.ranking.other.noCard')}
+            titleOf={() => ''}
+            available={availOthers}
+            onToggle={(id, back) => onView({ others: cycleFilter(others, id, back) })}
+          />
+        )}
         {showDecks && (
           <FilterSection
             labelKey="library.filterDecks"

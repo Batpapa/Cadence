@@ -2,14 +2,17 @@ import type { ComponentChildren, JSX } from 'preact';
 import { t } from '../../services/i18nService';
 import { hasLibrary } from '../../services/pageMode';
 import type { AppContext } from '../../types';
-import { MicIcon, FileAudioIcon, DeviceAudioIcon } from '../../components/icons';
+import { MicIcon, FileAudioIcon, DeviceAudioIcon, HeartIcon } from '../../components/icons';
 import { FolderBrowser, type FolderSource } from '../../components/folderBrowser';
 import { fmtLongTime } from './sessionUiShared';
 import { fmtSessionDateTime } from '../sessionNaming';
 import type { Analysis } from '../model';
 import { deleteSessions } from '../db';
 import { showBlockingProgress } from './batchRunner';
-import { editSessionTree, sessionTreeOf } from '../sessionTree';
+import { collectFolderSessionIds, editSessionTree, sessionTreeOf } from '../sessionTree';
+import { setDetectionOn } from '../detections';
+import { recordOf } from '../tunesets';
+import { chainsOf } from './timelineModel';
 
 // ── Browsing the analyses, one folder at a time ──────────────────────────────
 // The folder browser (components/folderBrowser.tsx — this file's own code
@@ -24,6 +27,29 @@ const SOURCE_BADGE: Record<Analysis['source'], { icon: JSX.Element; title: strin
   device: { icon: <DeviceAudioIcon size={12} />, title: 'sessions.source.device' },
   import: { icon: <FileAudioIcon size={12} />,   title: 'sessions.importBadge' },
 };
+
+/** How many of an analysis's detections are liked: its tunes', and its sets'
+ *  as they show (a set's heart is on its record, read through its chain), the
+ *  sets only while set detection is on. */
+function likedIn(session: Analysis, sets: boolean): number {
+  const tunes = session.annotations.filter(a => a.liked).length;
+  if (!sets || !session.tunesets?.length) return tunes;
+  return tunes + chainsOf(session.annotations, session.duration)
+    .filter(chain => recordOf(session.tunesets, chain)?.liked).length;
+}
+
+/** A row's heart and count of liked detections (2026-11-28, the user) — an
+ *  analysis's, or everything under a folder, its sub-folders included.
+ *  Nothing where there are none: an empty heart on every row is noise. */
+function LikedCount({ n }: { n: number }) {
+  if (n === 0) return null;
+  return (
+    <span class="shrink-0 inline-flex items-center gap-1 text-xs text-muted tabular-nums" title={t(n === 1 ? 'sessions.likedCount' : 'sessions.likedCountPlural', { n })}>
+      <span class="text-danger flex items-center"><HeartIcon size={12} filled /></span>
+      {n}
+    </span>
+  );
+}
 
 function analysisDetail(session: Analysis): string {
   // The date always, in today's format, even when the name says it too — no
@@ -56,8 +82,11 @@ export function AnalysisBrowser({ ctx, sessions, query, folderId, onOpenFolder, 
   toolbar: ComponentChildren;
 }) {
   const byId = new Map(sessions.map(s => [s.id, s]));
+  const tree = sessionTreeOf(ctx.user);
+  const sets = setDetectionOn(ctx.user);
+  const liked = (id: string) => { const s = byId.get(id); return s ? likedIn(s, sets) : 0; };
   const source: FolderSource = {
-    tree: sessionTreeOf(ctx.user),
+    tree,
     edit: (fn) => { void ctx.mutate(s => editSessionTree(s, fn)); },
     // All of them in one write, at once (deleteSessions), which also drops
     // their audio; then — once the screen has turned round — the list read
@@ -85,6 +114,9 @@ export function AnalysisBrowser({ ctx, sessions, query, folderId, onOpenFolder, 
     empty: t('sessions.empty'),
     noResults: t(hasLibrary() ? 'sessions.noSearchResultsWithFolders' : 'sessions.noSearchResults'),
     tour: 'analysis-row',
+    aside: (item) => <LikedCount n={item.type === 'folder'
+      ? collectFolderSessionIds(tree, item.id).reduce((sum, id) => sum + liked(id), 0)
+      : liked(item.id)} />,
   };
   return (
     <FolderBrowser

@@ -94,6 +94,25 @@ function NotesBody({ box, onSave, placeholder }: { box: NotesBox; onSave: (notes
   );
 }
 
+/** A note shown on the page itself (2026-11-28, Bédou: a note written by hand
+ *  matters to whoever wrote it, and should be seen without a tap) — the
+ *  analysis's under its title, a tune's or a set's on its card, behind the
+ *  analyser's "Show notes in the analysis" (notesInAnalysis). Rendered as the
+ *  dialog renders it, markdown and ||spoilers|| included. Read only: the
+ *  notes button stays the way to edit it (the user, same day). Nothing at all
+ *  for an empty note. */
+export function NotesShown({ notes }: { notes: string | undefined }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const text = notes?.trim() ? notes : '';
+  useLayoutEffect(() => { ref.current?.replaceChildren(renderNotes(text)); }, [text]);
+  if (!text) return null;
+  return (
+    <div class="border-l-2 border-border pl-3 text-muted break-words">
+      <div ref={ref} />
+    </div>
+  );
+}
+
 /** Opens the notes of an analysis. `onSave` receives the whole text — empty
  *  when the note was cleared — and is the caller's to persist. */
 export function showAnalysisNotesModal(notes: string, onSave: (notes: string) => void): void {

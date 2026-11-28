@@ -80,3 +80,6 @@ export function toggleAnalysisTempo(): void { toggle(analysisTempo, TEMPO_KEY); 
 export const showsDetails = (v: AnalysisView) => v !== 'simple';
 export const showsEditing = (v: AnalysisView) => v === 'editor';
 export const showsFocus = (v: AnalysisView) => v === 'focus';
+/** The tunes' and sets' notes on their cards — with the analyser's option
+ *  (notesInAnalysis) — but in the Simple view (2026-11-28, the user). */
+export const showsNotes = (v: AnalysisView) => v !== 'simple';

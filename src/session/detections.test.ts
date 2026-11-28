@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findCardDetections, theSessionTuneId, cardsByExternalTuneId, cardOfTuneId, detectionTuneId, detectionsOnCards, sessionsOf } from './detections';
+import { findCardDetections, theSessionTuneId, cardsByExternalTuneId, cardOfTuneId, detectionTuneId, detectionsOnCards, notesInAnalysis, sessionsOf } from './detections';
 import { findByExternalId } from '../services/theSessionService';
 import { TUNE_ANALYSER_MODULE_KEY, type Analysis, type Detection } from './model';
 import type { Card } from '../types';
@@ -154,6 +154,17 @@ describe('detectionsOnCards', () => {
     expect(detectionsOnCards({ modules: {} })).toBe(true);
     expect(detectionsOnCards({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {} } } })).toBe(true);
     expect(detectionsOnCards({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {}, detectionsOnCards: false } } })).toBe(false);
+  });
+});
+
+describe('notesInAnalysis', () => {
+  // On for everyone who never touched it: a note written by hand is meant to
+  // be seen (2026-11-28). Only an explicit `false` hides it.
+  it('is on unless explicitly turned off', () => {
+    expect(notesInAnalysis({})).toBe(true);
+    expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {} } } })).toBe(true);
+    expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {}, notesInAnalysis: true } } })).toBe(true);
+    expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {}, notesInAnalysis: false } } })).toBe(false);
   });
 });
 

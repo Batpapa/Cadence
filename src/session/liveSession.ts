@@ -54,6 +54,10 @@ export interface LiveSessionCallbacks {
    *  session and KEEP what was captured up to here: everything already
    *  recognised is real, and the recorded audio is intact in IndexedDB. */
   onSourceEnded?: () => void;
+  /** The microphone was taken by another app and is being taken back (true),
+   *  or is back (false). The recording does not stop meanwhile: it records
+   *  silence (LiveStreamSource.recoverLostTrack). */
+  onMicLost?: (lost: boolean) => void;
   /** Stop asked from outside the screen — the Android notification's button.
    *  Handed to the UI so it takes the very path of the screen's own Stop:
    *  saving is only half of stopping, the screen then opens the summary. */
@@ -229,6 +233,9 @@ export class LiveSession {
         // the window before recording actually begins.
         if (this.phase === 'recording' || this.phase === 'paused') this.cb.onSourceEnded?.();
       };
+      // Lost to another app (a camera filming) and being taken back: the
+      // recording goes on in silence meanwhile (sources.ts, recoverLostTrack).
+      this.source.onMicLost = lost => { this._micLost = lost; this.cb.onMicLost?.(lost); };
       this.source.onStall = stalled => {
         if (stalled && this.phase === 'recording') void this.pause(true);
         else if (!stalled && this.autoPaused && this.phase === 'paused') void this.resume();
@@ -413,6 +420,13 @@ export class LiveSession {
    *  camera can film until Resume. */
   get micReleased(): boolean {
     return this.source.micReleased;
+  }
+
+  /** The microphone taken by another app, being taken back — recording
+   *  silence meanwhile (onMicLost). */
+  private _micLost = false;
+  get micLost(): boolean {
+    return this._micLost;
   }
 
   /** Paused by the system rather than by the user: the sound stopped reaching

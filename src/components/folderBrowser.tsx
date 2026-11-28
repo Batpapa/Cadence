@@ -62,6 +62,9 @@ export interface FolderSource {
   noResults: string;
   /** Its walkthrough mark on an item row, when it has one. */
   tour?: string;
+  /** What a row shows at its right end, folder or item, when anything — the
+   *  analyser's count of liked detections (2026-11-28). */
+  aside?: (item: TreeItem) => ComponentChildren;
 }
 
 /** The way out of a folder: the same folder (icons.tsx's FolderIcon), with the
@@ -199,11 +202,13 @@ function useCardDrag(ref: RefObject<HTMLElement>, opts: {
 
 /** One card, whichever kind of thing it holds — a folder and an item are the
  *  same object to the eye here, which is the whole point of the shape. */
-function Card({ icon, iconTitle, name, detail, onOpen, dragItem, target, accepts, onDrop, fromKey, tour }: {
+function Card({ icon, iconTitle, name, detail, aside, onOpen, dragItem, target, accepts, onDrop, fromKey, tour }: {
   icon: JSX.Element;
   iconTitle?: string;
   name: string;
   detail: string;
+  /** At the row's right end (FolderSource.aside). */
+  aside?: ComponentChildren;
   onOpen: (e: MouseEvent) => void;
   /** Its walkthrough mark (FolderSource.tour). */
   tour?: string;
@@ -233,6 +238,7 @@ function Card({ icon, iconTitle, name, detail, onOpen, dragItem, target, accepts
           </div>
           <div class="text-xs text-dim">{detail}</div>
         </div>
+        {aside}
       </div>
     </div>
   );
@@ -434,6 +440,7 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
                   icon={<FolderIcon size={12} />}
                   name={folder.name}
                   detail={folderDetail(childFolderIds(tree, folder.id).length, folderOrder(tree, folder.id, allIds).length, source.count)}
+                  aside={source.aside?.({ type: 'folder', id: folder.id })}
                   onOpen={(e) => onOpenFolder(folder.id, false, originOf(e))}
                   target={{ kind: 'folder', id: folder.id }}
                   accepts={() => false}
@@ -450,6 +457,7 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
                 iconTitle={source.iconTitle(s.id)}
                 name={s.name}
                 detail={source.detail(s.id)}
+                aside={source.aside?.({ type: 'session', id: s.id })}
                 onOpen={(e) => onOpenSession(s.id, originOf(e))}
                 target={{ kind: 'session', id: s.id }}
                 accepts={() => false}
@@ -505,6 +513,7 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
                   icon={<FolderIcon size={12} />}
                   name={folder.name}
                   detail={folderDetail(childFolderIds(tree, folder.id).length, folderOrder(tree, folder.id, allIds).length, source.count)}
+                  aside={source.aside?.({ type: 'folder', id: folder.id })}
                   onOpen={(e) => onOpenFolder(folder.id, undefined, originOf(e))}
                   dragItem={{ type: 'folder', id: folder.id }}
                   target={{ kind: 'folder', id: folder.id }}
@@ -522,6 +531,7 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
                 iconTitle={source.iconTitle(session.id)}
                 name={session.name}
                 detail={source.detail(session.id)}
+                aside={source.aside?.({ type: 'session', id: session.id })}
                 onOpen={(e) => onOpenSession(session.id, originOf(e))}
                 dragItem={{ type: 'session', id: session.id }}
                 target={{ kind: 'session', id: session.id }}

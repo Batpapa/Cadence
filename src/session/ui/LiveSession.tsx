@@ -14,7 +14,8 @@ import { DetectionCard, type DetectionCardOptions } from './DetectionCard';
 import { finishingTrackerFor } from './finishingModal';
 import { TunesetDetectionCard, FeedList, feedItems, feedChains } from './TunesetDetectionCard';
 import { AnalysisViewBar } from './AnalysisViewBar';
-import { analysisView, analysisStudy, showsDetails, showsEditing, showsFocus } from './analysisView';
+import { analysisView, analysisStudy, showsDetails, showsEditing, showsFocus, showsNotes } from './analysisView';
+import { notesInAnalysis } from '../detections';
 import { FocusView, useFeedFocus } from './FocusView';
 import { recordOf } from '../tunesets';
 import { useAutoFollowScroll } from './domInterop';
@@ -65,6 +66,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
   const [bgWarningText, setBgWarningText] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [autoPaused, setAutoPaused] = useState(() => live.autoPaused);
+  const [micLost, setMicLost] = useState(() => live.micLost);
 
 
   // Declared above the callback registration below, which needs it: the
@@ -116,8 +118,10 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
       // the same path as this screen's button, summary included.
       onStopRequested: () => { void onStopClick(); },
       onAutoPause: setAutoPaused,
+      onMicLost: setMicLost,
     });
     setAutoPaused(live.autoPaused);
+    setMicLost(live.micLost);
     // Re-entry (modal closed and reopened, or navigated away and back) while
     // a phase-changing event happened between the lazy useState initializers
     // above and this effect committing.
@@ -201,6 +205,8 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
   // the set marks.
   const view = analysisView.value;
   const details = showsDetails(view);
+  // The notes on the cards, as the finished analysis shows them.
+  const cardNotes = notesInAnalysis(ctx.user) && showsNotes(view);
   const editing = showsEditing(view);
   const study = analysisStudy.value;
   const focus = useFeedFocus(annotations);
@@ -222,6 +228,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
     getPinnedDeckIds: () => live.pinnedDeckIds,
     onToggleLike: (id) => { live.toggleLike(id); setDetections(live.getDetections()); },
     onEditNotes: (id, notes) => { live.setNotes(id, notes); setDetections(live.getDetections()); },
+    showNotes: cardNotes,
     onSelectAlternate: (id, pick) => { live.selectAlternate(id, pick); setDetections(live.getDetections()); },
     onAddManualAlternate: (id, tune) => { live.addManualAlternate(id, tune); setDetections(live.getDetections()); },
     onRemoveManualAlternate: (id, tuneId) => { live.removeManualAlternate(id, tuneId); setDetections(live.getDetections()); },
@@ -302,6 +309,9 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         {/* Paused by the system, not by the user — see LiveSession.autoPaused.
             Resumed by the button above, or on its own. */}
         {paused && autoPaused && <p class="text-xs text-danger mt-2">{t('sessions.autoPaused')}</p>}
+        {/* Another app took the microphone (a camera filming): the recording
+            goes on, in silence, until it is back (sources.ts). */}
+        {micLost && phase === 'recording' && <p class="text-xs text-warn mt-2">{t('sessions.micLost')}</p>}
         {/* Only once something is being recorded: before that there is nothing
             to send, and no session to name in meta.json. Nor for a recording
             that will not be kept (keepRecordings.ts). */}
@@ -350,6 +360,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
                 record: recordOf(table, chain),
                 onToggleLike: (r) => { live.toggleSetLike(r.id); setDetections(live.getDetections()); },
                 onEditNotes: (r, notes) => { live.setSetNotes(r.id, notes); setDetections(live.getDetections()); },
+                showNotes: cardNotes,
                 sessionStartMs: live.startedAt || undefined,
                 details,
                 study,

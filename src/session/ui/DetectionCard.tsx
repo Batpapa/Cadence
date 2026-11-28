@@ -5,7 +5,7 @@ import type { AppContext, SessionRating } from '../../types';
 import { t } from '../../services/i18nService';
 import { HeartIcon, HourglassIcon, ChevronDownIcon, PencilIcon, TrashIcon, CheckIcon, NotesIcon, RatingIcon } from '../../components/icons';
 import { RatingLabel } from '../../components/ratingLabel';
-import { showDetectionNotesModal } from './AnalysisNotesModal';
+import { showDetectionNotesModal, NotesShown } from './AnalysisNotesModal';
 import { IconButton } from '../../components/ui';
 import { isCardId } from '../recognition/cardIndex';
 import { hasLibrary } from '../../services/pageMode';
@@ -137,6 +137,9 @@ export interface DetectionCardOptions {
    *  Makes the notes button right of the heart (2026-11-16, the user's place
    *  for it, on every view). */
   onEditNotes?: (annotationId: string, notes: string) => void;
+  /** Its note shown on the card, under its facts (NotesShown) — the
+   *  analyser's "Show notes in the analysis", but in the Simple view. */
+  showNotes?: boolean;
   /** Records the user's verdict on this detection's identity — makes the
    *  confidence badge clickable (it opens the "explore alternatives" picker).
    *  A tune confirms it, `null` un-confirms and hands it back to the decoder.
@@ -814,6 +817,8 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
             define it rather than on a row of its own (2026-09-20). */}
         {opts.metaActions && <span class="ml-auto flex items-center gap-1.5">{opts.metaActions()}</span>}
       </div>}
+
+      {opts.showNotes && <NotesShown notes={ann.notes} />}
 
       {showReviewLog && opts.study !== false && (focus ? (
         <div class="pt-2">

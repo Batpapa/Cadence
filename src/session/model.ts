@@ -318,6 +318,11 @@ export interface TuneAnalyserModuleData {
    *  FROZEN name: it is in every user's synced blob, and a renamed field would
    *  read as absent — on — for everyone who had switched sets off. */
   experimentalSets?: boolean;
+  /** "Show notes in the analysis" (2026-11-28, Bédou's request, the user's
+   *  call): the analysis's note under its title, and its tunes' and sets'
+   *  notes on their cards — but in the Simple view. Absent = on; only `false`
+   *  is ever written. Read it through `notesInAnalysis()`. */
+  notesInAnalysis?: boolean;
   // `pitchShift` (the instruments' pitch in semitones, 2026-09-13) and
   // `anyPitch` (2026-11-07) were settings here, retired the same day the engine
   // started looking in every key and tuning by itself (ffWorker.ts). Synced
