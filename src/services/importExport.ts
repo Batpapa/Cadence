@@ -269,6 +269,15 @@ function sanitizeAttachment(raw: unknown): unknown {
     if (typeof raw['mimeType'] !== 'string') raw['mimeType'] = 'text/plain';
     if (typeof raw['name'] !== 'string') raw['name'] = 'file.txt';
     sanitizeAudioPresets(raw);
+    // A transcription's marks (types.ts, `transcribed`): only well-formed
+    // ones kept — they are walked as a list, by shape.
+    if ('transcribed' in raw) {
+      const marks = Array.isArray(raw['transcribed'])
+        ? raw['transcribed'].filter((m): m is Record<string, unknown> => isRecord(m)
+          && typeof m['transcriptionId'] === 'string' && Number.isInteger(m['x']) && typeof m['sum'] === 'string')
+        : [];
+      if (marks.length) raw['transcribed'] = marks; else delete raw['transcribed'];
+    }
   } else if (raw['type'] === 'card') {
     sanitizeCardRef(raw);
   }

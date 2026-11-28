@@ -11,6 +11,7 @@ import { ICON_CREATE } from '../../components/theSessionImport';
 import { successLine, errorLine } from '../../components/importAtoms';
 import { transcriptionModuleOf, type TranscriptionRecord } from '../model';
 import { createCard, addToCard } from '../cards';
+import { placementsOf } from '../cardLinks';
 
 // ── Into the cards ───────────────────────────────────────────────────────────
 // One way in, "Add to a card" (2026-11-28, the user: one button for both), as
@@ -19,8 +20,8 @@ import { createCard, addToCard } from '../cards';
 //   - A new card: its name, Create, the deck choice every new card asks
 //     (deckSelector.tsx) — the transcription's ABC its score.
 //   - An existing card: picked in the search, which is the whole act — the
-//     ABC added as a new file of its own (the user: no version into one of
-//     its files; the card's own editor is where versions are made).
+//     ABC added as a new file of its own. A version into a file that holds
+//     one of it already is the page's "Added to" (AddedTo.tsx).
 // Either way the dialog stays, saying what was done, the card's name the way to
 // it — no going there of itself: the transcription is what is on screen. The
 // transcription is read afresh at each act — a correction saved since is what
@@ -60,10 +61,14 @@ function ToCard({ record, onOpenCard }: { record: TranscriptionRecord; onOpenCar
 
 /** The card the transcription came from: the ABC added to it at once, as
  *  "An existing card" would — the row then says it was, its name the way to
- *  the card. Once: a second tap would add a second file. */
+ *  the card. Once: a second tap would add a second file. Ticked from the
+ *  start when the card holds it already — a correction goes there from the
+ *  page's "Added to" (cardLinks.ts). */
 function OriginChoice({ record, cardId, name, onOpenCard }: { record: TranscriptionRecord; cardId: string; name: string; onOpenCard: (cardId: string) => void }) {
   const [status, setStatus] = useState<ComponentChild>('');
-  const [state, setState] = useState<'idle' | 'busy' | 'done'>('idle');
+  const [state, setState] = useState<'idle' | 'busy' | 'done'>(
+    () => (placementsOf(appState.value, record.id).some(p => p.cardId === cardId) ? 'done' : 'idle'),
+  );
   const add = () => {
     if (state !== 'idle') return;
     const r = fresh(record.id);

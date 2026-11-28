@@ -111,6 +111,21 @@ export interface CardRef {
 
 export type CardReferenceAttachment = { type: 'card' } & CardRef;
 
+/** ⚠️ NAMES FROZEN. A version of an ABC file made from a transcription
+ *  (`Attachment.transcribed`, transcription/cardLinks.ts). */
+export interface TranscribedVersion {
+  /** The transcription's id (TranscriptionRecord.id). */
+  transcriptionId: string;
+  /** The version's `X:` number: what designates it in its file, whatever is
+   *  done to its text or to the versions around it — the score viewer keeps
+   *  a version's `X:` line and numbers a new one past the highest. */
+  x: number;
+  /** A fingerprint of the version's text as it was written there (abcSum):
+   *  still the same, the version has not been touched on the card, and the
+   *  transcription corrected since may replace it. */
+  sum: string;
+}
+
 export type Attachment =
   | ({ type: 'file' } & FileEntry & {
       /** Multi-tune ABC files only: which splitAbcTunes() index to open by
@@ -137,6 +152,16 @@ export type Attachment =
        *  the analysis tells the clip is already attached, whatever the file has
        *  since been renamed to. It was a tag inside the name until schema V8. */
       clipOf?: string;
+      /** ⚠️ NAME FROZEN (and its fields). ABC files only: the versions of
+       *  this file that came from a transcription (2026-11-28, the user) —
+       *  one per version, a file holding versions of several. What the
+       *  transcription lists as "Added to", and what lets the score's viewer
+       *  lead back to it. Kept by edits made on the card: `sum` is how a
+       *  version left as it was is told from one edited since. A mark whose
+       *  version is gone (deleted in the viewer) is dropped with it
+       *  (cardFiles.ts); one whose transcription is gone, or not in this
+       *  user's data (a card received), simply leads nowhere. */
+      transcribed?: TranscribedVersion[];
       /** Set when the bytes are not in `data` — see ExternalFile. Read it
        *  through attachmentStore.ts, never by hand: resolving an attachment
        *  means "this device, then Drive", and that decision lives there. */
@@ -561,8 +586,10 @@ export type Route =
   // The Transcription module (2026-11-27): its list (searched as the
   // analyser's is, the search in the route), or one transcription. A
   // transcription being set up is not a route: a recording cannot travel in
-  // one (transcription/ui/state.ts).
-  | { view: 'transcriptions'; id?: string; search?: string; folder?: string };
+  // one (transcription/ui/state.ts). `target`: the card version it was
+  // reached from (a score's header, cardLinks.ts), its "Added to" row ringed
+  // in gold as a detection is from "Detected in".
+  | { view: 'transcriptions'; id?: string; search?: string; folder?: string; target?: string };
 
 export interface AppContext {
   user: AppState;

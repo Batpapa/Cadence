@@ -13,7 +13,7 @@ import { TranscriptionLibrary } from '../transcription/ui/library';
 export function TranscriptionsView(route: Extract<Route, { view: 'transcriptions' }>) {
   // A take kept and not transcribed (audioDb.ts, PendingTake): its setup back.
   useEffect(() => { void resumePendingTake(); }, []);
-  if (route.id) return <TranscriptionScreen id={route.id} />;
+  if (route.id) return <TranscriptionScreen id={route.id} target={route.target} />;
   const s = setup.value;
   return (
     <div class="h-full overflow-y-auto view-enter">

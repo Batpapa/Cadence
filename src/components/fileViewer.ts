@@ -4,7 +4,8 @@ import { iconElement, ExternalLinkIcon, GearIcon, TranscribeIcon } from './icons
 import { t } from '../services/i18nService';
 import { isAbcFile } from '../services/abcService';
 import { modalMaxH, modalMaxW } from '../services/zoomService';
-import { showModal, updateTopModal, type ModalHeaderAction } from './modal';
+import { signal, computed } from '@preact/signals';
+import { showModal, updateTopModal, closeAllModals, type ModalHeaderAction } from './modal';
 import { splitFileName, renamedFileName } from '../services/attachmentNames';
 import { registerOverlay } from './overlayStack';
 import { viewMimeType, isHeif, heifToJpeg } from '../services/heic';
@@ -84,7 +85,14 @@ export function showPreviewModal(
     return 'saved';
   });
 
-  const ctx: ViewerContext = { entry, body, opts, save, closed: () => closed, whenClosed, hooks, mediaMaxH };
+  /** A score's way back to the transcription of the version on screen
+   *  (PreviewModalOpts.transcriptionOf), as the viewer says which it shows. */
+  const toTranscription = signal<(() => void) | null>(null);
+  const transcriptionOf = opts?.transcriptionOf;
+  const ctx: ViewerContext = {
+    entry, body, opts, save, closed: () => closed, whenClosed, hooks, mediaMaxH,
+    ...(transcriptionOf ? { versionShown: (version: string) => { toTranscription.value = transcriptionOf(version); } } : {}),
+  };
 
   if (m.startsWith('audio/')) {
     body.classList.replace('items-center', 'items-start');
@@ -231,6 +239,21 @@ export function showPreviewModal(
     // a whole, and the dialog's own controls (full page, ✕) close the row.
     headerActions: transcribeAction ? [transcribeAction] : isScore
       ? [
+          // The transcription the version on screen came from, first: the
+          // same icon as a recording's "Transcribe", the same place
+          // (2026-11-28, the user). Left as a page is left — an edit not
+          // saved asks first — and every dialog with it.
+          ...(transcriptionOf ? [{
+            icon: iconElement(TranscribeIcon, 16),
+            title: t('fileViewer.abc.toTranscription'),
+            shown: computed(() => toTranscription.value !== null),
+            onClick: () => {
+              const go = toTranscription.value;
+              if (!go) return;
+              const leave = () => { closeAllModals(); go(); };
+              if (!(hooks.guardClose?.(leave) ?? false)) leave();
+            },
+          }] : []),
           {
             icon: iconElement(ExternalLinkIcon, 16),
             title: t('fileViewer.abc.openInAbcTools'),

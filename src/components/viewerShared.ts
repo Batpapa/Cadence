@@ -51,6 +51,9 @@ export interface ViewerContext {
    *  Absent: always — a dialog's viewer is on top for as long as it is open.
    *  A score in a page (scoreViewer.ts) gives them up to any dialog over it. */
   ownsKeys?: () => boolean;
+  /** Told the version a score shows, at each one shown — its text as stored,
+   *  `X:` line included. */
+  versionShown?: (version: string) => void;
 }
 
 /** What a format hands the dialog around it. Each is optional: the score is
@@ -142,9 +145,13 @@ export interface PreviewModalOpts {
   /** An audio file's presets (audioPresets.ts). Absent: the player has no
    *  preset bar — there is nowhere to keep them. */
   audioPresets?: AudioPresetsBinding;
-  /** A film's sound into the Transcription module (2026-11-28): a button
-   *  under the film. Absent: none. */
+  /** A film's sound into the Transcription module (2026-11-28): an icon in
+   *  the header. Absent: none. */
   onTranscribe?: AudioPresetsBinding['onTranscribe'];
+  /** A score's way back to the transcription the version on screen was made
+   *  from (2026-11-28, the user — transcription/cardLinks.ts): asked at each
+   *  version shown, the header's icon there while it answers. Absent: none. */
+  transcriptionOf?: (version: string) => (() => void) | null;
   /** A note to be chosen on the score (2026-11-28, the Transcription
    *  module's "Align the bars"): while `active`, a tap on a note hands its
    *  rank — among the notes and rests written, a tied note's every part

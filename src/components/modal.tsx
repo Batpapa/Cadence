@@ -1,4 +1,4 @@
-import { signal, type Signal } from '@preact/signals';
+import { signal, type Signal, type ReadonlySignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
 import { render } from 'preact';
@@ -49,6 +49,10 @@ export interface ModalHeaderAction {
   /** The name a walkthrough step points at it by (walkthrough/). */
   tour?: string;
   onClick: () => void;
+  /** Whether it is there now, for one that comes and goes with what the
+   *  dialog shows — a score's way back to its transcription, version by
+   *  version (fileViewer.ts). Absent: always. */
+  shown?: ReadonlySignal<boolean>;
 }
 
 /** Everything about a modal beyond its title, body and footer buttons.
@@ -646,7 +650,7 @@ function ModalDialog({ entry }: { entry: ModalEntry }) {
               which truncates, needs the room on a phone. Kept to the right
               when they go under a name. */}
           <div class="flex items-center shrink-0 ml-auto">
-            {entry.headerActions.map((action, i) => (
+            {entry.headerActions.map((action, i) => (action.shown && !action.shown.value ? null :
               <button
                 key={i}
                 class="icon-btn"

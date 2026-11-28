@@ -18,7 +18,7 @@ import {
 import { t } from '../services/i18nService';
 import { unlockAbcjsAudio, claimAudioFocus, releaseAudioFocus } from '../services/audioSession';
 import {
-  injectDefaultTempo, stripForRender, decodeAbc, splitAbcTunes, parseAbcBlock, abcOpenMode,
+  injectDefaultTempo, stripForRender, decodeAbc, splitAbcTunes, parseAbcBlock, abcOpenMode, maxVersionNumber,
   showAbcSyntaxCheck, suggestPlayedVersion, blankForRender, locateAbcWarning, abcWarningRange,
   abcPaper, abcSwingAtOpen, meterCanSwing, ABC_PAPERS
 } from '../services/abcService';
@@ -1977,6 +1977,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     }
     // The sound of the version now on screen.
     engine?.prepareSound();
+    ctx.versionShown?.(tunes[currentIndex] ?? '');
   }
 
   /** The editor's face: the stave and its text together, of a file that can
@@ -2184,11 +2185,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       // Read from the list being written, not from `tunes` — a header the
       // user has just changed in the box and not yet saved is the one to copy.
       const src = parseAbcBlock(blocks[currentIndex] ?? '');
-      let maxX = 0;
-      for (const b of blocks) {
-        const m = /^X:\s*(\d+)/m.exec(b);
-        if (m) maxX = Math.max(maxX, parseInt(m[1]!, 10));
-      }
+      const maxX = maxVersionNumber(blocks);
       return [
         `X: ${maxX + 1}`,
         ...(src.title ? [`T: ${src.title}`] : []),

@@ -36,6 +36,7 @@ import { showNewCardModal, type NewCardPreset } from './theSessionImport';
 import { t } from '../services/i18nService';
 import { theSessionOffered, irishTuneInfoOffered, transcribeFromOffered } from '../services/extensions';
 import { downloadIcon } from './playbackIcons';
+import { transcriptionOfVersion } from '../transcription/cardLinks';
 import { viewMimeType } from '../services/heic';
 
 // ── MIME helpers ──────────────────────────────────────────────────────────────
@@ -346,7 +347,7 @@ function transcriber(card: Card | undefined): AudioPresetsBinding['onTranscribe'
 
 // ── Row content ──────────────────────────────────────────────────────────────
 
-function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename, onSetPreferredIndex, audioPresets, audioSync, onKeepRecording, onTranscribe, glyph, onOpen, onDownload }: {
+function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename, onSetPreferredIndex, audioPresets, audioSync, onKeepRecording, onTranscribe, transcriptionOf, glyph, onOpen, onDownload }: {
   entry: FileEntry & { preferredIndex?: number };
   onRemove: () => void;
   editable: boolean;
@@ -365,6 +366,9 @@ function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename,
   /** A film's sound into the Transcription module (an audio file's is its
    *  player's, through `audioPresets`). */
   onTranscribe?: AudioPresetsBinding['onTranscribe'];
+  /** A score's way back to the transcription of the version shown
+   *  (transcriptionLink). */
+  transcriptionOf?: PreviewModalOpts['transcriptionOf'];
   /** Replaces the MIME glyph. Used to mark a file the app generates, which is
    *  not the same kind of thing as one the user attached. */
   glyph?: ComponentChild;
@@ -437,7 +441,7 @@ function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename,
           // Favoriting a version isn't "editing" the card — available regardless of `editable`.
           onClick={!previewable ? undefined : onOpen ?? (() => void withResolvedEntry(entry, resolved => showPreviewModal(resolved, editable ? onSave : undefined, {
             initialIndex: entry.preferredIndex, favoriteIndex: entry.preferredIndex, onSetPreferredIndex,
-            onRename: editable ? onRename : undefined, audioPresets, audioSync, onKeepRecording, onTranscribe,
+            onRename: editable ? onRename : undefined, audioPresets, audioSync, onKeepRecording, onTranscribe, transcriptionOf,
             editGate: editable ? editGate : undefined,
           })))}
         >
@@ -845,6 +849,24 @@ function theSessionGate(options: AttachmentListOptions, i: number): ((version: n
 
 /** The save of the card's file at `i` from its viewer: none for a set's
  *  generated score, nor for TheSession's (theSessionGate). */
+/** A file row's key (navOrigin.ts): the row lit when the page is gone back
+ *  to from where it led — its score's way to a transcription. */
+const fileRowKey = (i: number): string => `file:${i}`;
+
+/** A score's way back to the transcription a version came from
+ *  (transcription/cardLinks.ts) — on the card's own page, as its recordings'
+ *  "Transcribe": from a review it would leave the review half-way. The file
+ *  read live: a version deleted in the very viewer asking takes its mark with
+ *  it. Neither TheSession's score nor a set's: no transcription goes there. */
+function transcriptionLink(options: AttachmentListOptions, att: FileAttachment, i: number): PreviewModalOpts['transcriptionOf'] {
+  const cardId = options.card?.id;
+  if (!options.transcribe || !cardId || att.generatedBy || !isAbcFile(att)) return undefined;
+  return (version) => {
+    const live = appState.value.cards[cardId]?.content.attachments[i];
+    return transcriptionOfVersion(live?.type === 'file' && live.name === att.name ? live : att, version, { cardId, index: i, from: fileRowKey(i) });
+  };
+}
+
 function fileSaver(options: AttachmentListOptions, att: FileAttachment, i: number): ((data: string) => void) | undefined {
   const onUpdateFile = options.onUpdateFile;
   return onUpdateFile && att.generatedBy !== 'tuneset' && att.generatedBy !== 'thesession'
@@ -876,9 +898,10 @@ export interface AttachmentListOptions {
    *  how the file is listened to, not what it contains. `id` finds the file
    *  again should the list have moved under an open player. */
   onSetAudioPresets?: (i: number, id: AttachmentIdentity, presets: AudioPreset[], defaultId: string | undefined) => void;
-  /** The player offers to transcribe what it has on screen (2026-11-28) —
-   *  on the card's own page only: from a review it would leave the review
-   *  half-way. */
+  /** The Transcription module's ways in and out (2026-11-28): the players
+   *  offer to transcribe what they have on screen, and a score made from a
+   *  transcription leads back to it — on the card's own page only: from a
+   *  review either would leave the review half-way. */
   transcribe?: boolean;
   /** Renames a file attachment — the full new name, extension already kept. */
   onRenameFile?: (i: number, name: string) => void;
@@ -970,9 +993,10 @@ async function resolvedTunesetEntry(card: Card): Promise<FileEntry | null> {
 }
 
 /** `editAt`: opened on the editor's face at that version — a copy of
- *  TheSession's score, just made or found (theSessionGate). */
+ *  TheSession's score, just made or found (theSessionGate). `openAt`: opened
+ *  at that version, on the face it opens on (openOnArrival). */
 async function openResolvedScore(
-  options: AttachmentListOptions, att: FileAttachment, i: number, editAt?: number, carry?: AudioSyncCarry,
+  options: AttachmentListOptions, att: FileAttachment, i: number, editAt?: number, carry?: AudioSyncCarry, openAt?: number,
 ): Promise<void> {
   const { editable, card } = options;
   const isSet = att.generatedBy === 'tuneset' && !!card;
@@ -999,7 +1023,8 @@ async function openResolvedScore(
     : att;
 
   showPreviewModal(entry, editable ? fileSaver(options, att, i) : undefined, {
-    initialIndex: editAt ?? att.preferredIndex,
+    transcriptionOf: transcriptionLink(options, att, i),
+    initialIndex: editAt ?? openAt ?? att.preferredIndex,
     initialFace: editAt !== undefined ? 'both' : undefined,
     editGate: att.generatedBy === 'thesession' ? theSessionGate(options, i) : undefined,
     favoriteIndex: att.preferredIndex,
@@ -1024,6 +1049,17 @@ async function openResolvedScore(
     sources: att.generatedBy !== 'tuneset',
     onKeepRecording: options.onKeepRecording,
   });
+}
+
+/** A card's score to open once its page is there, at a version — asked by
+ *  a transcription's "Added to" (2026-11-28, the user: to the card, the file
+ *  open where the version is, not a dialog over the transcription). One, taken
+ *  once, by the card page's list (`transcribe`); dropped when its file is no
+ *  longer where it was. */
+let pendingOpen: { cardId: string; index: number; name: string; version: number } | null = null;
+
+export function openOnArrival(req: { cardId: string; index: number; name: string; version: number }): void {
+  pendingOpen = req;
 }
 
 /** Opens ONE named attachment as a score, resolving whatever it needs first.
@@ -1052,6 +1088,17 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
   const card = options.card;
 
   const scratch = useRef<DragScratch>({ draggedIdx: null, indicatorEl: null }).current;
+
+  // A score asked to open here on arrival (openOnArrival) — on the card's own
+  // page only, the one a transcription leads to.
+  useEffect(() => {
+    const req = pendingOpen;
+    if (!req || !options.transcribe || card?.id !== req.cardId) return;
+    pendingOpen = null;
+    const att = attachments[req.index];
+    if (att?.type === 'file' && att.name === req.name) void openResolvedScore(options, att, req.index, undefined, undefined, req.version);
+    // eslint-disable-next-line
+  }, [card?.id]);
 
   const hasAbc = hasTunesetScore(attachments);
 
@@ -1111,7 +1158,7 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
       {attachments.length > 0 && (
         <div class="space-y-1">
           {attachments.map((att, i) => (
-            <AttachmentRow key={i} index={i} editable={editable} onReorder={onReorder} scratch={scratch} fromKey={att.type === 'card' ? `ref:${i}` : undefined}>
+            <AttachmentRow key={i} index={i} editable={editable} onReorder={onReorder} scratch={scratch} fromKey={att.type === 'card' ? `ref:${i}` : att.type === 'file' ? fileRowKey(i) : undefined}>
               {att.type === 'file' ? (
                 <FileRowContent
                   entry={resolve(att) as FileEntry & { preferredIndex?: number }}
@@ -1137,6 +1184,7 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
                   // the take's way to the card has to be handed to it too —
                   // missed at first, the record button was nowhere (2026-11-01).
                   onKeepRecording={isAbcFile(att) ? options.onKeepRecording : undefined}
+                  transcriptionOf={transcriptionLink(options, att, i)}
                   // A set's fused score has no bytes of its own — see `resolve`
                   // above. Both gestures rebuild it from members whose scores
                   // are actually in hand, and say so when one is not.

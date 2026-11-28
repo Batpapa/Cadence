@@ -8,22 +8,25 @@ import { addCardsToDecks } from '../services/deckService';
 import { CARD_TYPE_TUNE } from '../services/cardTypeService';
 import { typeTag, keyTag } from '../services/tagGroups';
 import { DANCES, sessionKeyOf } from './settings';
-import { currentAbc, retitled, type TranscriptionRecord } from './model';
+import { currentAbc, type TranscriptionRecord } from './model';
+import { markOf, versionText } from './cardLinks';
 
 // ── A transcription into the cards ───────────────────────────────────────────
-// A new card made of it, or an existing card given it as a new ABC file (the
-// user, 2026-11-28 — versions into a card's own files were offered, then
-// dropped: one way, the plainest). What a card gets is its own, with no mark
-// of where it came from (the user, 2026-11-28: no link between the two —
-// the trace once written on the file is gone): nothing here is undone by
-// deleting the transcription, nor followed by correcting it. The recording
+// A new card made of it, or an existing card given it as a new ABC file. What
+// a card gets is its own: nothing here is undone by deleting the
+// transcription, nor followed by correcting it. Its version is marked
+// (cardLinks.ts, since 2026-11-28 — before, by the user's choice, nothing was):
+// the transcription lists where it went and may bring a correction there,
+// as a replacement or as a new version, from its own page. The recording
 // does not go along.
 
 /** The ABC as a card's score file, named after `base` — and titled after it,
- *  where its title is still the transcription's name (retitled). */
+ *  where its title is still the transcription's name (retitled) — its version
+ *  marked as the transcription's. */
 async function abcAttachment(record: TranscriptionRecord, base: string): Promise<FileAttachment> {
-  const file = textAttachment(sanitizeFileBase(base) || 'transcription', retitled(currentAbc(record), record.name, base), 'abc');
-  return attachmentFor(file, appState.value);
+  const text = versionText(record, base);
+  const file = textAttachment(sanitizeFileBase(base) || 'transcription', text, 'abc');
+  return { ...await attachmentFor(file, appState.value), transcribed: [markOf(record, text)] };
 }
 
 /** The new card: the transcription's ABC as its score, its dance and key as
@@ -48,10 +51,9 @@ export async function createCard(record: TranscriptionRecord, name: string, deck
   return id;
 }
 
-/** The transcription added to card `cardId`, as an ABC file of its own —
- *  never a version into one of the card's files (2026-11-28, the user: the
- *  card's editor is where its versions are made). Throws when the card is
- *  gone. */
+/** The transcription added to card `cardId`, as an ABC file of its own — a
+ *  version into a file already holding one of it is the transcription page's
+ *  ("Added to", cardLinks.ts). Throws when the card is gone. */
 export async function addToCard(record: TranscriptionRecord, cardId: string): Promise<void> {
   if (!appState.value.cards[cardId]) throw new Error('card gone');
   const file = await abcAttachment(record, record.name);

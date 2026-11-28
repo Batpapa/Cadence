@@ -29,6 +29,7 @@ import { transcriptionAudio, transcriptionDownloads } from '../audioSync';
 import { SOURCE_ICON, sourceName, startRedo } from './setup';
 import { showExportAbcModal } from './exportModal';
 import { showAddToCard } from './cardModals';
+import { AddedTo } from './AddedTo';
 import { runRealign } from './realign';
 import { abcHeader } from './library';
 
@@ -131,7 +132,7 @@ async function downloadRecording(r: TranscriptionRecord, audio: Blob): Promise<v
   downloadBlob(audio, `${sanitizeFileBase(r.name) || 'transcription'}.${ext}`);
 }
 
-export function TranscriptionScreen({ id }: { id: string }) {
+export function TranscriptionScreen({ id, target }: { id: string; target?: string }) {
   const record = transcriptionModuleOf(appState.value)?.transcriptions[id];
   const hostRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<ScoreViewer | null>(null);
@@ -491,6 +492,9 @@ export function TranscriptionScreen({ id }: { id: string }) {
       <div class="flex-1 min-h-0 flex flex-col">
         <div ref={hostRef} />
       </div>
+
+      {/* Where it went, and a correction taken there (AddedTo.tsx). */}
+      {hasLibrary() && <AddedTo record={record} act={leave} target={target} />}
 
       {/* What a transcription is for, under it: the .abc out — a file or the
           clipboard, the edit on screen included — and one way into the cards,

@@ -1,11 +1,27 @@
 import { appState, mutate } from '../store';
 import { replaceExternalBytes, isExternal, uploadAttachmentSoon, condemnAttachmentFile, mutateWithRule } from './attachmentStore';
 import { copyFileName } from './attachmentNames';
+import { decodeAbc, splitAbcTunes, abcVersionNumber } from './abcService';
+import type { FileAttachment } from '../types';
 
 // ── Writing a card's file from wherever it is open ───────────────────────────
 // The card page's own (views/card.tsx) and a score opened from a detection
 // (session/ui/abcPreview.tsx) write the same way: out of the card view since
 // 2026-11-22, when the detection's score became editable too.
+
+/** The transcription marks of `target` (Attachment.transcribed) whose
+ *  version is still in `data`: a version deleted takes its mark with it —
+ *  else the next version added, numbered past the highest left, could take
+ *  its `X:` number, and the mark would designate a version that never came
+ *  from the transcription. */
+function keepLiveMarks(target: FileAttachment, data: string): void {
+  if (!target.transcribed?.length) return;
+  let numbers: Set<number>;
+  try { numbers = new Set(splitAbcTunes(decodeAbc({ ...target, data })).map(abcVersionNumber).filter((x): x is number => x !== null)); } catch { return; }
+  const live = target.transcribed.filter(m => numbers.has(m.x));
+  if (live.length === target.transcribed.length) return;
+  if (live.length) target.transcribed = live; else delete target.transcribed;
+}
 
 /** Writes `data` (base64) into the card's file at `i`. */
 export function updateCardFile(cardId: string, i: number, data: string): Promise<void> {
@@ -24,7 +40,7 @@ export function updateCardFile(cardId: string, i: number, data: string): Promise
       // actually carries the new id.
       .then(external => mutate(s => {
         const target = s.cards[cardId]!.content.attachments[i];
-        if (target?.type === 'file' && target.external) target.external = external;
+        if (target?.type === 'file' && target.external) { target.external = external; keepLiveMarks(target, data); }
       }).then(() => {
         // The old content is referenced by nothing in the CURRENT state,
         // so its Drive copy goes. Its local bytes stay for the sweep to
@@ -36,7 +52,7 @@ export function updateCardFile(cardId: string, i: number, data: string): Promise
   }
   return mutate(s => {
     const target = s.cards[cardId]!.content.attachments[i];
-    if (target && target.type === 'file') target.data = data;
+    if (target && target.type === 'file') { target.data = data; keepLiveMarks(target, data); }
   });
 }
 

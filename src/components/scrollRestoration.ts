@@ -170,12 +170,20 @@ export function initScrollRestoration(): void {
 
     // Preact re-renders on a microtask after the signal write, so by the next
     // animation frame the element in the document belongs to the new view.
+    // The row is looked for in the whole page, not in what scrolls: a page
+    // that does not scroll as a whole — a transcription, its score's boxes the
+    // only scrollers in it, mounted once its recording is found — keeps its
+    // rows outside them, and may have nothing that scrolls yet (2026-11-28).
+    const flash = () => {
+      const page = document.querySelector<HTMLElement>('main');
+      if (flashKey !== null && page) cancelFlash = flashOrigin(page, flashKey);
+    };
     const raf = requestAnimationFrame(() => {
       const el = scroller();
-      if (!el) return;
+      if (!el) { flash(); return; }
       const startSaving = () => {
         detachSaver = attachSaver(el, id);
-        if (flashKey !== null) cancelFlash = flashOrigin(el, flashKey);
+        flash();
       };
       // One path, whatever brought us here. recallScroll answers with this
       // history entry's own offset when it has one — going back, or a view

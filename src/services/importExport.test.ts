@@ -93,6 +93,16 @@ describe('parseCardPackage', () => {
     expect(imported!.name).toBe('Cooley');
     expect((imported!.content.attachments[0] as { data: string }).data).toBe('QUJD');
   });
+
+  it('keeps a version\'s transcription marks, and only well-formed ones', async () => {
+    const good = { transcriptionId: 't1', x: 2, sum: 'abc' };
+    const file = (transcribed: unknown) => ({ type: 'file', name: 'x.abc', mimeType: 'text/vnd.abc', data: 'QUJD', transcribed }) as unknown as Attachment;
+    const json = JSON.stringify({ schemaVersion: 9, cards: [card([file([good, { x: 'no' }, 3]), file('nonsense')])] });
+    const [imported] = await parseCardPackage(new File([json], 'marks.cdc'));
+    const [a, b] = imported!.content.attachments as Array<{ transcribed?: unknown }>;
+    expect(a!.transcribed).toEqual([good]);
+    expect(b!.transcribed).toBeUndefined();
+  });
 });
 
 // ── The cards a package's cards refer to (2026-11-28) ───────────────────────

@@ -123,6 +123,22 @@ export function splitAbcTunes(abc: string): string[] {
   return tunes.filter(t => t.trim());
 }
 
+/** A version's `X:` number — what designates it in its file — or null for a
+ *  block without one (a hand-made file's only tune, typically). Read where
+ *  splitAbcTunes cuts: the block's first `X:` line with a number. */
+export function abcVersionNumber(block: string): number | null {
+  const m = /^X:\s*(\d+)/m.exec(block);
+  return m ? parseInt(m[1]!, 10) : null;
+}
+
+/** The highest `X:` number among `blocks`, 0 for none: a new version takes
+ *  the next, which collides with nothing even after deletions. */
+export function maxVersionNumber(blocks: readonly string[]): number {
+  let max = 0;
+  for (const b of blocks) max = Math.max(max, abcVersionNumber(b) ?? 0);
+  return max;
+}
+
 /** The header fields a fused block needs to carry over, plus the music itself.
  *  Deliberately lenient: our own generated blocks have a known shape, but a
  *  user's hand-made .abc attachment does not, and a missing field is simply
