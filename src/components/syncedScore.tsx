@@ -10,12 +10,30 @@ import { appState } from '../store';
 import { WakeLockManager } from '../services/wakeLock';
 import type { ScoreFace } from '../types';
 import { bindFaceSplit, type FaceSplit } from './faceSplit';
-import { playTap, stopTap, tapTracks, type MidiPitch } from '../services/abcTapNote';
+import { playTap, stopTap, tapTracks, preloadTap, type MidiPitch } from '../services/abcTapNote';
+import { voiceGain } from '../services/playbackVolume';
+import { outputLag } from '../services/audioOutputLag';
 
 /** The voice's notes, written lengths at this pace — a quaver half a second,
  *  clamped by tapTracks — and each cut short by the next one heard: the
  *  recording sets the time, not the score's Q:. */
 const VOICE_SECONDS_PER_WHOLE = 4;
+/** What a voice note takes to come out, on top of its context's own output
+ *  buffer: abcjs's render of it (4 ms median, measured 2026-11-28 in Chrome on
+ *  a reel's pace) and, on average, half an animation frame before the crossing
+ *  is seen. */
+const VOICE_PREP_S = 0.012;
+
+/** How far ahead of what is heard the voice is started, so that it is heard
+ *  with its note (2026-11-28, the user heard it late: started on the note
+ *  heard, it then went through abcjs's own context — 48 ms of output buffer
+ *  measured on a PC, far more on Android or over Bluetooth). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function voiceLead(abcjs: any): number {
+  let ctx: AudioContext | undefined;
+  try { ctx = abcjs?.synth?.activeAudioContext?.(); } catch { /* none yet */ }
+  return outputLag(ctx) + VOICE_PREP_S;
+}
 
 // ── A score that follows a recording ─────────────────────────────────────────
 // Drawn above the audio player's waveform when the player is given a score
@@ -459,6 +477,8 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
     let raf = 0, lastPos = -1;
     /** The note the voice sounded last, to sound each one once. */
     let voiced: NoteEvent | null = null;
+    /** The score whose voice samples are fetched. */
+    let preloaded: Timeline | null = null;
     let lastQuaver: number | null = -1;
     /** The note drawn for an instant of the recording, and where along it. */
     const noteAt = (tl: Timeline, f: FollowResult, t: number) => {
@@ -591,14 +611,29 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
       for (const el of lit.current) el.classList.remove('abcjs-highlight');
       lit.current = [];
       const at = noteAt(tl, f, now);
-      // The voice: the note the cursor has just reached, sounded once — its
-      // pitches as drawn, cut short by the next (abcTapNote.ts's playTap).
-      const ev = at?.ev ?? null;
+      // The voice: the note about to be heard, sounded once — its pitches as
+      // drawn, cut short by the next (abcTapNote.ts's playTap). Started ahead
+      // by what it takes to come out (voiceLead), not on the cursor's note.
+      const { voice: on, playing: going } = live.current;
+      const lib = abcjsRef.current;
+      // Its samples fetched once per score drawn, all at once, before they
+      // are needed (abcTapNote.ts's preloadTap).
+      if (on && lib && preloaded !== tl) {
+        preloaded = tl;
+        const pitches = tl.events.flatMap(e => e.midiPitches ?? []);
+        // the instrument tapTracks will play them on
+        preloadTap(lib, pitches.map(p => p.pitch), appState.value.abcInstrument ?? pitches[0]?.instrument ?? 0);
+      }
+      const ev = on && going && lib ? noteAt(tl, f, eng.positionAhead(voiceLead(lib)))?.ev ?? null : null;
       if (ev !== voiced) {
         voiced = ev;
-        const { voice: on, playing: going } = live.current;
-        const lib = abcjsRef.current;
-        if (on && going && lib && ev?.midiPitches?.length) playTap(lib, tapTracks(ev.midiPitches, null, VOICE_SECONDS_PER_WHOLE, appState.value.abcInstrument));
+        if (ev?.midiPitches?.length) {
+          // at the voice's level against the recording (playbackVolume.ts)
+          const gain = voiceGain();
+          const tracks = tapTracks(ev.midiPitches, null, VOICE_SECONDS_PER_WHOLE, appState.value.abcInstrument)
+            .map(tr => ({ ...tr, notes: tr.notes.map(n => ({ ...n, volume: Math.round(n.volume * gain) })) }));
+          if (gain > 0) playTap(lib, tracks);
+        }
       }
       if (dirty.current) {
         // The region's notes in the text, for the text face's brackets.

@@ -6,7 +6,7 @@ import { showModal, closeModalOf, renderModalBody, updateTopModal, MODAL_W } fro
 import { showDeckChoiceModal } from '../../components/deckSelector';
 import { CardSearchField } from '../../components/cardSearchField';
 import { ChoiceCard } from '../../components/ui';
-import { ArrowRightIcon, SearchIcon } from '../../components/icons';
+import { ArrowRightIcon, SearchIcon, MusicNoteIcon, CheckIcon } from '../../components/icons';
 import { ICON_CREATE } from '../../components/theSessionImport';
 import { successLine, errorLine } from '../../components/importAtoms';
 import { transcriptionModuleOf, type TranscriptionRecord } from '../model';
@@ -44,12 +44,53 @@ function ToCard({ record, onOpenCard }: { record: TranscriptionRecord; onOpenCar
   }, [step]);
   if (step === 'create') return <CreateStep record={record} onOpenCard={onOpenCard} />;
   if (step === 'existing') return <ExistingStep record={record} onOpenCard={onOpenCard} />;
+  // The card it was transcribed from, first, one tap (2026-11-28, the user) —
+  // while it exists.
+  const origin = record.fromCardId ? appState.value.cards[record.fromCardId] : undefined;
   return (
     <div class="flex flex-col gap-3">
+      {origin && <OriginChoice record={record} cardId={origin.id} name={origin.name} onOpenCard={onOpenCard} />}
       {/* The "New card" dialog's first row, its icon too; no line under
           either: the names say it (2026-11-28, the user). */}
       <ChoiceCard icon={<span class="flex" dangerouslySetInnerHTML={{ __html: ICON_CREATE }} />} label={t('transcription.toCard.newCard')} trailing={<ArrowRightIcon size={16} />} onClick={() => setStep('create')} />
       <ChoiceCard icon={<SearchIcon size={20} />} label={t('transcription.toCard.existing')} trailing={<ArrowRightIcon size={16} />} onClick={() => setStep('existing')} />
+    </div>
+  );
+}
+
+/** The card the transcription came from: the ABC added to it at once, as
+ *  "An existing card" would — the row then says it was, its name the way to
+ *  the card. Once: a second tap would add a second file. */
+function OriginChoice({ record, cardId, name, onOpenCard }: { record: TranscriptionRecord; cardId: string; name: string; onOpenCard: (cardId: string) => void }) {
+  const [status, setStatus] = useState<ComponentChild>('');
+  const [state, setState] = useState<'idle' | 'busy' | 'done'>('idle');
+  const add = () => {
+    if (state !== 'idle') return;
+    const r = fresh(record.id);
+    if (!r) { setStatus(errorLine(t('transcription.notFound'))); return; }
+    setState('busy');
+    void addToCard(r, cardId)
+      .then(() => { setState('done'); setStatus(doneLine('transcription.toCard.added', name, () => onOpenCard(cardId))); })
+      .catch((e: unknown) => {
+        console.warn('[transcription] not added', e);
+        setState('idle');
+        setStatus(errorLine(t(appState.value.cards[cardId] ? 'transcription.toCard.failed' : 'transcription.toCard.cardGone')));
+      });
+  };
+  return (
+    <div class="flex flex-col gap-1.5">
+      <ChoiceCard
+        icon={<MusicNoteIcon size={20} />}
+        label={t('transcription.toCard.origin', { name })}
+        // done is not disabled: the row stays as it was, the tick says it
+        // (the review of 2026-11-28) — the state alone stops a second file
+        trailing={state === 'done' ? <span class="text-success flex"><CheckIcon size={16} /></span> : undefined}
+        onClick={add}
+        // done: nothing more to press — no pointer, no hover (the clip's
+        // "already attached", clips.tsx)
+        class={state === 'busy' ? 'opacity-60' : state === 'done' ? 'cursor-default hover:border-border hover:bg-bg' : ''}
+      />
+      {status && <div class="text-xs text-muted">{status}</div>}
     </div>
   );
 }

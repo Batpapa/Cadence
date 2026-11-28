@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { appState, mutate, navigate } from '../../store';
-import { GearIcon, ExternalLinkIcon, ResetIcon, UploadIcon, CloudUpIcon, TrashIcon } from '../../components/icons';
+import { GearIcon, ExternalLinkIcon, ResetIcon, UploadIcon, CloudUpIcon, TrashIcon, AlignBarIcon } from '../../components/icons';
 import { downloadIcon } from '../../components/playbackIcons';
 import { hasLibrary } from '../../services/pageMode';
 import { alertModal, confirmModal } from '../../components/modal';
+import { registerOverlay } from '../../components/overlayStack';
 import type { ContextMenuEntry } from '../../components/contextMenu';
 import { mountScoreViewer, type ScoreViewer } from '../../components/scoreViewer';
 import type { AudioSyncBinding } from '../../components/viewerShared';
@@ -28,6 +29,7 @@ import { transcriptionAudio, transcriptionDownloads } from '../audioSync';
 import { SOURCE_ICON, sourceName, startRedo } from './setup';
 import { showExportAbcModal } from './exportModal';
 import { showAddToCard } from './cardModals';
+import { runRealign } from './realign';
 import { abcHeader } from './library';
 
 // ── A transcription ──────────────────────────────────────────────────────────
@@ -143,6 +145,22 @@ export function TranscriptionScreen({ id }: { id: string }) {
    *  written over the draft just restored. */
   const dropPending = useRef(false);
   const present = !!record;
+  /** "Align the bars": a note being chosen on the score (realign.tsx) — read
+   *  by the viewer at each tap, through refs: it is mounted once. */
+  const [picking, setPicking] = useState(false);
+  const pickingRef = useRef(false);
+  pickingRef.current = picking;
+  const onPickRef = useRef<(rank: number) => void>(() => {});
+  /** The tool as the viewer holds it (ViewerTool), its work done by the
+   *  page's latest render; and how to tell the viewer it has ended. */
+  const alignRef = useRef<{ start: (end: () => void) => void; stop: () => void }>({ start: () => {}, stop: () => {} });
+  const pickEndRef = useRef<(() => void) | null>(null);
+  /** The viewer remounted for the tool — a corrected score gone back to the
+   *  draft (the tool then running again), or the bars just aligned: opened on
+   *  the editor's face, where the tool was. */
+  const reopen = useRef<{ tool?: string } | null>(null);
+  // A note being chosen is a layer: Escape and Back end it, not the page.
+  useEffect(() => (picking ? registerOverlay(() => alignRef.current.stop()) : undefined), [picking]);
 
   /** Its Drive copy, read live: it arrives with a sync from the device that
    *  made it (SessionSummary's `synced`, for the same reason). */
@@ -219,7 +237,21 @@ export function TranscriptionScreen({ id }: { id: string }) {
       // card. No Play-along: of no use here (the user, 2026-11-28).
       ...(follow ? { audioSync: follow } : {}),
       playAlong: false,
+      // One tune, saved as it is typed (2026-11-28, the user): no versions,
+      // no Save — the transcriber's draft is kept apart, one tap away.
+      autoSave: true,
+      notePick: { active: () => pickingRef.current, pick: (rank) => onPickRef.current(rank) },
+      // The editor's tools (viewerTools.tsx): "Align the bars", with the
+      // recording to be had — the transcription is done again.
+      ...(available ? {
+        tools: [{
+          id: 'align', label: t('transcription.align.title'), icon: AlignBarIcon, hint: t('transcription.align.pick'),
+          start: (end: () => void) => alignRef.current.start(end), stop: () => alignRef.current.stop(),
+        }],
+      } : {}),
+      ...(reopen.current ? { initialFace: 'both' as const, ...(reopen.current.tool ? { initialTool: reopen.current.tool } : {}) } : {}),
     });
+    reopen.current = null;
     viewerRef.current = viewer;
     return () => {
       // Left by a way that asks nothing (the header, the drawer, back): the
@@ -321,6 +353,46 @@ export function TranscriptionScreen({ id }: { id: string }) {
     void (audio ? Promise.resolve(audio) : fetchTemp())
       .then(blob => (blob ? downloadRecording(record, blob) : undefined))
       .finally(() => setDownloading(false));
+  };
+
+  /** "Align the bars" (realign.tsx) — the editor's tool (2026-11-28, the
+   *  user: a wrench there, in view, where it was in the ⋯ menu). On the
+   *  draft: a corrected one — or an edit typed and not saved — is gone back
+   *  from first, asked (the corrections lost; not red, as "Back to the
+   *  draft": nothing of the recording goes), the viewer then opened again on
+   *  the editor's face, the tool running. Then a note is tapped on the score. */
+  alignRef.current = {
+    start: (end) => {
+      const corrected = transcriptionModuleOf(appState.value)?.transcriptions[id]?.abc !== undefined;
+      if (!corrected && viewerRef.current?.pendingText() == null) { pickEndRef.current = end; setPicking(true); return; }
+      // not running while asked
+      end();
+      confirmModal(
+        t('transcription.align.title'), t('transcription.align.corrected'), t('transcription.menu.revert'),
+        () => { dropPending.current = true; reopen.current = { tool: 'align' }; void revertToDraft(id).then(() => setEpoch(e => e + 1)); },
+        { destructive: false },
+      );
+    },
+    stop: () => { const end = pickEndRef.current; pickEndRef.current = null; end?.(); setPicking(false); },
+  };
+  // The note tapped: the bars laid out through it, from the recording here,
+  // else from Drive for this once (a tap is a gesture: the token can be had).
+  onPickRef.current = (rank) => {
+    alignRef.current.stop();
+    // An edit typed meanwhile: the score tapped is drawn from it, not from the
+    // draft the transcriber reproduces (the review of 2026-11-28).
+    // Saved as typed, it may be a correction already.
+    if (viewerRef.current?.pendingText() != null || transcriptionModuleOf(appState.value)?.transcriptions[id]?.abc !== undefined) {
+      alertModal(t('transcription.align.title'), t('transcription.align.edited'));
+      return;
+    }
+    // A transfer under way: Drive's copy cannot be had for now — said, not a
+    // tap that does nothing.
+    if (!audio && !temp && (busySync || tempProgress !== null)) { alertModal(t('transcription.align.title'), t('transcription.align.wait')); return; }
+    void (audio ? Promise.resolve(audio) : fetchTemp()).then(blob => {
+      // the draft on screen replaced: nothing of the old one to write back
+      if (blob) runRealign(id, blob, rank, () => { dropPending.current = true; reopen.current = {}; setEpoch(e => e + 1); });
+    });
   };
 
   /** Nothing is offered that would start a second transfer over one in

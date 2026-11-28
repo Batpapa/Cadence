@@ -20,6 +20,9 @@ export interface SetupSource {
   /** Seconds. */
   duration: number;
   mimeType: string;
+  /** Copied out of a longer recording, its stretch in `label`
+   *  (transcribeFrom.ts): the copy's own length is not said beside it. */
+  excerpt?: boolean;
 }
 
 export interface Setup {
@@ -35,6 +38,23 @@ export interface Setup {
   /** The folder on screen when the recording was chosen: where the
    *  transcription is filed (null, the root). */
   folder?: string | null;
+  /** Transcribed from a card's recording or a detection of its tune: the
+   *  card, kept on the transcription (TranscriptionRecord.fromCardId). */
+  fromCardId?: string;
+  /** The name it was opened with, when not the recording's: what renaming
+   *  back to the default returns to. */
+  defaultName?: string;
+}
+
+/** Where a setup starts when it does not start on the whole recording: a
+ *  passage in it, a name, the card it comes from (transcribeFrom.ts). */
+export interface SetupStart {
+  from?: number;
+  to?: number;
+  name?: string;
+  fromCardId?: string;
+  /** See SetupSource.excerpt. */
+  excerpt?: boolean;
 }
 
 export const setup = signal<Setup | null>(null);
@@ -56,23 +76,32 @@ export function baseName(name: string): string {
 }
 
 /** A recording chosen or made: on to its setup — the whole of it, nothing
- *  said of it yet. Says so and stops when it cannot be read here. */
-export async function startSetup(audio: Blob, label: string, source: TranscriptionSource, folder: string | null = null): Promise<void> {
+ *  said of it yet, unless `start` says where to begin. Says so and stops when
+ *  it cannot be read here. Whether the setup is on. */
+export async function startSetup(audio: Blob, label: string, source: TranscriptionSource, folder: string | null = null, start: SetupStart = {}): Promise<boolean> {
   const duration = await probeAudioDuration(audio);
   if (!duration || !(duration > 0)) {
     alertModal(t('transcribe.title'), t('transcription.unreadable'));
-    return;
+    return false;
   }
   const mimeType = (await mimeTypeOf(audio)) || 'application/octet-stream';
   // a take exists nowhere else: kept at once (audioDb.ts, PendingTake)
   if (source === 'mic' || source === 'device') {
     try { await putPendingTake({ audio, label, source, duration, mimeType, folder }); } catch (e) { console.warn('[transcription] take not kept', e); }
   }
-  setup.value = fresh({ audio, label, source, duration, mimeType }, folder);
+  setup.value = fresh({ audio, label, source, duration, mimeType, ...(start.excerpt ? { excerpt: true } : {}) }, folder, start);
+  return true;
 }
 
-function fresh(source: SetupSource, folder: string | null = null): Setup {
-  return { source, from: 0, to: source.duration, settings: {}, name: baseName(source.label), folder };
+function fresh(source: SetupSource, folder: string | null = null, start: SetupStart = {}): Setup {
+  // the passage asked for, within what the recording turned out to hold
+  const from = Math.max(0, Math.min(start.from ?? 0, source.duration));
+  const to = Math.max(from, Math.min(start.to ?? source.duration, source.duration));
+  return {
+    source, from, to: to - from >= 1 ? to : source.duration, settings: {}, name: start.name ?? baseName(source.label), folder,
+    ...(start.name ? { defaultName: start.name } : {}),
+    ...(start.fromCardId ? { fromCardId: start.fromCardId } : {}),
+  };
 }
 
 /** The setup of a take kept and not transcribed (a tab closed, a phone that

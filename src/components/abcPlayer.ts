@@ -1,6 +1,7 @@
 import { parseAbcBlock, meterCanSwing, NO_SWING } from '../services/abcService';
 import { swingAudioParams } from '../services/jigSwing';
 import { abcjsVolumeMultiplier } from '../services/playbackVolume';
+import { outputLag } from '../services/audioOutputLag';
 import {
   playPlan, resumeInside, passOf, eventAt, isNote, touches, type PlayableSource, type TimingEvent,
 } from '../services/abcTextPlayback';
@@ -249,8 +250,25 @@ export function createAbcPlayer(abcjs: typeof import('abcjs'), host: AbcPlayerHo
     }
     r.playedTo = Math.max(r.playedTo, ...(tev.startCharArray ?? []));
     r.last = tev;
-    host.onNote(tev, r);
+    showWhenHeard(r, tev);
     return undefined;
+  };
+
+  /** A note the timer has reached, shown when it is HEARD. The timer runs
+   *  with the sound as it is started, and the passage's end, the loop and the
+   *  seeks are rightly its; but the device outputs that sound later — 43 to
+   *  51 ms measured in Chrome, play after play, and more on a first play or a
+   *  phone — and the cursor ran that far ahead of the music (2026-11-28, the
+   *  user). So only the showing waits (audioOutputLag.ts); `last` is the
+   *  sound's, for a pause, a resume, a retime. */
+  const showWhenHeard = (r: Run, tev: TimingEvent) => {
+    let lag = 0;
+    try { lag = outputLag(abcjs.synth.activeAudioContext()); } catch { /* no context */ }
+    if (lag < 0.005) { host.onNote(tev, r); return; }
+    const id = r.id;
+    // Stopped, paused, started again meanwhile: not shown — a pause shows
+    // where the sound is (pause below).
+    window.setTimeout(() => { if (id === runId && r.id === id && state === 'playing') host.onNote(tev, r); }, lag * 1000);
   };
 
   /** A performance made: the text engraved off screen, its sound rendered,
@@ -399,6 +417,9 @@ export function createAbcPlayer(abcjs: typeof import('abcjs'), host: AbcPlayerHo
     if (state !== 'playing' || !run) return;
     try { run.synth.pause(); run.timer.pause(); } catch { /* ended */ }
     setState('paused');
+    // The cursor, shown a moment behind the sound (showWhenHeard), to where
+    // the sound stopped — where play resumes.
+    if (run.last) host.onNote(run.last, run);
   };
 
   const resume = () => {

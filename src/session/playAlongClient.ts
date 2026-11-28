@@ -174,16 +174,12 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
   track?.addEventListener('ended', () => { if (!stopped) { stop(); onEnded(); } });
 
   const outputLatency = () => ctx.outputLatency || 0;
-  /** The context's label of the sample the microphone hears now (above). */
-  const heardNow = (): number => {
-    const ts = typeof ctx.getOutputTimestamp === 'function' ? ctx.getOutputTimestamp() : null;
-    const base = ts && ts.contextTime !== undefined && ts.performanceTime
-      ? ts.contextTime + (performance.now() - ts.performanceTime) / 1000 + outputLatency()
-      // Without it, the time being rendered — the output's latency is then
-      // already behind us.
-      : ctx.currentTime;
-    return base + (inputLatency ?? 0);
-  };
+  /** The context's label of the sample the microphone hears now (above):
+   *  what the device outputs now, plus the output's delay as measured off
+   *  the context itself (audioOutputLag.ts) — `outputLatency` alone read 0
+   *  for the first moments of a page (measured 2026-11-28), a cursor late by
+   *  that much as play-along began. That sum is the time being rendered. */
+  const heardNow = (): number => ctx.currentTime + (inputLatency ?? 0);
   /** That moment, plus the screen's frame and the offset, on the follower's
    *  clock (seconds from its first sample). */
   const musicNow = (): number | null => {

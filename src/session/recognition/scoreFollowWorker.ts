@@ -6,7 +6,7 @@ import { getSettingContour } from './indexStore';
 import { FF_PCM_WINDOW } from '../sessionConfig';
 import { Novelty } from '../liveTempo';
 import { resample, RATE } from '../../../transcriptor/src/decoder.ts';
-import { transcribeAudio, type TranscribeSettings } from './transcribeAudio';
+import { writeTune, type TranscribeSettings, type Realign, type Written } from './transcribeAudio';
 import { initTranscriptor } from './transcriptorInit';
 
 // ── Score following worker ───────────────────────────────────────────────────
@@ -38,7 +38,9 @@ import { initTranscriptor } from './transcriptorInit';
 // as a detection's is. Aligned whole, an hour of recording would need its
 // 700 MB of samples and gigabytes of alignment tables.
 
-export type FollowFailure = 'no_contour' | 'no_audio' | 'no_alignment';
+/** `changed`: "Align the bars" could not write the draft on screen again — a transcriber
+ *  changed since it was written (transcribeAudio.ts). */
+export type FollowFailure = 'no_contour' | 'no_audio' | 'no_alignment' | 'changed';
 /** The engine's cleaned features of a stretch, `fps` frames a second — all an
  *  alignment needs of the audio. */
 export interface HeardSpan { values: Float32Array; fps: number }
@@ -66,7 +68,9 @@ export type ScoreFollowRequest =
   | { type: 'tempo'; audio: Blob; from: number; to: number }
   /** [from, to) of the recording written out as ABC — the whole of it when
    *  absent — with what the user said of it (the Transcription module). */
-  | { type: 'transcribe'; audio: Blob; from?: number; to?: number; settings?: TranscribeSettings };
+  // `settings.downbeat` in seconds of the RECORDING here, as the module keeps it; `realign`,
+  // "Align the bars" (transcribeAudio.ts)
+  | { type: 'transcribe'; audio: Blob; from?: number; to?: number; settings?: TranscribeSettings; realign?: Realign };
 export type ScoreFollowResponse =
   | { type: 'progress'; stage: FollowStage; ratio: number }
   /** The stretch, mono, at its own rate — sent before the alignment is done.
@@ -81,7 +85,8 @@ export type ScoreFollowResponse =
   | { type: 'novelty'; fps: number; values: Float32Array }
   | { type: 'tempo-done' }
   /** The transcription: its M:, L:, Q:, K: lines and the tune (transcription.ts). */
-  | { type: 'transcribed'; abc: string }
+  // `downbeat`: in seconds of the recording, when the bars were laid out through one
+  | { type: 'transcribed'; abc: string; downbeat?: number }
   | { type: 'failed'; reason: FollowFailure }
   | { type: 'error'; message: string };
 
@@ -351,10 +356,10 @@ function locate(features: Float32Array, fps: number, score: number[], onRatio: (
 // and the caller reads that as a failure; nothing was written anywhere yet.
 
 /** The ABC of `pcm` at `rate`, or null when no tune was heard. */
-async function writeOut(pcm: Float32Array, rate: number, onRatio: (r: number) => void, settings?: TranscribeSettings): Promise<string | null> {
+async function writeOut(pcm: Float32Array, rate: number, onRatio: (r: number) => void, settings?: TranscribeSettings, realign?: Realign): Promise<Written | 'changed' | null> {
   await engine(); // the module's init
   await initTranscriptor(); // the notes' analysis in WebAssembly (else in TypeScript)
-  return transcribeAudio(pcm, rate, onRatio, settings);
+  return writeTune(pcm, rate, onRatio, settings, realign);
 }
 
 /** At most this often — a message per frame would cost more than the work. */
@@ -437,9 +442,13 @@ ctx.onmessage = (e) => {
         if (!d) { ctx.postMessage({ type: 'failed', reason: 'no_audio' }); return; }
         progress('listen', 0);
         // at the rate the transcription was measured at (transcriptor/src/decoder.ts's RATE)
-        const abc = await writeOut(resample(d.pcm, d.rate, RATE), RATE, r => progress('listen', r), msg.settings);
-        if (!abc) { ctx.postMessage({ type: 'failed', reason: 'no_contour' }); return; }
-        ctx.postMessage({ type: 'transcribed', abc });
+        // the bar's instant from the passage's start, as the transcriber counts
+        const settings: TranscribeSettings | undefined = msg.settings?.downbeat === undefined ? msg.settings
+          : { ...msg.settings, downbeat: msg.settings.downbeat - from };
+        const written = await writeOut(resample(d.pcm, d.rate, RATE), RATE, r => progress('listen', r), settings, msg.realign);
+        if (written === 'changed') { ctx.postMessage({ type: 'failed', reason: 'changed' }); return; }
+        if (!written) { ctx.postMessage({ type: 'failed', reason: 'no_contour' }); return; }
+        ctx.postMessage({ type: 'transcribed', abc: written.abc, ...(written.downbeat !== undefined ? { downbeat: from + written.downbeat } : {}) });
         return;
       }
       let from = msg.from;

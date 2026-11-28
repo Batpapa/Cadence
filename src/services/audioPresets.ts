@@ -124,6 +124,10 @@ export interface AudioPresetsBinding {
   /** Cuts what the player has on screen into a clip of its own (2026-10-15).
    *  Absent: no button — there is no card to put it on. */
   onExtractClip?: (req: ClipRequest) => void;
+  /** Transcribes what the player has on screen — its region, the whole file
+   *  when there is none — in the Transcription module (2026-11-28). Absent:
+   *  no button (the module off, or no card to come back to). */
+  onTranscribe?: (req: { entry: FileEntry; start: number; end: number }) => void;
 }
 
 /** What the player hands over to extract a clip: the file it plays, its

@@ -175,6 +175,13 @@ export class AudioEngine {
     return this.audioCtx ? this.positionAt(this.audioCtx.currentTime - this.deviceLag()) : this.pausedPos;
   }
 
+  /** What will be heard `seconds` from now — for a sound started now that
+   *  takes that long to come out (the score's voice, syncedScore.tsx). At the
+   *  tempo, and round the loop. */
+  positionAhead(seconds: number): number {
+    return this.audioCtx ? this.positionAt(this.audioCtx.currentTime - this.deviceLag() + seconds) : this.pausedPos;
+  }
+
   isPlaying(): boolean { return this.playing; }
 
   /** Tells the node everything, effective `lead` from now — the node's own

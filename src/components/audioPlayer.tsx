@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import type { AudioPreset, FileEntry, ScoreFace } from '../types';
 import { generateId } from '../utils';
 import { t } from '../services/i18nService';
+import { voiceVolumePercent, setVoiceVolumePercent } from '../services/playbackVolume';
 import { playIcon, pauseIcon, stopIcon, repeatIcon, boundIcon, crossIcon, noteIcon } from './playbackIcons';
 import { unlockAbcjsAudio } from '../services/audioSession';
 import { AudioEngine, type AudioEffects } from './audioEngine';
@@ -89,6 +90,45 @@ function TransportButton({ html, title, active, onClick }: {
       dangerouslySetInnerHTML={{ __html: html }}
       onClick={onClick}
     />
+  );
+}
+
+/** The score's voice over the recording, and its level: once on, a small
+ *  slider inside the button's own frame, right of the note, no value shown
+ *  (2026-11-28, the user: in the button, as simple as can be — a slider of its
+ *  own among tempo and transposition read as one more setting). A frame and
+ *  not one <button>: a range inside a button is not something a browser lets
+ *  be dragged. Per device (playbackVolume.ts). */
+function VoiceButton({ html, title, active, onClick }: {
+  html: string; title: string; active: boolean; onClick: () => void;
+}) {
+  const v = voiceVolumePercent.value;
+  return (
+    <div class={'min-h-8 inline-flex items-center border rounded-md '
+      + (active ? 'border-accent' : 'border-border hover:border-accent')}>
+      <button
+        type="button"
+        title={title}
+        aria-label={title}
+        aria-pressed={active}
+        class={'min-w-8 min-h-8 px-2 inline-flex items-center justify-center bg-transparent border-0 cursor-pointer leading-none '
+          + (active ? 'text-accent hover:text-primary' : 'text-muted hover:text-primary')}
+        dangerouslySetInnerHTML={{ __html: html }}
+        onClick={onClick}
+      />
+      {active && (
+        <input
+          type="range"
+          class="cad-range mr-2.5"
+          title={t('audioPlayer.voiceVolume')}
+          aria-label={t('audioPlayer.voiceVolume')}
+          min={0} max={100} step={5} value={v}
+          // its width here: .cad-range spreads to its row (100 %)
+          style={{ '--pct': `${v}%`, width: '56px' }}
+          onInput={(e) => setVoiceVolumePercent(parseFloat((e.target as HTMLInputElement).value))}
+        />
+      )}
+    </div>
   );
 }
 
@@ -336,6 +376,7 @@ function PresetFooter({ current, dirty, suggestedName, setNaming, actions, onExt
               <AddClipIcon size={14} />
             </button>
           )}
+
           {current && (
             <>
               <IconButton label={t('audioPlayer.preset.saveNew.title')} onClick={() => setNaming({ mode: 'create', value: suggestedName })}>
@@ -433,8 +474,12 @@ export interface PlayerScore {
   fill?: boolean;
 }
 
-export function AudioPlayer({ entry, binding, hooks, score }: {
-  entry?: FileEntry; binding?: AudioPresetsBinding; hooks?: AudioPlayerHooks; score?: PlayerScore;
+/** What a page around the player may read of it: the region on screen (the
+ *  dialog header's transcription button, fileViewer.ts). */
+export interface AudioPlayerHandle { region?: () => { start: number; end: number } }
+
+export function AudioPlayer({ entry, binding, hooks, score, handle }: {
+  entry?: FileEntry; binding?: AudioPresetsBinding; hooks?: AudioPlayerHooks; score?: PlayerScore; handle?: AudioPlayerHandle;
 }) {
   const [playing, setPlaying] = useState(false);
   const engineRef = useRef<AudioEngine | null>(null);
@@ -469,6 +514,7 @@ export function AudioPlayer({ entry, binding, hooks, score }: {
   // What the animation frame reads: never a render's copy, which would be the
   // first render's for a loop started once.
   const regionRef = useRef(region);
+  if (handle) handle.region = () => regionRef.current;
   const durationRef = useRef(duration);
   durationRef.current = duration;
   /** Added to every time shown (AudioPlayerHooks.load). */
@@ -936,7 +982,7 @@ export function AudioPlayer({ entry, binding, hooks, score }: {
           onClick={() => { const next = !repeat; setRepeat(next); engine.setRepeat(next); }}
         />
         {score && (
-          <TransportButton
+          <VoiceButton
             html={noteIcon()}
             title={t('audioPlayer.voice')}
             active={voice}
@@ -1008,10 +1054,10 @@ export function AudioPlayer({ entry, binding, hooks, score }: {
 /** Mounts a player for `entry` into a fresh element. Unmount it with
  *  unmountAudioPlayer when its dialog goes. With `presets`, it has its preset
  *  bar; without, it is the bare player. */
-export function renderAudioPlayer(entry: FileEntry, presets?: AudioPresetsBinding): HTMLElement {
+export function renderAudioPlayer(entry: FileEntry, presets?: AudioPresetsBinding, handle?: AudioPlayerHandle): HTMLElement {
   const host = document.createElement('div');
   host.style.width = '100%';
-  render(<AudioPlayer entry={entry} binding={presets} />, host);
+  render(<AudioPlayer entry={entry} binding={presets} handle={handle} />, host);
   return host;
 }
 

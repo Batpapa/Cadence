@@ -66,3 +66,39 @@ const ABCJS_SOUNDFONT_MULTIPLIER = 3.0;
 export function abcjsVolumeMultiplier(): number {
   return ABCJS_SOUNDFONT_MULTIPLIER * playbackGain();
 }
+
+// ── The voice's level (2026-11-28, the user) ─────────────────────────────────
+// The score's notes sounded over a recording (syncedScore.tsx's voice): their
+// level against the recording, set from the player's sliders while the voice
+// is on. Per device too, as the volume above.
+
+const VOICE_LS_KEY = 'cadence_voice_volume';
+const DEFAULT_VOICE_PERCENT = 100;
+
+function readVoice(): number {
+  try {
+    const raw = localStorage.getItem(VOICE_LS_KEY);
+    const n = raw === null ? NaN : parseInt(raw, 10);
+    return isNaN(n) ? DEFAULT_VOICE_PERCENT : Math.max(0, Math.min(100, n));
+  } catch {
+    return DEFAULT_VOICE_PERCENT;
+  }
+}
+
+/** The voice's level, 0–100. */
+export const voiceVolumePercent = signal<number>(readVoice());
+
+export function setVoiceVolumePercent(percent: number): void {
+  const p = Math.max(0, Math.min(100, Math.round(percent)));
+  voiceVolumePercent.value = p;
+  try {
+    if (p === DEFAULT_VOICE_PERCENT) localStorage.removeItem(VOICE_LS_KEY);
+    else localStorage.setItem(VOICE_LS_KEY, String(p));
+  } catch { /* private mode: as long as the page */ }
+}
+
+/** The voice's notes' loudness factor, squared as playbackGain's is. */
+export function voiceGain(percent = voiceVolumePercent.value): number {
+  const v = percent / 100;
+  return v * v;
+}

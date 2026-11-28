@@ -64,7 +64,7 @@ TypeScript · Preact (+ signals) · Webpack 5 · Tailwind CSS v3 · IndexedDB (v
 and AudioWorklet · WebCodecs, [mediabunny](https://github.com/Vanilagy/mediabunny) and
 [web-demuxer](https://github.com/bilibili/web-demuxer) (decoding) ·
 [signalsmith-stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (speed and pitch) ·
-[FolkFriend](https://github.com/TomWyllie/folkfriend) (WASM, on-device tune recognition) ·
+[FolkFriend](https://github.com/TomWyllie/folkfriend) (WASM, on-device tune search, tempo and audio sync) ·
 [pdf.js](https://github.com/mozilla/pdf.js) · DOMPurify · driver.js (guided tours) ·
 [Capacitor](https://capacitorjs.com) (Android app, with over-the-air web updates)
 
@@ -118,8 +118,10 @@ be changed if you do:
 
 ## Acknowledgments
 
-- Tune recognition is powered by [FolkFriend](https://github.com/TomWyllie/folkfriend) by Tom Wyllie, compiled to
-  WebAssembly and run fully on-device — no audio ever leaves the device for recognition, audio sync or play-along.
+- Tune recognition builds on [FolkFriend](https://github.com/TomWyllie/folkfriend) by Tom Wyllie, compiled to
+  WebAssembly: its tune index and search, its tempo and score following (audio sync), and its cleaned energies, which
+  Cadence's own note decoder reads beside its own analysis. Everything runs fully on-device — no audio ever leaves the
+  device for recognition, audio sync or play-along.
   (Audio leaves it only if you share an analysis with its audio, or back it up to your own Google Drive — see the
   [Privacy Policy](https://batpapa.github.io/Cadence/privacy.html).) FolkFriend is GPL-3.0-licensed; see
   [`vendor/folkfriend/README.md`](vendor/folkfriend/README.md) for the vendored build details.

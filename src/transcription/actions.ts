@@ -88,6 +88,19 @@ export async function replaceDraft(id: string, next: Pick<TranscriptionRecord, '
   });
 }
 
+/** The bars aligned on a note (2026-11-28): the draft written again through
+ *  `downbeat` (seconds of the recording), kept in its settings so that
+ *  transcribing it again keeps them so; corrections dropped (the user is asked
+ *  first). The same transcription still — its date stays. False when it is
+ *  gone. */
+export function realignDraft(id: string, draft: string, downbeat: number): Promise<boolean> {
+  return edit(id, r => {
+    r.draft = draft;
+    r.settings = { ...r.settings, downbeat };
+    delete r.abc;
+  });
+}
+
 /** Deletes a transcription, then its recording. Cards made of it keep what
  *  they were given: their files are their own (cards.ts). */
 export async function deleteTranscription(id: string): Promise<void> {

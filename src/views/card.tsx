@@ -699,6 +699,8 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
     },
     // Shared with a score opened from a detection (services/cardFiles.ts).
     onUpdateFile: (i, data) => updateCardFile(cardId, i, data),
+    // Its recordings into the Transcription module (attachmentList.tsx).
+    transcribe: true,
     // Found by identity, not by position alone: see locatePresetHolder.
     onSetAudioPresets: (i, id, presets, defaultId) => mutate(s => {
       const atts = s.cards[cardId]?.content.attachments;

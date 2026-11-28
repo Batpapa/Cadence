@@ -34,7 +34,7 @@ import { showModal, closeModal, confirmModal, renderModalBody } from './modal';
 import { CardSearchField } from './cardSearchField';
 import { showNewCardModal, type NewCardPreset } from './theSessionImport';
 import { t } from '../services/i18nService';
-import { theSessionOffered, irishTuneInfoOffered } from '../services/extensions';
+import { theSessionOffered, irishTuneInfoOffered, transcribeFromOffered } from '../services/extensions';
 import { downloadIcon } from './playbackIcons';
 import { viewMimeType } from '../services/heic';
 
@@ -288,6 +288,7 @@ function audioPresetsBinding(
   att: FileAttachment, i: number,
   save: (i: number, id: AttachmentIdentity, presets: AudioPreset[], defaultId: string | undefined) => void,
   card: Card | undefined,
+  transcribe: boolean,
 ): AudioPresetsBinding | undefined {
   if (!att.mimeType.startsWith('audio/')) return undefined;
   const id = identityOf(att);
@@ -296,6 +297,7 @@ function audioPresetsBinding(
     defaultId: att.defaultAudioPreset,
     onChange: (presets, defaultId) => save(i, id, presets, defaultId),
     onExtractClip: clipExtractor(card),
+    onTranscribe: transcribe ? transcriber(card) : undefined,
   };
 }
 
@@ -305,6 +307,7 @@ function linkPresetsBinding(
   entry: EmbedEntry, i: number,
   save: (i: number, id: AttachmentIdentity, presets: AudioPreset[], defaultId: string | undefined) => void,
   card: Card | undefined,
+  transcribe: boolean,
 ): AudioPresetsBinding | undefined {
   if (!isFileEmbed(entry)) return undefined;
   const id: AttachmentIdentity = { embedId: entry.id };
@@ -313,6 +316,7 @@ function linkPresetsBinding(
     defaultId: entry.defaultAudioPreset,
     onChange: (presets, defaultId) => save(i, id, presets, defaultId),
     onExtractClip: clipExtractor(card),
+    onTranscribe: transcribe ? transcriber(card) : undefined,
   };
 }
 
@@ -325,9 +329,24 @@ function clipExtractor(card: Card | undefined): AudioPresetsBinding['onExtractCl
   };
 }
 
+/** The player's transcription button (2026-11-28): what it has on screen, into
+ *  the Transcription module, the card along — offered first when the
+ *  transcription is added to a card. Lazy, as the clip's. */
+function transcriber(card: Card | undefined): AudioPresetsBinding['onTranscribe'] {
+  if (!card || !transcribeFromOffered()) return undefined;
+  return ({ entry, start, end }) => {
+    void import('../transcription/ui/transcribeFrom').then(m => m.transcribeFrom({
+      // decoded once the dialog says something is happening: a long file's
+      // base64 takes a moment on a phone
+      audio: () => base64ToBlob(entry.data, entry.mimeType), start, end,
+      label: entry.name, name: card.name, fromCardId: card.id,
+    }));
+  };
+}
+
 // ── Row content ──────────────────────────────────────────────────────────────
 
-function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename, onSetPreferredIndex, audioPresets, audioSync, onKeepRecording, glyph, onOpen, onDownload }: {
+function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename, onSetPreferredIndex, audioPresets, audioSync, onKeepRecording, onTranscribe, glyph, onOpen, onDownload }: {
   entry: FileEntry & { preferredIndex?: number };
   onRemove: () => void;
   editable: boolean;
@@ -343,6 +362,9 @@ function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename,
   audioSync?: AudioSyncBinding;
   /** Where a score's Play-along take goes once kept (the card). */
   onKeepRecording?: (a: Attachment) => void;
+  /** A film's sound into the Transcription module (an audio file's is its
+   *  player's, through `audioPresets`). */
+  onTranscribe?: AudioPresetsBinding['onTranscribe'];
   /** Replaces the MIME glyph. Used to mark a file the app generates, which is
    *  not the same kind of thing as one the user attached. */
   glyph?: ComponentChild;
@@ -415,7 +437,7 @@ function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename,
           // Favoriting a version isn't "editing" the card — available regardless of `editable`.
           onClick={!previewable ? undefined : onOpen ?? (() => void withResolvedEntry(entry, resolved => showPreviewModal(resolved, editable ? onSave : undefined, {
             initialIndex: entry.preferredIndex, favoriteIndex: entry.preferredIndex, onSetPreferredIndex,
-            onRename: editable ? onRename : undefined, audioPresets, audioSync, onKeepRecording,
+            onRename: editable ? onRename : undefined, audioPresets, audioSync, onKeepRecording, onTranscribe,
             editGate: editable ? editGate : undefined,
           })))}
         >
@@ -854,6 +876,10 @@ export interface AttachmentListOptions {
    *  how the file is listened to, not what it contains. `id` finds the file
    *  again should the list have moved under an open player. */
   onSetAudioPresets?: (i: number, id: AttachmentIdentity, presets: AudioPreset[], defaultId: string | undefined) => void;
+  /** The player offers to transcribe what it has on screen (2026-11-28) —
+   *  on the card's own page only: from a review it would leave the review
+   *  half-way. */
+  transcribe?: boolean;
   /** Renames a file attachment — the full new name, extension already kept. */
   onRenameFile?: (i: number, name: string) => void;
   /** Replaces a link attachment wholesale — its URL, its name and above all
@@ -1102,7 +1128,10 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
                   // Its name is derived from the set's, so it has none of its own to change.
                   onRename={onRenameFile && att.generatedBy !== 'tuneset' ? (name) => onRenameFile(i, name) : undefined}
                   onSetPreferredIndex={onSetPreferredIndex && att.generatedBy !== 'tuneset' ? (index) => onSetPreferredIndex(i, index) : undefined}
-                  audioPresets={onSetAudioPresets ? audioPresetsBinding(att, i, onSetAudioPresets, card) : undefined}
+                  audioPresets={onSetAudioPresets ? audioPresetsBinding(att, i, onSetAudioPresets, card, !!options.transcribe) : undefined}
+                  // A film too (2026-11-28, the user): a lesson filmed, a tune
+                  // played in a session — its sound, whole, into the module.
+                  onTranscribe={options.transcribe && att.mimeType.startsWith('video/') ? transcriber(card) : undefined}
                   audioSync={isAbcFile(att) && att.generatedBy !== 'tuneset' ? cardAudioSync(attachments, card?.id) : undefined}
                   // The row opens the score itself (not openResolvedScore):
                   // the take's way to the card has to be handed to it too —
@@ -1125,7 +1154,7 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
                 <EmbedRowContent
                   entry={att} onRemove={() => onRemove(i)} editable={editable}
                   onEdit={onUpdateLink ? () => showEditLinkModal(att, (next) => onUpdateLink(i, next)) : undefined}
-                  audioPresets={onSetAudioPresets ? linkPresetsBinding(att, i, onSetAudioPresets, card) : undefined}
+                  audioPresets={onSetAudioPresets ? linkPresetsBinding(att, i, onSetAudioPresets, card, !!options.transcribe) : undefined}
                   score={isAbcLink(att) ? { audioSync: cardAudioSync(attachments, card?.id), onKeepRecording: options.onKeepRecording } : undefined}
                 />
               )}

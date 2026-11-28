@@ -18,7 +18,7 @@ const DEVICE_KEYS = new Set([
   'cadence_device_id', 'cadence_last_user_id', 'cadence_user_order', 'cadence_welcome_lang',
   'cadence_lastLanguage', 'cadence_theme', 'cadence_zoom', 'cadence_dev_mode',
   'cadence_sidebar_collapsed', 'cadence_sidebar_width', 'cadence_pinned_module',
-  'cadence_install_offer_seen', 'cadence_play_offer_seen', 'cadence_playback_volume',
+  'cadence_install_offer_seen', 'cadence_play_offer_seen', 'cadence_playback_volume', 'cadence_voice_volume',
   'cadence_analysis_view', 'cadence_analysis_study', 'cadence_analysis_tempo',
   'cadence_keep_recordings', 'cadence_play_along_offset_ms',
   // Keyed by a recording's or a page's own id (UUIDs), not by a user.

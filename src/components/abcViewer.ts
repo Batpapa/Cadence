@@ -1,4 +1,7 @@
 import LZString from 'lz-string';
+import { mountToolsButton, ToolHint, type ToolsControl } from './viewerTools';
+import { h } from 'preact';
+import { render } from 'preact';
 // The play controls' own stylesheet (playControls, below), imported here
 // rather than by the app's entry: every page that shows a score gets it —
 // the standalone Transcription/ had them unstyled (2026-11-28).
@@ -160,6 +163,9 @@ const TYPING_REDRAW_MS = 300;
  *  recording, under the audio sync (N3b): longer than the redraw — an
  *  alignment is a second or more of work, started over by each keystroke. */
 const REALIGN_AFTER_TYPING_MS = 700;
+/** A score saved as it is typed (PreviewModalOpts.autoSave): written once
+ *  the typing pauses this long — not at each key, each write a whole state. */
+const AUTO_SAVE_AFTER_TYPING_MS = 1000;
 
 /** How long things settle before the tune's sound is made ahead of the next
  *  press — the stave drawn first, a run of presses on a stepper folded into
@@ -405,8 +411,11 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   saveBtn.appendChild(iconElement(SaveIcon, 14));
   saveBtn.disabled = true;
   let saveFailed = false;
+  /** One version, saved as it is typed (PreviewModalOpts.autoSave): no
+   *  versions' box, no Save — but for a save that failed, to try again. */
+  const autoSave = !!opts?.autoSave && !!save;
   const paintSave = (): void => {
-    saveBtn.style.display = editsText() ? '' : 'none';
+    saveBtn.style.display = editsText() && (!autoSave || saveFailed) ? '' : 'none';
     const look = saveFailed ? 'text-danger hover:bg-elevated'
       : 'text-accent hover:bg-elevated disabled:text-muted disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent';
     // Narrowed or not by the row (setEditWidth), as it was.
@@ -416,6 +425,32 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   };
   versionNav.append(prevBtn, versionLabel, nextBtn, addVersionBtn, saveBtn, deleteVersionBtn);
   versionNav.dataset.tour = 'abc-versions';
+  // ── The editor's tools (2026-11-28, the user) ──
+  // A wrench right after the editor's pencil, on its face only, when the page
+  // offers tools (PreviewModalOpts.tools — viewerTools.tsx): the list, then
+  // the tool running in its place, lit, a tap stopping it. Leaving the face
+  // stops it (paintVersionNav), and so does closing the viewer.
+  const tools = opts?.tools ?? [];
+  const toolsControl: ToolsControl = { stop: () => {}, start: () => {} };
+  const toolsHolder = document.createElement('span');
+  toolsHolder.className = 'flex shrink-0';
+  const toolHint = document.createElement('div');
+  toolHint.className = 'shrink-0';
+  toolHint.style.display = 'none';
+  if (tools.length) {
+    // A tool works on the viewer's own stave: the audio sync, whose stave
+    // stands in its place, goes when one starts (and stops it when it comes
+    // on, setAudioSync).
+    mountToolsButton(toolsHolder, tools.map(tool => ({
+      ...tool, start: (end: () => void) => { if (audioSyncView) setAudioSync(false); tool.start(end); },
+    })), toolsControl, (tool) => {
+      // its hint on the line under the row, over the score (2026-11-28, the user)
+      render(tool?.hint ? h(ToolHint, { tool, onStop: () => toolsControl.stop() }) : null, toolHint);
+      toolHint.style.display = tool?.hint ? '' : 'none';
+      fitTopRow();
+    });
+    ctx.whenClosed(() => { toolsControl.stop(); render(null, toolsHolder); render(null, toolHint); });
+  }
 
   // ★ "set as default version" — independent of saving, works read-only too
   // (picking a favorite version isn't editing the card's content). Declared
@@ -468,8 +503,24 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // what the gear is for. The way out to abcTools went to the header and the
   // full page onto the score itself (2026-10-10), so the row is the tabs and
   // the versions.
-  topRow.append(tabBar, versionNav);
+  // The faces' tabs and, against the pencil, the tools' wrench — one group on
+  // the left, the versions' box on the right.
+  const facesGroup = document.createElement('div');
+  facesGroup.className = 'flex items-center gap-1 shrink-0';
+  facesGroup.append(tabBar);
+  // Against the pencil — or on the right, where the versions' box would be,
+  // on a score with none (PreviewModalOpts.autoSave, 2026-11-28, the user).
+  if (tools.length && !opts?.autoSave) facesGroup.append(toolsHolder);
+  if (opts?.autoSave) {
+    // Save after a failure, then the wrench: one group on the right.
+    const rightGroup = document.createElement('div');
+    rightGroup.className = 'flex items-center gap-1 shrink-0';
+    rightGroup.append(versionNav);
+    if (tools.length) rightGroup.append(toolsHolder);
+    topRow.append(facesGroup, rightGroup);
+  } else topRow.append(facesGroup, versionNav);
   container.appendChild(topRow);
+  container.appendChild(toolHint);
 
   // ── Who plays the score: tabs (2026-11-20, the user) ─────────────────────
   // The synth, the recording (audio sync) or the one playing (Play-along):
@@ -744,6 +795,8 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   const setAudioSync = (on: boolean): void => {
     if (!audioSync || on === !!audioSyncView) return;
     if (on) {
+      // Its stave in the viewer's place: a tool working on that one stops.
+      toolsControl.stop();
       // One cursor at a time: the Play-along goes (below).
       if (playAlongView) setPlayAlong(false);
       // The middle and the foot of the column: its score over its player.
@@ -1850,6 +1903,11 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // Assigned by the editable branch below; a viewer without a save has
   // nothing to save and so never a draft to ask about.
   let saveDraft: () => Promise<boolean> = async () => false;
+  /** The autoSave's write (PreviewModalOpts.autoSave): the edit stored, and
+   *  nothing else touched — the box, its caret and the stave stay as they
+   *  are, being what was saved (persist would fill the box again and draw
+   *  the stave anew, under the fingers). */
+  let saveQuietly: () => Promise<boolean> = async () => false;
 
   /** Runs `proceed` once no edit is pending: straight away when there is
    *  none, otherwise after asking whether to save it, drop it or stay. */
@@ -1875,6 +1933,9 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // The Play-along's take first, then the draft.
   const guardDraft = (dismiss: () => void): boolean => {
     if (!draft) return false;
+    // saved as typed: nothing to ask — the edit written, then on
+    // — or, when it could not be written, asked as anywhere else
+    if (autoSave) { void saveQuietly().then(ok => (ok ? dismiss() : settleDraft(dismiss))); return true; }
     settleDraft(dismiss);
     return true;
   };
@@ -1934,6 +1995,16 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   function paintVersionNav(): void {
     const editing = editsText();
     versionNav.classList.toggle('hidden', versionCount <= 1 && !editing);
+    toolsHolder.style.display = editing ? '' : 'none';
+    if (!editing) toolsControl.stop();
+    if (autoSave) {
+      // the box only for Save after a failure
+      versionNav.classList.toggle('hidden', !(editing && saveFailed));
+      for (const b of [prevBtn, versionLabel, nextBtn, addVersionBtn, deleteVersionBtn]) b.style.display = 'none';
+      paintSave();
+      fitTopRow();
+      return;
+    }
     addVersionBtn.style.display = editing ? '' : 'none';
     deleteVersionBtn.style.display = editing && versionCount > 1 ? '' : 'none';
     // Save too, BEFORE the row is fitted: shown after, on a narrow screen
@@ -2147,7 +2218,15 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       draft = body === currentBody() ? null : { index: currentIndex, body };
       markDraft();
       saveBtn.disabled = draft === null;
-      saveFailed = false; paintSave();
+      const failedBefore = saveFailed;
+      saveFailed = false;
+      // under autoSave the box is Save after a failure: it goes with it —
+      // the row measured again then only, not at every key
+      if (!autoSave) paintSave(); else if (failedBefore) paintVersionNav();
+      if (autoSave) {
+        window.clearTimeout(autoSaveTimer);
+        autoSaveTimer = window.setTimeout(() => { if (!ctx.closed()) void saveQuietly(); }, AUTO_SAVE_AFTER_TYPING_MS);
+      }
       // The stave is drawn from the draft, so it is stale from now on:
       // redrawn as it is typed when it is on screen beside the text, else
       // when it is next shown. Under the audio sync, the stave on screen
@@ -2163,6 +2242,8 @@ export function mountAbcViewer(ctx: ViewerContext): void {
      *  the way to another: it says it cannot align, and aligns again once
      *  it can. */
     let realignTimer = 0;
+    /** The autoSave's wait for a pause in the typing. */
+    let autoSaveTimer = 0;
     const realignAfterTyping = (): void => {
       window.clearTimeout(realignTimer);
       realignTimer = window.setTimeout(() => {
@@ -2183,7 +2264,28 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       saveFailed = false; paintSave();
       return true;
     };
-    saveBtn.onclick = () => { void saveDraft(); };
+    saveBtn.onclick = () => { void (autoSave ? saveQuietly() : saveDraft()); };
+
+    saveQuietly = async () => {
+      window.clearTimeout(autoSaveTimer);
+      const saving = draft;
+      if (!saving) return true;
+      const nextTunes = [...tunes];
+      nextTunes[saving.index] = withXLine(saving.index, saving.body);
+      const nextText = nextTunes.join('\n');
+      const outcome = await save!(nextText);
+      if (outcome !== 'saved') {
+        if (outcome === 'failed') { saveFailed = true; saveBtn.disabled = false; paintVersionNav(); }
+        return false;
+      }
+      tunes = nextTunes;
+      abcText = nextText;
+      versionCount = tunes.length;
+      // typed on meanwhile: what is pending is newer than what was written
+      if (draft === saving || draft?.body === saving.body) { draft = null; markDraft(); }
+      if (saveFailed) { saveFailed = false; paintVersionNav(); }
+      return true;
+    };
 
     addVersionBtn.onclick = async () => {
       const nextTunes = tunesWithPendingEdit();
@@ -2225,6 +2327,9 @@ export function mountAbcViewer(ctx: ViewerContext): void {
 
   goToVersion(currentIndex); // initializes prev/next disabled state + label (respects opts.initialIndex)
   setAbcMode(currentMode);
+  // A tool the page asked to find running (PreviewModalOpts.initialTool) —
+  // on the editor's face only, where tools are.
+  if (opts?.initialTool && editsText()) toolsControl.start(opts.initialTool);
   // Handed an audio sync that was on (PreviewModalOpts.audioSyncCarry): on
   // again at once, its recording chosen already — once the dialog is up.
   const carried = opts?.audioSyncCarry;
@@ -2654,6 +2759,23 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       return best;
     };
 
+    /** The rank of the note written at `startChar` among the notes and
+     *  rests of the first voice, in order (notePick) — from the engraved
+     *  tune's own elements, so whatever the text drawn was turned into for
+     *  drawing, a note is counted once. */
+    const symbolRank = (startChar: number): number | null => {
+      if (!sheetVisual) return null;
+      let rank = 0;
+      for (const line of (sheetVisual.lines ?? []) as { staff?: { voices?: { el_type?: string; startChar?: number }[][] }[] }[]) {
+        for (const el of line.staff?.[0]?.voices?.[0] ?? []) {
+          if (el.el_type !== 'note') continue;
+          if (el.startChar === startChar) return rank;
+          rank++;
+        }
+      }
+      return null;
+    };
+
     // A TAP, not a click: pressed and released without travelling. A finger
     // scrolling the score is a press too, and the browser says so with a
     // `pointercancel` when it takes the gesture over for the scroll.
@@ -2671,6 +2793,13 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       if ((e.target as Element | null)?.closest?.('.abc-bound')) return;
       const startChar = noteAt(e.clientX, e.clientY);
       if (startChar === null) return;
+      // A note being chosen (PreviewModalOpts.notePick): handed over, and
+      // nothing else happens.
+      if (opts?.notePick?.active()) {
+        const rank = symbolRank(startChar);
+        if (rank !== null) opts.notePick.pick(rank);
+        return;
+      }
       const at = boxPosition(startChar);
       if (at === null) return;
       // Read before the move, which may send the music there.

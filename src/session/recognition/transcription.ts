@@ -524,8 +524,10 @@ function patternOf(metre: MetreShape): number[] {
 const LENGTH_WEIGHT = 0.3;
 const SLIP = 20;
 
-/** For each grid position, whether a bar starts there. */
-function barStarts(notes: GridNote[], gridLength: number, grid: number[], novelty: ArrayLike<number>, metre: MetreShape): boolean[] {
+/** For each grid position, whether a bar starts there. `forced`: a grid position a bar must
+ *  start at — the user's (the Transcription module's "Align the bars", 2026-11-28): the one
+ *  path through it, the rest of the tune laid out from there by the same rule, slips and all. */
+function barStarts(notes: GridNote[], gridLength: number, grid: number[], novelty: ArrayLike<number>, metre: MetreShape, forced?: number): boolean[] {
   const pattern = patternOf(metre), B = pattern.length;
   const accent = new Float64Array(gridLength), length = new Float64Array(gridLength);
   for (const n of notes) { accent[n.at] = accentAt(novelty, grid[n.at]!); length[n.at] = n.quavers - 1; }
@@ -547,6 +549,8 @@ function barStarts(notes: GridNote[], gridLength: number, grid: number[], novelt
       }
       next[phi] = best + w[k]! * pattern[(((k - phi) % B) + B) % B]!;
       from[phi] = arg;
+      // only the phase that starts a bar here goes through the forced position
+      if (k === forced && (((k - phi) % B) + B) % B !== 0) next[phi] = -Infinity;
     }
     score = next;
     back.push(from);
@@ -581,8 +585,9 @@ export interface Transcription {
  *  `metreNovelty`: what the metre reads (liveTempo's Novelty: the metre's rule was fitted on
  *  its accents); all at `fps` frames a second, the same frames; `rate`: the quaver rate
  *  (liveTempo's estimateRate); `given`: the metre when the user gave one, else it is told from
- *  the recording (4/4 or 6/8). Null when no tune was heard. */
-export function transcribe(classes: ArrayLike<number>, novelty: ArrayLike<number>, features: Float32Array, fps: number, rate: number, metreNovelty: ArrayLike<number> = novelty, given?: Metre): Transcription | null {
+ *  the recording (4/4 or 6/8); `downbeat`: a frame a bar starts at, the user's — the grid
+ *  position nearest it (barStarts' `forced`). Null when no tune was heard. */
+export function transcribe(classes: ArrayLike<number>, novelty: ArrayLike<number>, features: Float32Array, fps: number, rate: number, metreNovelty: ArrayLike<number> = novelty, given?: Metre, downbeat?: number): Transcription | null {
   const heard = withOctaves(classNotes(classes));
   if (heard.length < 2 || !(rate > 0)) return null;
   const P = fps / rate;
@@ -596,7 +601,19 @@ export function transcribe(classes: ArrayLike<number>, novelty: ArrayLike<number
   const metre = (given !== undefined ? parseMetre(given) : null) ?? parseMetre(metreOf(metreNovelty, features, P))!;
   const last = placed[placed.length - 1]!;
   // the bars from the notes as heard (measured so), before the repeated notes are split
-  const bars = barStarts(placed, last.at + last.quavers, frameOf, novelty, metre);
+  const gridLength = last.at + last.quavers;
+  let forced: number | undefined;
+  if (downbeat !== undefined && Number.isFinite(downbeat)) {
+    let best = Infinity;
+    for (let k = 0; k < Math.min(gridLength, frameOf.length); k++) {
+      const d = Math.abs(frameOf[k]! - downbeat);
+      if (d < best) { best = d; forced = k; }
+    }
+    // further than a quaver from every grid position — a passage transcribed
+    // again that no longer holds the note — it says nothing of these bars
+    if (best > P) forced = undefined;
+  }
+  const bars = barStarts(placed, gridLength, frameOf, novelty, metre, forced);
   const onsets = new Map(placed.map((n, i) => [n.at, heard[i]!.start]));
   const notes = brokenPairs(splitRepeats(placed, frameOf, novelty, features), onsets, bars, frameOf, metre);
   return { notes: toBarEnd(notes, bars, metre), bars, grid: frameOf, metre: metre.text, rate };
@@ -759,8 +776,10 @@ const BARS_PER_LINE = 4;
 const MIN_REST = 3;
 
 /** The M:, L:, Q:, K: lines and the body of a transcription in `key` (the caller adds X:
- *  and T:). */
-export function writeAbc(t: Transcription, key: Key): string {
+ *  and T:). `symbols`, when given, gets the grid position of each note and rest written, in
+ *  the order written — a tied note's every part — which is what a note tapped on the score
+ *  is found back by (transcribeAudio.ts's realign). */
+export function writeAbc(t: Transcription, key: Key, symbols?: number[]): string {
   const metre = parseMetre(t.metre)!;
   const beams = beamStarts(metre);
   // notes and rests (pitch null), each from grid position `at`
@@ -799,6 +818,7 @@ export function writeAbc(t: Transcription, key: Key): string {
         accidentals = new Map();
       }
       started = true;
+      symbols?.push(at);
       // up to the next bar line, then the longest length a note can show
       let room = 1;
       while (room < left && !isBar(at + room)) room++;

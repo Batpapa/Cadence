@@ -2,7 +2,7 @@ import type { FollowResult } from './scoreFollow';
 import { NoveltyStore } from './liveTempo';
 import type { ScoreFollowRequest, ScoreFollowResponse, FollowFailure, FollowStage, HeardSpan } from './recognition/scoreFollowWorker';
 
-import type { TranscribeSettings } from './recognition/transcribeAudio';
+import type { TranscribeSettings, Realign } from './recognition/transcribeAudio';
 
 export type { FollowFailure } from './recognition/scoreFollowWorker';
 
@@ -253,12 +253,14 @@ export function decodeAudioSpan(audio: Blob, from: number, to: number, signal?: 
   });
 }
 
-/** What a transcription gave: the ABC (M:, L:, Q:, K: and the tune). */
-export type Transcription = { abc: string };
+/** What a transcription gave: the ABC (M:, L:, Q:, K: and the tune) — and
+ *  the instant a bar was laid out through, in seconds of the recording, when
+ *  the bars were aligned (`realign`, or a `settings.downbeat` in the passage). */
+export type Transcription = { abc: string; downbeat?: number };
 
 /** What to write out of a recording: [from, to) in seconds (the whole of it
  *  when absent), and what the user said of it (transcribeAudio.ts). */
-export interface TranscribeRequest { from?: number; to?: number; settings?: TranscribeSettings }
+export interface TranscribeRequest { from?: number; to?: number; settings?: TranscribeSettings; realign?: Realign }
 
 /** `audio` written out as ABC, in the worker (scoreFollowWorker.ts
  *  transcribe). `onRatio` 0 to 1: the decoding, then the listening. `signal`
@@ -267,7 +269,7 @@ export function transcribeAudio(audio: Blob, onRatio?: (r: number) => void, sign
   const request: ScoreFollowRequest = { type: 'transcribe', audio, ...what };
   return runFollowWorker<Transcription | FollowFailure>(request, signal, (msg, end) => {
     if (msg.type === 'progress') { onRatio?.(msg.stage === 'decode' ? msg.ratio / 2 : 0.5 + msg.ratio / 2); return; }
-    if (msg.type === 'transcribed') end.resolve({ abc: msg.abc });
+    if (msg.type === 'transcribed') end.resolve({ abc: msg.abc, ...(msg.downbeat !== undefined ? { downbeat: msg.downbeat } : {}) });
     else if (msg.type === 'failed') end.resolve(msg.reason);
     else end.reject(unexpected(msg));
   });

@@ -125,6 +125,23 @@ export function playTap(abcjs: any, tracks: readonly TapTrack[]): void {
     .catch((err: unknown) => console.warn('[abc] could not play the note', err));
 }
 
+/** Fetches the soundfont's samples of these pitches, nothing played: abcjs
+ *  fetches each pitch the first time it sounds, and that first time came 40 to
+ *  190 ms late (measured 2026-11-28) — late, for a voice that follows a
+ *  recording note by note (syncedScore.tsx). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function preloadTap(abcjs: any, pitches: Iterable<number>, program: number): void {
+  const distinct = new Set(pitches);
+  if (distinct.size === 0) return;
+  const sequence = new abcjs.synth.SynthSequence();
+  const n = sequence.addTrack();
+  sequence.setInstrument(n, program);
+  for (const pitch of distinct) sequence.appendNote(n, pitch, 0.05, 0);
+  // init alone: it is what fetches (create-synth.js), prime would render
+  void new abcjs.synth.CreateSynth().init({ sequence, millisecondsPerMeasure: 1000 })
+    .catch((err: unknown) => console.warn('[abc] could not load the notes', err));
+}
+
 /** Cuts the note short — at another tap, and when the music starts. */
 export function stopTap(): void {
   tapId++;

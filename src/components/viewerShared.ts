@@ -2,6 +2,26 @@ import type { Attachment, FileEntry, ScoreFace } from '../types';
 import { isAbcFile } from '../services/abcService';
 import type { AudioPresetsBinding } from '../services/audioPresets';
 import type { ScoreEditor } from './scoreEditor';
+import type { ComponentType } from 'preact';
+
+/** A tool of the editor's face (2026-11-28, the user: a wrench, a list of
+ *  tools — one for now, "Align the bars", others to come). One runs at a
+ *  time: its icon then takes the wrench's place, lit, and a tap on it stops
+ *  it (viewerTools.tsx). */
+export interface ViewerTool {
+  id: string;
+  label: string;
+  /** In the list, and on the button while it runs. */
+  icon: ComponentType<{ size?: number }>;
+  /** What to do while it runs: said on a line under the row of tools, over
+   *  the score, with the way out (2026-11-28, the user). */
+  hint?: string;
+  /** Started from the list; `end` when it is done of itself (the button
+   *  then goes back to the wrench). */
+  start: (end: () => void) => void;
+  /** Stopped by the user — or by the editor's face being left. */
+  stop: () => void;
+}
 
 // ── What the file viewer and its formats share ────────────────────────────────
 // The dialog itself is fileViewer.ts; the score, the PDF and the text are
@@ -122,6 +142,27 @@ export interface PreviewModalOpts {
   /** An audio file's presets (audioPresets.ts). Absent: the player has no
    *  preset bar — there is nowhere to keep them. */
   audioPresets?: AudioPresetsBinding;
+  /** A film's sound into the Transcription module (2026-11-28): a button
+   *  under the film. Absent: none. */
+  onTranscribe?: AudioPresetsBinding['onTranscribe'];
+  /** A note to be chosen on the score (2026-11-28, the Transcription
+   *  module's "Align the bars"): while `active`, a tap on a note hands its
+   *  rank — among the notes and rests written, a tied note's every part
+   *  counted, chords one — to `pick`, and does nothing else (no cursor, no
+   *  sound). */
+  notePick?: { active: () => boolean; pick: (rank: number) => void };
+  /** The editor's face's tools (ViewerTool): a wrench in its box, beside
+   *  the versions and Save. None: no wrench. */
+  tools?: ViewerTool[];
+  /** A tool started as the viewer opens — on the editor's face, which
+   *  `initialFace: 'both'` asks for: one the page had to remount the viewer
+   *  for (the Transcription module's corrected score gone back to the draft). */
+  initialTool?: string;
+  /** One version, saved as it is typed (2026-11-28, the user — the
+   *  Transcription module, whose draft is kept apart whatever happens): no
+   *  versions' box, no Save button but after a save that failed, nothing
+   *  asked on leaving; the tools' wrench on the right, in the box's place. */
+  autoSave?: boolean;
   /** A score with a recording of it: the viewer offers "Audio sync", which
    *  puts that recording's player in the score's place, the score following
    *  it (2026-10-28, the user). Today a detection's score, its recording the

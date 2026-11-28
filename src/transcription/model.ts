@@ -54,6 +54,10 @@ export interface TranscriptionSettings {
   key?: { tonic: number; mode?: Mode };
   // No tempo (2026-11-28, the user: of no use — the transcriber finds it).
   // The engine still takes one (TranscribeSettings.bpm).
+  /** Where a bar starts, in seconds of the recording: the note the user
+   *  tapped in "Align the bars" (2026-11-28) — the bars are laid out through
+   *  it from then on, transcribed again included, while the passage holds it. */
+  downbeat?: number;
 }
 
 export interface TranscriptionRecord {
@@ -78,6 +82,13 @@ export interface TranscriptionRecord {
   draft: string;
   /** The ABC as corrected. Absent: the draft, untouched. */
   abc?: string;
+  /** The card it was transcribed from — one of its recordings, or a
+   *  detection of its tune in an analysis (2026-11-28): offered first when
+   *  adding the transcription to a card. An id, not a link (the user: none
+   *  between the two): nothing follows it, and a card deleted since is simply
+   *  not offered. Not `cardId`: elsewhere that names the card a thing
+   *  belongs to (the review of 2026-11-28). */
+  fromCardId?: string;
 }
 
 /** Anything that carries the modules — AppState, or a plain blob read back. */

@@ -3,7 +3,7 @@ import { signal, type Signal } from '@preact/signals';
 import { t } from '../../services/i18nService';
 import { navigate, appState } from '../../store';
 import { showModal, closeModalOf, renderModalBody, alertModal, confirmModal, MODAL_W } from '../../components/modal';
-import { AudioPlayer, type AudioPlayerHooks } from '../../components/audioPlayer';
+import { AudioPlayer, stopCurrentAudio, type AudioPlayerHooks } from '../../components/audioPlayer';
 import { fmtTime, TitleRow } from '../../session/ui/sessionUiShared';
 import { CustomSelect } from '../../components/customSelect';
 import { transcribeAudio, decodeAudioSpan } from '../../session/scoreFollowClient';
@@ -111,6 +111,9 @@ function PassagePlayer({ s }: { s: Setup }) {
   const audio = s.source.audio;
   const stop = useMemo(() => new AbortController(), [audio]);
   useEffect(() => () => stop.abort(), [stop]);
+  // The player does not stop of itself when it goes (ScoreFollowView's rule):
+  // the setup left, transcribed or abandoned, its sound goes with it.
+  useEffect(() => () => stopCurrentAudio(), []);
   const hooks = useMemo<AudioPlayerHooks>(() => ({
     load: async (engine) => {
       const d = await decodeAudioSpan(audio, 0, s.source.duration, stop.signal);
@@ -132,7 +135,9 @@ function PassagePlayer({ s }: { s: Setup }) {
   );
 }
 
-function Working({ name, ratio }: { name: string; ratio: Signal<number> }) {
+/** The dialog while the transcriber works: a word, the bar — shared with
+ *  "Align the bars" (realign.tsx). */
+export function Working({ name, ratio }: { name: string; ratio: Signal<number> }) {
   return (
     <div class="space-y-3">
       <p class="text-sm text-muted break-words">{t('transcribe.working', { name })}</p>
@@ -149,6 +154,9 @@ function Working({ name, ratio }: { name: string; ratio: Signal<number> }) {
  *  minutes of work are not lost to a tap beside the dialog (the review of
  *  2026-11-28). */
 function run(s: Setup): void {
+  // the passage being listened to stops: the transcription is what happens
+  // now (2026-11-28, the user: it played on under the dialog)
+  stopCurrentAudio();
   const ratio = signal(0);
   const stop = new AbortController();
   const { el, cleanup } = renderModalBody(<Working name={s.name} ratio={ratio} />);
@@ -159,7 +167,16 @@ function run(s: Setup): void {
   const settings = transcribeSettingsOf(s.settings);
   void (async () => {
     try {
-      const result = await transcribeAudio(s.source.audio, (r) => { ratio.value = r * 0.95; }, stop.signal, { from: s.from, to: s.to, settings });
+      // A film's sound only, when it can be had without re-encoding (the
+      // analyser's rule, clipExtract.ts): the picture is never read here — and
+      // taken out BEFORE the transcription, so that what is stored is what was
+      // transcribed: "Align the bars" transcribes the stored copy again and
+      // must find the same draft (the review of 2026-11-28). Done again, the
+      // recording is the stored one already.
+      let audio: Blob = s.source.audio;
+      if (!s.redo) { try { audio = (await extractAudioOnly(audio))?.blob ?? audio; } catch { /* kept whole */ } }
+      if (stop.signal.aborted) return;
+      const result = await transcribeAudio(audio, (r) => { ratio.value = r * 0.95; }, stop.signal, { from: s.from, to: s.to, settings });
       if (stop.signal.aborted) return;
       if (typeof result === 'string') {
         done();
@@ -177,15 +194,11 @@ function run(s: Setup): void {
         navigate({ view: 'transcriptions', id });
         return;
       }
-      // a film's sound only, when it can be had without re-encoding (the
-      // analyser's rule, clipExtract.ts): the picture is never read here
-      let audio: Blob = s.source.audio;
-      try { audio = (await extractAudioOnly(audio))?.blob ?? audio; } catch { /* kept whole */ }
-      if (stop.signal.aborted) return;
       const id = await addTranscription({
         name: s.name, createdAt: Date.now(), source: s.source.source, origin: s.source.label,
         duration: s.source.duration, mimeType: audio.type || s.source.mimeType,
         from: s.from, to: s.to, settings: s.settings, draft,
+        ...(s.fromCardId ? { fromCardId: s.fromCardId } : {}),
       }, audio, s.folder ?? null);
       // stored: from here it is the transcription's, whatever happens next
       done();
@@ -268,7 +281,7 @@ export function SetupScreen({ s }: { s: Setup }) {
           import's in the analyser. */}
       <TitleRow
         getName={() => s.name}
-        getDefaultName={() => baseName(s.source.label)}
+        getDefaultName={() => s.defaultName ?? baseName(s.source.label)}
         onRename={(name) => update({ name })}
         onDelete={abandonSetup}
         deleteTexts={abandonTexts(s)}
@@ -277,7 +290,7 @@ export function SetupScreen({ s }: { s: Setup }) {
           Card): its source's glyph, where it came from, its length. */}
       <div class="mt-1 text-xs text-dim flex items-start gap-1.5">
         <span class="shrink-0 flex items-center h-4" title={sourceName(s.source.source)}><SourceIcon size={12} /></span>
-        <span class="min-w-0 name-wrap">{s.source.label} · {fmtTime(s.source.duration)}</span>
+        <span class="min-w-0 name-wrap">{s.source.excerpt ? s.source.label : `${s.source.label} · ${fmtTime(s.source.duration)}`}</span>
       </div>
 
       {/* Its length said only for a part: the whole one's is right above. */}

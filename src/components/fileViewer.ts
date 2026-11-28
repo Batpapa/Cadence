@@ -1,10 +1,10 @@
 import type { FileEntry } from '../types';
 import { entryToObjectUrl, entryToBytes, arrayBufferToBase64 } from '../services/fileTransfer';
-import { iconElement, ExternalLinkIcon, GearIcon } from './icons';
+import { iconElement, ExternalLinkIcon, GearIcon, TranscribeIcon } from './icons';
 import { t } from '../services/i18nService';
 import { isAbcFile } from '../services/abcService';
 import { modalMaxH, modalMaxW } from '../services/zoomService';
-import { showModal, updateTopModal } from './modal';
+import { showModal, updateTopModal, type ModalHeaderAction } from './modal';
 import { splitFileName, renamedFileName } from '../services/attachmentNames';
 import { registerOverlay } from './overlayStack';
 import { viewMimeType, isHeif, heifToJpeg } from '../services/heic';
@@ -52,6 +52,10 @@ export function showPreviewModal(
 
   // What the branches hand the dialog's header and shell (see ViewerHooks).
   const hooks: ViewerHooks = {};
+  /** A recording's player, read by the header's transcription button: its
+   *  region. A film's element, for its length. */
+  const playerHandle: { region?: () => { start: number; end: number } } = {};
+  let filmNow: HTMLVideoElement | null = null;
 
   // A HEIC with no type of its own is still a picture (heic.ts).
   const m = viewMimeType(entry.mimeType, entry.name);
@@ -88,7 +92,7 @@ export function showPreviewModal(
       // Modal may already have been dismissed while this dynamic import was
       // in flight — don't spin up an AudioContext nobody will ever close.
       if (closed) return;
-      const player = renderAudioPlayer(entry, opts?.audioPresets);
+      const player = renderAudioPlayer(entry, opts?.audioPresets, playerHandle);
       body.appendChild(player);
       // The sound first, then the screen: a Preact tree since 2026-10-10,
       // whose effects (its animation frame, its resize watch) end with it.
@@ -102,6 +106,7 @@ export function showPreviewModal(
     video.style.maxHeight = mediaMaxH;
     video.src = entryToObjectUrl(entry);
     body.appendChild(video);
+    filmNow = video;
 
   } else if (m.startsWith('image/')) {
     const img = document.createElement('img'); img.src = entryToObjectUrl(entry); img.alt = entry.name;
@@ -177,6 +182,23 @@ export function showPreviewModal(
   // is a finer one to place the bounds of a part on. PDFs since 2026-10-15
   // (group feedback): a page read at the dialog's size is a page read small.
   const isScore = isAbcFile(entry);
+  // Transcribed, from the header (2026-11-28, the user: an icon there, the same
+  // for a recording and a film, not one more row in the dialog): a recording's
+  // region as its player has it, a film's whole sound — its setup is where the
+  // passage is chosen.
+  const transcribe = m.startsWith('audio/') ? opts?.audioPresets?.onTranscribe : m.startsWith('video/') ? opts?.onTranscribe : undefined;
+  const transcribeAction: ModalHeaderAction | null = transcribe ? {
+    icon: iconElement(TranscribeIcon, 16),
+    title: t(m.startsWith('audio/') ? 'transcription.from.passage' : 'transcription.from.video'),
+    onClick: () => {
+      const r = playerHandle.region?.();
+      // the sound stops at once, before the passage is copied out
+      void import('./audioPlayer').then(p => p.stopCurrentAudio());
+      filmNow?.pause();
+      const filmLength = filmNow && Number.isFinite(filmNow.duration) ? filmNow.duration : undefined;
+      transcribe({ entry, start: r?.start ?? 0, end: r?.end ?? filmLength ?? Number.MAX_SAFE_INTEGER });
+    },
+  } : null;
   const onRename = opts?.onRename;
   showModal(entry.name, body, [], {
     // A file's name: in its own case, on one line — a viewer's title may be
@@ -207,7 +229,7 @@ export function showPreviewModal(
       : undefined,
     // abcTools left of the gear (2026-10-10, the user): both act on the tune as
     // a whole, and the dialog's own controls (full page, ✕) close the row.
-    headerActions: isScore
+    headerActions: transcribeAction ? [transcribeAction] : isScore
       ? [
           {
             icon: iconElement(ExternalLinkIcon, 16),

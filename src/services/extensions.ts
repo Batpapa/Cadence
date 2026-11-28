@@ -1,4 +1,5 @@
 import { appState } from '../store';
+import { hasLibrary } from './pageMode';
 import type { User, UserExtensions } from '../types';
 
 // ── Extensions (2026-10-26) ──────────────────────────────────────────────────
@@ -145,6 +146,14 @@ export function cardTypesOffered(user?: UserLike): boolean {
 /** The Transcription module. */
 export function transcriptionOffered(user?: UserLike): boolean {
   return extensionOption('music', 'transcription', user);
+}
+
+/** Transcribing from elsewhere — a card's recording, an analysis
+ *  (transcribeFrom.ts): the module offered, and a library behind the page.
+ *  A standalone page's user (TuneAnalyser/) reads as having the module on —
+ *  no `extensions` field, absent means on — but has no module to go to. */
+export function transcribeFromOffered(): boolean {
+  return hasLibrary() && transcriptionOffered();
 }
 
 /** What a brand-new user starts with: every extension off. Written out

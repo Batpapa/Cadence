@@ -118,9 +118,21 @@ function runCase(feats, levels, score, truth) {
     for (const j of same[base]) g = Math.min(g, gapOf(p, j + frac, N));
     return g;
   };
+  /** The same, signed: positive when `p` is AHEAD of `q` — the follower's own
+   *  lead or lag, the one no device's latency explains (2026-11-28). */
+  const drawnShift = (p, q) => {
+    const base = Math.floor(q) % N, frac = q - Math.floor(q);
+    let best = Infinity;
+    for (const j of same[base]) {
+      let d = ((p - (j + frac)) % N + N) % N;
+      if (d > N / 2) d -= N;
+      if (Math.abs(d) < Math.abs(best)) best = d;
+    }
+    return best;
+  };
   const lf = new LiveFollower(score, followOpts);
   const cursors = HS.map(() => new LiveCursor(N, cursorOpts));
-  const acc = HS.map(() => ({ steady: 0, shown: 0, on: 0, far: 0, errs: [], outside: 0, ghost: 0, backs: 0, backsOut: 0, jumps: 0, prev: null, errq: [] }));
+  const acc = HS.map(() => ({ steady: 0, shown: 0, on: 0, far: 0, errs: [], shifts: [], outside: 0, ghost: 0, backs: 0, backsOut: 0, jumps: 0, prev: null, errq: [] }));
   const raw = { n: 0, on: 0 };
   // Acquisition at H_ACQ: from the start of each stretch of playing to the
   // first second spent on the right quaver throughout.
@@ -180,6 +192,8 @@ function runCase(feats, levels, score, truth) {
       if (drawnGap(p, tr.q) > 2) a.far++;
       a.errs.push(drawnGap(p, tr.q) / tr.rate);
       a.errq.push(drawnGap(p, tr.q));
+      // On the right note or next to it: a cursor elsewhere is no lead or lag.
+      if (on) a.shifts.push(drawnShift(p, tr.q) / tr.rate);
     });
   }
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
@@ -195,17 +209,18 @@ function summarise(label, runs) {
   console.log(`\n── ${label}: ${runs.length} performances, ${f0(runs.reduce((a, r) => a + r.seconds, 0))} s ──`);
   const rawN = runs.reduce((a, r) => a + r.raw.n, 0), rawOn = runs.reduce((a, r) => a + r.raw.on, 0);
   console.log(`  follower alone, at its own moment (lag ${followOpts.lagFrames ?? 'default'}): on the right quaver ${f1(100 * rawOn / rawN)} %`);
-  console.log('  H (ms)  shown  on-quaver  err med / p90 (ms)  shown outside  jumps back in / out');
+  console.log('  H (ms)  shown  on-quaver  err med / p90 (ms)  shown outside  jumps back in / out  ahead (+) / behind (-): median, quartiles (ms)');
   HS.forEach((H, j) => {
     const steady = runs.reduce((a, r) => a + r.acc[j].steady, 0);
     const shown = runs.reduce((a, r) => a + r.acc[j].shown, 0);
     const on = runs.reduce((a, r) => a + r.acc[j].on, 0);
     const errs = runs.flatMap(r => r.acc[j].errs);
+    const shifts = runs.flatMap(r => r.acc[j].shifts);
     const outside = runs.reduce((a, r) => a + r.acc[j].outside, 0);
     const ghost = runs.reduce((a, r) => a + r.acc[j].ghost, 0);
     const backs = runs.reduce((a, r) => a + r.acc[j].backs, 0);
     const backsOut = runs.reduce((a, r) => a + r.acc[j].backsOut, 0);
-    console.log(`  ${String(H * 1000).padStart(5)}  ${f1(100 * shown / steady).padStart(5)} %  ${f1(100 * on / steady).padStart(7)} %  ${f0(1000 * pct(errs, 0.5)).padStart(8)} / ${f0(1000 * pct(errs, 0.9)).padEnd(8)}  ${f1(100 * ghost / Math.max(1, outside)).padStart(8)} %  ${String(backs).padStart(6)} / ${backsOut}`);
+    console.log(`  ${String(H * 1000).padStart(5)}  ${f1(100 * shown / steady).padStart(5)} %  ${f1(100 * on / steady).padStart(7)} %  ${f0(1000 * pct(errs, 0.5)).padStart(8)} / ${f0(1000 * pct(errs, 0.9)).padEnd(8)}  ${f1(100 * ghost / Math.max(1, outside)).padStart(8)} %  ${String(backs).padStart(6)} / ${String(backsOut).padEnd(12)}  ${f0(1000 * pct(shifts, 0.5)).padStart(5)}  [${f0(1000 * pct(shifts, 0.25))}, ${f0(1000 * pct(shifts, 0.75))}]`);
   });
   const acqs = runs.flatMap(r => r.acqs);
   const stretches = runs.reduce((a, r) => a + r.acqStretches, 0);

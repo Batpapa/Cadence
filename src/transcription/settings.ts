@@ -57,6 +57,8 @@ export function transcribeSettingsOf(settings: TranscriptionSettings): Transcrib
   return {
     ...(metre && parseMetre(metre) ? { metre } : {}),
     ...(settings.key ? { key: settings.key } : {}),
+    // in seconds of the recording: the worker counts it from the passage
+    ...(typeof settings.downbeat === 'number' && Number.isFinite(settings.downbeat) ? { downbeat: settings.downbeat } : {}),
   };
 }
 

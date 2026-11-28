@@ -4,7 +4,7 @@ import { t } from '../../services/i18nService';
 import type { AppContext } from '../../types';
 import { formatBytes } from '../../utils';
 import { downloadBlob } from '../../services/fileTransfer';
-import { PlusIcon, CloudIcon, CloudUpIcon, TrashIcon, ResetIcon, UploadIcon, PlayIcon, PauseIcon, StopIcon } from '../../components/icons';
+import { PlusIcon, CloudIcon, CloudUpIcon, TrashIcon, ResetIcon, UploadIcon, PlayIcon, PauseIcon, StopIcon, TranscribeIcon } from '../../components/icons';
 import { downloadIcon } from '../../components/playbackIcons';
 import { IconButton, TARGET_RING } from '../../components/ui';
 import { fromAttrs } from '../../components/navOrigin';
@@ -48,7 +48,8 @@ import { devMode } from '../../services/devMode';
 import { appState } from '../../store';
 import { headPosition, withChains, withGaps, chainsOf, shortGapsOf, type ListAnn, type ListChain, type ListGap, type ShortGap } from './timelineModel';
 import { SetMarkButton, setRows, withCutMark, type SetOpens } from './setBreaks';
-import { setDetectionOn, sessionsOf, notesInAnalysis } from '../detections';
+import { setDetectionOn, sessionsOf, notesInAnalysis, cardOfTuneId } from '../detections';
+import { transcribeFromOffered } from '../../services/extensions';
 import { useMediaVolume } from '../../components/useMediaVolume';
 import { returningToOffset } from '../../components/scrollRestoration';
 import { generateId } from '../../utils';
@@ -956,6 +957,36 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     return floor !== null && a.currentTime < floor ? floor : a.currentTime;
   };
 
+  /** A passage of the recording into the Transcription module (2026-11-28):
+   *  a detection's — its tune's card along, when the library has it — or a
+   *  silence's, a tune never recognised. With the recording on this device
+   *  only, as the clips: the passage is copied out of it (transcribeFrom.ts).
+   *  The summary's players stop first. What it is named and which card it
+   *  comes from are read at the tap (`about`), not at every render: finding
+   *  a tune's card is a walk through the library. A plain function, not a
+   *  component declared in a render (ClipControls' slot says why). Null when
+   *  not offered — the caller then draws nothing around it either. */
+  const transcribeButton = (start: number, end: number, about: () => { name: string; fromCardId?: string }) => (
+    audioUrl && transcribeFromOffered() ? (
+      <button
+        class="icon-btn hover:text-accent"
+        title={t('transcription.from.passage')}
+        aria-label={t('transcription.from.passage')}
+        onClick={(e) => {
+          e.stopPropagation();
+          audioRef.current?.pause();
+          drivePlayer.stop();
+          void import('../../transcription/ui/transcribeFrom').then(m => m.transcribeFrom({
+            audio: () => loadSessionAudio(session.id), start, end,
+            label: session.name || t('transcription.from.analysis'), ...about(),
+          }));
+        }}
+      >
+        <TranscribeIcon size={14} />
+      </button>
+    ) : null
+  );
+
   const cardOptsFor = (ann: Detection, i: number): DetectionCardOptions => ({
     ctx,
     details,
@@ -1045,7 +1076,15 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     // forgotten (nothing left to extract from). On the meta line since
     // 2026-09-20: a clip is a cut of the very stretch that line names.
     metaActions: () => (
-      <ClipControls ann={ann} session={session} audioAvailable={!!audioUrl} getAudio={() => loadSessionAudio(session.id)} ctx={ctx} onAttached={bump} />
+      <>
+        <ClipControls ann={ann} session={session} audioAvailable={!!audioUrl} getAudio={() => loadSessionAudio(session.id)} ctx={ctx} onAttached={bump} />
+        {/* named after the tune's card when the library has it — the name
+            the user gave it, not the index's */}
+        {transcribeButton(ann.start, ann.end ?? session.duration, () => {
+          const card = cardOfTuneId(ann.tuneId, getContext().user.cards);
+          return card ? { name: card.name, fromCardId: card.id } : { name: ann.displayName };
+        })}
+      </>
     ),
     // Score following (2026-10-28): the score of the version the recogniser
     // heard, its cursor following this recording — from Drive when that is
@@ -1262,6 +1301,14 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       ) : (
         <span class="shrink-0 tabular-nums">{t('sessions.gap', { d: fmtLongTime(item.len) })}</span>
       )}
+      {/* A silence can be a tune never recognised: transcribed from here
+          too, in the views that show the clips (2026-11-28). */}
+      {details && (() => {
+        const button = transcribeButton(item.from, item.from + item.len, () => ({
+          name: t('transcription.from.gapName', { analysis: session.name || t('transcription.from.analysis'), time: fmtLongTime(item.from) }),
+        }));
+        return button && <span class="shrink-0 -my-2 flex">{button}</span>;
+      })()}
       <span class={`h-px flex-1 ${lit.gapFrom === item.from ? 'bg-accent/50' : 'bg-border'}`} />
       {item.nextId && editing && (
         <span class="mr-2 -my-2 flex">
