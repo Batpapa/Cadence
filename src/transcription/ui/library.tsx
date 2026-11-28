@@ -4,6 +4,7 @@ import { appState, mutate, navigate, replaceRoute, replaceRouteNow, routeSignal,
 import { TranscribeIcon, GearIcon } from '../../components/icons';
 import { IconButton } from '../../components/ui';
 import { isDriveConnected } from '../../services/driveService';
+import { hasLibrary } from '../../services/pageMode';
 import { showTranscriptionSettingsModal } from './settingsModal';
 import { SearchField } from '../../components/searchField';
 import { FolderBrowser, type FolderItem, type FolderSource } from '../../components/folderBrowser';
@@ -89,7 +90,8 @@ export function TranscriptionLibrary({ initialSearch, folder }: { initialSearch?
     key: 'transcription',
     count: (n) => t(n === 1 ? 'transcription.folder.count' : 'transcription.folder.countPlural', { n }),
     empty: t('transcription.empty'),
-    noResults: t('transcription.noMatch'),
+    // no folders without a library (the standalone page): not offered in words either
+    noResults: t(hasLibrary() ? 'transcription.noMatchWithFolders' : 'transcription.noMatch'),
     tour: 'transcription-row',
   };
 
@@ -144,7 +146,7 @@ export function TranscriptionLibrary({ initialSearch, folder }: { initialSearch?
         onOpenItem={(id, from) => navigate({ view: 'transcriptions', id }, from)}
         toolbar={(
           <div class="mt-3 flex">
-            <SearchField value={query} onInput={setQuery} placeholder={t('transcription.search')} />
+            <SearchField value={query} onInput={setQuery} placeholder={t(hasLibrary() ? 'transcription.searchWithFolders' : 'transcription.search')} />
           </div>
         )}
       />
