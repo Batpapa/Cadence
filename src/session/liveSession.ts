@@ -502,14 +502,22 @@ export class LiveSession {
     // recorder included, and Resume can be pressed again — the anchor above
     // is simply set again by that next attempt.
     await this.source.resume();
+    // A resume the system did not let through — the context would not start
+    // (sources.ts, startContext; it used to throw): still paused, by the
+    // system now, resumed by itself when the context comes back or by ▶
+    // again. Kept paused rather than resumed and paused again, which left a
+    // second, empty pause in Analysis.pauses.
+    if (this.source.stalled) {
+      await this.source.suspend(true);
+      this.setAutoPaused(true);
+      if (DEBUG_LIVE_AUDIO) console.log('[live] reprise refusee par le systeme, toujours en pause');
+      return;
+    }
     this.recorder?.resume();
     this.pausedAccumMs += Date.now() - this.pauseStartedAt;
     this.setAutoPaused(false);
     this.setPhase('recording');
     void refreshLiveForeground();
-    // A resume the system did not let through — the context still not
-    // running, with no change to announce it: paused again, by the system.
-    if (this.source.stalled) void this.pause(true);
     if (DEBUG_LIVE_AUDIO) console.log('[live] reprise effective — la suite doit montrer des chunks worker');
   }
 

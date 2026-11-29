@@ -1,6 +1,6 @@
 import { patchWebmDuration } from './audio/webmDuration';
 import {
-  listDraftSessions, collectChunks, clearChunks, saveSessionAudio, saveSessionMeta, loadSessionAudio,
+  listDraftSessions, collectChunks, collectChunkCopies, clearChunks, saveSessionAudio, saveSessionMeta, loadSessionAudio,
   loadSessionWindows, deleteSessionWindows, deleteSession,
 } from './db';
 import { RECORDER_TIMESLICE_MS, ANALYSIS_HOP_S } from './sessionConfig';
@@ -61,7 +61,8 @@ export function recomputeDetections(
 }
 
 async function finalizeOrphan(session: Analysis): Promise<void> {
-  const chunks = await collectChunks(session.id);
+  // Copies: the file is saved and the chunks cleared below (collectChunkCopies).
+  const chunks = await collectChunkCopies(session.id);
   const mimeType = session.mimeType || 'audio/webm';
   // Chunk count × timeslice is a better duration estimate than wall-clock
   // deltas here — it isn't thrown off by a backgrounded/suspended tab. But it

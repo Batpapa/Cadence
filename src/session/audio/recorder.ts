@@ -1,5 +1,5 @@
 import { patchWebmDuration } from './webmDuration';
-import { appendChunk, collectChunks } from '../db';
+import { appendChunk, collectChunkCopies } from '../db';
 import { reportSaveFailure } from '../../services/saveHealth';
 import { RECORDER_TIMESLICE_MS } from '../sessionConfig';
 
@@ -126,7 +126,9 @@ export class SessionFileRecorder {
     await Promise.all(this.pendingWrites);
 
     const durationMs = Date.now() - this.startedAt - this.pausedMs;
-    const chunks = await collectChunks(this.recordingId);
+    // Copies, not the chunks as read: the file goes into the database and the
+    // chunks are cleared right after (collectChunkCopies, iPhone).
+    const chunks = await collectChunkCopies(this.recordingId);
     const mimeType = this.recorder.mimeType || this.mimeType || 'audio/webm';
     let blob = new Blob(chunks, { type: mimeType });
     console.debug(`[rec] final: ${chunks.length} chunks, ${blob.size} bytes, ${(durationMs / 1000).toFixed(1)}s, ${mimeType}`);

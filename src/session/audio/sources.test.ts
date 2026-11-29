@@ -144,8 +144,15 @@ class FakeContext {
   private set(state: string): void { this.state = state; this.listeners.forEach(fn => fn()); }
   /** Set while the system still holds the audio: a resume is refused. */
   refuseResume = false;
+  /** That many resumes refused, then let through. */
+  refusals = 0;
+  resumes = 0;
   async suspend(): Promise<void> { this.set('suspended'); }
-  async resume(): Promise<void> { if (this.refuseResume) throw new Error('InvalidStateError'); this.set('running'); }
+  async resume(): Promise<void> {
+    this.resumes++;
+    if (this.refuseResume || this.refusals-- > 0) throw new Error('InvalidStateError: Failed to start the audio device');
+    this.set('running');
+  }
   async close(): Promise<void> { this.set('closed'); }
   /** iOS taking the audio session over: WebKit's own state. */
   interrupt(): void { this.set('interrupted'); }
@@ -325,16 +332,17 @@ describe('MicSource pause', () => {
     mic.stop();
   });
 
-  it('a Resume tapped while the system still holds the audio is refused, then goes through', async () => {
+  it('a Resume tapped while the system still holds the audio is asked again, left stalled without failing, then goes through', async () => {
     onDevice(IPHONE, 5);
     const mic = await recordingMic();
     ctx.interrupt();
     await mic.suspend(true);
 
     ctx.refuseResume = true;
-    await expect(mic.resume()).rejects.toThrow();
+    ctx.resumes = 0;
+    await mic.resume();                              // no throw: LiveSession sees `stalled`
+    expect(ctx.resumes).toBe(4);
     expect(mic.stalled).toBe(true);
-    expect(workletMessages.at(-1)).toEqual({ paused: true });
 
     ctx.refuseResume = false;
     await mic.resume();
@@ -342,6 +350,33 @@ describe('MicSource pause', () => {
     expect(mic.stalled).toBe(false);
     expect(opened).toHaveLength(1);                  // the same microphone
     expect(workletMessages.at(-1)).toEqual({ paused: false });
+    mic.stop();
+  });
+
+  // "InvalidStateError: Failed to start the audio device", one start in four
+  // on a tester's iPhone (2026-11-29): the session failed before it began.
+  it('a context refused at the start is asked again, and starts', async () => {
+    onDevice(IPHONE, 5);
+    ctx.state = 'suspended';
+    ctx.refusals = 2;
+    const mic = await recordingMic();
+    expect(ctx.resumes).toBe(3);
+    expect(ctx.state).toBe('running');
+    expect(mic.stalled).toBe(false);
+    mic.stop();
+  });
+
+  it('a context that never starts does not fail the start: the source opens stalled', async () => {
+    onDevice(IPHONE, 5);
+    ctx.state = 'suspended';
+    ctx.refuseResume = true;
+    const mic = await recordingMic();
+    expect(ctx.resumes).toBe(4);
+    expect(mic.stalled).toBe(true);
+    expect(feeding(node('dest'))).toEqual([opened[0]]);   // wired all the same
+    ctx.refuseResume = false;
+    await ctx.resume();                                     // the system lets go
+    expect(mic.stalled).toBe(false);
     mic.stop();
   });
 

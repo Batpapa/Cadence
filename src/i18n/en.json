@@ -2269,6 +2269,8 @@
   "sessions.forgetAudio.messageSynced": "Free the space the audio takes on this device? The Drive copy is left alone: it can be downloaded here again at any time.",
   "sessions.noAudio": "No audio available",
   "sessions.audioOnDriveNeedsConnection": "Audio on Drive: needs a connection",
+  "sessions.audioUnreadable": "Recording unreadable on this device: its file is gone from the browser's storage ({error}).",
+  "sessions.audioPlayFailed": "Cannot play: the browser refuses this file (error {code}).",
   "sessions.syncAudio.title": "Copying recordings to Drive",
   "sessions.syncAudio.mode.manual": "Manual",
   "sessions.syncAudio.mode.manual.detail": "Copied from an analysis's cloud, or with the button below",

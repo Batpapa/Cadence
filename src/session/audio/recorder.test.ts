@@ -12,7 +12,7 @@ const { store, cleared } = vi.hoisted(() => ({
 
 vi.mock('../db', () => ({
   appendChunk: async (recordingId: string, seq: number, blob: Blob) => { store.push({ recordingId, seq, blob }); },
-  collectChunks: async (recordingId: string) => store.filter(c => c.recordingId === recordingId).map(c => c.blob),
+  collectChunkCopies: async (recordingId: string) => store.filter(c => c.recordingId === recordingId).map(c => c.blob),
   clearChunks: async () => { cleared.count++; },
 }));
 vi.mock('../../services/saveHealth', () => ({ reportSaveFailure: () => {} }));

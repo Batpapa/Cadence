@@ -43,6 +43,46 @@ export interface PcmSource {
  *  2026-11-28) — so the first asking usually gets it back. */
 const RECOVER_RETRY_MS = 1500;
 
+/** A context that would not start is asked again this many times, this far
+ *  apart, each asking given at most START_WAIT_MS — see startContext(). */
+const START_ATTEMPTS = 4;
+const START_RETRY_MS = 250;
+const START_WAIT_MS = 1000;
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** Gets a live context running, or leaves it as it is — never throws.
+ *
+ *  An iPhone refuses now and then: resume() rejects with "InvalidStateError:
+ *  Failed to start the audio device" (tester, 2026-11-29, one start in four,
+ *  nothing different between them), and the session failed before it began.
+ *  That rejection is WebKit's own when the system's audio output does not
+ *  start (DefaultAudioDestinationNode::resume, read 2026-11-29) — a race with
+ *  the audio session just switched to play-and-record for the microphone,
+ *  WebKit bug 217606, where what worked was asking again until 'running'.
+ *  Asked a few times, then given up on WITHOUT failing: the context stays
+ *  stopped, which is what `stalled` describes, and the session starts paused
+ *  by the system — resumed by itself if the context comes back, or with ▶,
+ *  a tap, where it is asked again.
+ *
+ *  Each asking is bounded too: WebKit holds resume() unanswered for as long
+ *  as the context is 'interrupted' (AudioContext::resumeRendering), and a
+ *  start used to wait on it for ever. */
+async function startContext(ctx: AudioContext): Promise<void> {
+  for (let i = 0; i < START_ATTEMPTS; i++) {
+    const state = ctx.state as string;
+    if (state === 'running' || state === 'closed') return;
+    if (i > 0) await sleep(START_RETRY_MS);
+    const asked = ctx.resume();
+    try {
+      await Promise.race([asked, sleep(START_WAIT_MS)]);
+    } catch (err) {
+      if (DEBUG_LIVE_AUDIO) console.log(`[live] contexte non demarre (essai ${i + 1}) :`, err);
+    }
+    asked.catch(() => { /* lost the race: said above, or by the next attempt */ });
+  }
+}
+
 /** Everything a live MediaStream needs, whatever produced it: the Web Audio
  *  graph, the VU meter, the recording tap and the worklet feed are identical
  *  for a microphone and for captured device audio. Subclasses differ by exactly
@@ -128,8 +168,9 @@ export abstract class LiveStreamSource implements PcmSource {
       void this.audioContext.close().catch(() => { /* never started */ });
       this.audioContext = new AudioContext({ sampleRate: ANALYSIS_SAMPLE_RATE });
     }
-    // Some browsers create suspended contexts outside a user gesture chain.
-    if (this.audioContext.state === 'suspended') await this.audioContext.resume();
+    // Some browsers create suspended contexts outside a user gesture chain,
+    // and an iPhone sometimes refuses to start one at all (startContext).
+    await startContext(this.audioContext);
     // Watched from here to the end: one that did not start, or stops later, is
     // said at once — see `stalled`.
     this.audioContext.addEventListener('statechange', this.checkStall);
@@ -226,7 +267,7 @@ export abstract class LiveStreamSource implements PcmSource {
         const stream = await this.openStream();
         if (this.stopping) { stream.getTracks().forEach(trk => trk.stop()); return; }
         const ctx = this.audioContext!;
-        if (ctx.state !== 'running') await ctx.resume().catch(() => { /* said by checkStall */ });
+        await startContext(ctx);   // not running: said by checkStall
         this.plugIn(ctx, stream);
         if (DEBUG_LIVE_AUDIO) console.log('[live] micro repris');
         this.onMicLost?.(false);
@@ -366,7 +407,8 @@ export abstract class LiveStreamSource implements PcmSource {
       endCaptureSession();
       throw err;
     }
-    if (ctx.state !== 'running') await ctx.resume();
+    // Not running yet is not a failure: resume() below sees it as stalled.
+    await startContext(ctx);
     this.plugIn(ctx, stream);
     this.released = false;
   }
@@ -378,8 +420,9 @@ export abstract class LiveStreamSource implements PcmSource {
     // context is a no-op, so this stays as a safety net.
     // 'interrupted' too: WebKit's own state for a context the system took over
     // (a phone call, Siri, an alarm), which never reads 'suspended'.
-    const state = this.audioContext?.state as string | undefined;
-    if (state === 'suspended' || state === 'interrupted') await this.audioContext!.resume();
+    // Refused, the recording comes out of the pause stalled, and LiveSession
+    // puts it back in the system's pause (checkStall below).
+    if (this.audioContext) await startContext(this.audioContext);
     if (DEBUG_LIVE_AUDIO) console.log(`[live] resume: ctx=${this.audioContext?.state} node=${!!this.workletNode} track=${this.trackState()}`);
     this.workletNode?.port.postMessage({ paused: false });
     // Out of the pause with a context still not running — `released` turned

@@ -133,6 +133,28 @@ const detKey = (id: string) => `det:${id}`;
 /** The same for a set, whose card its pill opens. */
 const setKey = (chain: Detection[]) => `set:${chainPlayId(chain)}`;
 
+/** Null when the stored recording can be read, else why not, as the browser
+ *  says it. A Blob read back from IndexedDB can outlive the file behind it: on
+ *  an iPhone, an analysis whose recording showed 0:00 / 0:00, would not play,
+ *  could not go to Drive ("Load failed"), be downloaded ("WebKitBlobResource
+ *  error 1") or cut into clips ("The object can not be found here") — the
+ *  record there, its size right, its file gone (tester, 2026-11-29; the cause,
+ *  fixed since, and why reopening the app brought it back: collectChunkCopies
+ *  in db.ts — kept for whatever else may leave a Blob without its file). WebKit
+ *  checks the file at every read (BlobResourceHandleBase::didGetSize, its
+ *  NotFoundError), so a few bytes at each end are enough to know, without
+ *  reading a recording of hours. Reading through a slice is safe: only
+ *  STORING one is not (webmDuration.ts). */
+async function unreadableAudio(blob: Blob): Promise<string | null> {
+  try {
+    await blob.slice(0, 16).arrayBuffer();
+    if (blob.size > 16) await blob.slice(blob.size - 16).arrayBuffer();
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message || err.name : String(err);
+  }
+}
+
 interface SessionSummaryProps {
   session: Analysis;
   ctx: AppContext;
@@ -264,6 +286,11 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   const [temp, setTemp] = useState<{ blob: Blob; url: string } | null>(null);
   /** That download's progress, 0–1, while it runs. */
   const [tempProgress, setTempProgress] = useState<number | null>(null);
+  /** The recording stored here whose file is gone — why, as the browser said
+   *  it (see unreadableAudio). Treated as no recording here, and said. */
+  const [audioLost, setAudioLost] = useState<string | null>(null);
+  /** The player's element refused what it was given: its MediaError code. */
+  const [playFailed, setPlayFailed] = useState<number | null>(null);
   /** What the player reads: the recording stored here, else the one brought
    *  down for this visit. Only playback reads this — everything that works on
    *  the stored file (bounds, tempo, clips, re-analysis) still asks `audioUrl`. */
@@ -402,8 +429,11 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   // object URL whenever it's replaced (forgotten) or on unmount.
   useEffect(() => {
     let cancelled = false;
-    void loadSessionAudio(session.id).then(blob => {
+    void loadSessionAudio(session.id).then(async blob => {
       if (cancelled || !blob) return;
+      const why = await unreadableAudio(blob);
+      if (cancelled) return;
+      if (why) { setAudioLost(why); return; }
       setAudioBytes(blob.size);
       setAudioUrl(URL.createObjectURL(blob));
     });
@@ -472,8 +502,12 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   useEffect(() => {
     if (!arrived || audioUrl) return;
     let cancelled = false;
-    void loadSessionAudio(session.id).then(blob => {
+    void loadSessionAudio(session.id).then(async blob => {
       if (cancelled || !blob) return;
+      const why = await unreadableAudio(blob);
+      if (cancelled) return;
+      if (why) { setAudioLost(why); return; }
+      setAudioLost(null);
       setAudioBytes(blob.size);
       setAudioUrl(URL.createObjectURL(blob));
     });
@@ -1565,7 +1599,15 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
         <div class="mt-3"><NotesShown notes={session.notes} /></div>
       )}
 
-      <audio ref={audioRef} class="hidden" src={playUrl ?? undefined} />
+      {/* A refusal said rather than a ▶ that does nothing: play() is not
+          awaited below, and the element reports through this event alone. */}
+      <audio
+        ref={audioRef}
+        class="hidden"
+        src={playUrl ?? undefined}
+        onError={e => { if (playUrl) setPlayFailed(e.currentTarget.error?.code ?? 0); }}
+        onLoadedMetadata={() => setPlayFailed(null)}
+      />
       <audio {...drivePlayer.audioProps} />
 
       {/* Transport and timeline travel together, pinned to the top: the strip
@@ -1662,9 +1704,19 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
                   say the recording "stays where it was recorded", which was
                   false for one forgotten here without a Drive copy — gone for
                   good — and hid a copy on Drive behind a disconnected Drive. */}
-              <p class="text-xs text-muted">{t(synced ? 'sessions.audioOnDriveNeedsConnection' : 'sessions.noAudio')}</p>
+              {audioLost
+                ? <p class="text-xs text-danger">{t('sessions.audioUnreadable', { error: audioLost })}</p>
+                : <p class="text-xs text-muted">{t(synced ? 'sessions.audioOnDriveNeedsConnection' : 'sessions.noAudio')}</p>}
               {timeline('mt-3')}
             </>
+          )}
+          {/* The player drawn all the same — the Drive copy, then: the lost
+              one is still said, it is why this device has nothing. */}
+          {audioLost && (playUrl || reachable) && (
+            <p class="mt-2 text-xs text-danger">{t('sessions.audioUnreadable', { error: audioLost })}</p>
+          )}
+          {playFailed !== null && (
+            <p class="mt-2 text-xs text-danger">{t('sessions.audioPlayFailed', { code: playFailed })}</p>
           )}
           {/* How much of each tune is shown, as tabs pinned with the player
               (the user's design): the view is changed while reading the list,

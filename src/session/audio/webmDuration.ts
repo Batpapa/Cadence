@@ -13,7 +13,9 @@
 // Segment with an UNKNOWN size and an Info element with no Duration. So the
 // first bytes are read, a Duration is added to Info, and the result is the
 // patched head followed by the rest of the ORIGINAL recording — its chunks,
-// whole, as they came out of the database, which copies nothing into memory.
+// whole, as the caller hands them, so nothing more is copied here. (The
+// callers hand copies of the stored chunks since 2026-11-29: see
+// collectChunkCopies in db.ts for what WebKit made of the chunks themselves.)
 //
 // Whole, and never a slice: WebKit stores a sliced Blob in IndexedDB without
 // its start offset. Read back, it gives the right SIZE and the wrong bytes —

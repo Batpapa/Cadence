@@ -935,6 +935,41 @@ export async function collectChunks(recordingId: string): Promise<Blob[]> {
   return (await collectChunkRecords(recordingId)).map(c => c.blob);
 }
 
+/** The recording's chunks as bytes of their own, in order — for the file that
+ *  goes back into this database just before the chunks are cleared.
+ *
+ *  Never the chunks as read (collectChunks): on an iPhone, the file built from
+ *  them died one stop in four — 0:00 / 0:00, no upload, no download, "The
+ *  object can not be found here" (tester, 2026-11-29). A Blob read back from
+ *  IndexedDB in WebKit takes the data of the Blob that was WRITTEN for as long
+ *  as that one is still alive in the page, rather than its own stored file
+ *  (Blob's DeserializationContructor → BlobRegistryImpl::
+ *  registerBlobURLOptionallyFileBacked: `if (RefPtr src =
+ *  blobDataFromURL(srcURL)) { addBlobData(url, src); return; }`, read
+ *  2026-11-29). Written as `new Blob(chunks)`, that data is a list of the
+ *  chunks' own files, which clearChunks deletes at once — WebKit, unlike
+ *  Chromium (ActiveBlobRegistry: "the blob file still needs to stay alive while
+ *  it is still active"), deletes them whoever still points at them. Read back
+ *  before the garbage collector came by, the recording pointed at nothing.
+ *  Confirmed on the tester's iPhone the same day: the app closed and opened
+ *  again (the written Blob gone with the page), the very recording played —
+ *  its stored file had been right all along. The same class of failure as
+ *  WebKit bugs 216298, 235687 and 240216. Copied,
+ *  the written Blob holds its bytes itself, and whichever WebKit reads — those
+ *  or the stored file — is there.
+ *
+ *  The cost: the recording held once in memory, for the moment the stop takes
+ *  (29 MB an hour at 64 kbit/s). Chunk by chunk, each its own Blob, so that no
+ *  second whole copy is ever built: the last Blob only lists them. Everywhere,
+ *  Android too — where it only frees the chunks' files sooner — for one path. */
+export async function collectChunkCopies(recordingId: string): Promise<Blob[]> {
+  const copies: Blob[] = [];
+  for (const chunk of await collectChunks(recordingId)) {
+    copies.push(new Blob([await chunk.arrayBuffer()], { type: chunk.type }));
+  }
+  return copies;
+}
+
 /** The recording's chunks WITH their sequence numbers, in order, optionally
  *  only those after `afterSeq`. The numbers are what an incremental copy
  *  (liveBackup.ts) needs to know what it has already sent. They may have gaps:

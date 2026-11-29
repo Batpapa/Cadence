@@ -2269,6 +2269,8 @@
   "sessions.forgetAudio.messageSynced": "Libérer la place occupée par l'audio sur cet appareil ? La copie sur Drive n'est pas touchée : l'audio pourra être retéléchargé ici à tout moment.",
   "sessions.noAudio": "Aucun audio disponible",
   "sessions.audioOnDriveNeedsConnection": "Audio sur Drive : nécessite une connexion",
+  "sessions.audioUnreadable": "Enregistrement illisible sur cet appareil : son fichier a disparu du stockage du navigateur ({error}).",
+  "sessions.audioPlayFailed": "Lecture impossible : le navigateur refuse ce fichier (erreur {code}).",
   "sessions.syncAudio.title": "Copie des enregistrements sur Drive",
   "sessions.syncAudio.mode.manual": "Manuel",
   "sessions.syncAudio.mode.manual.detail": "Copie depuis le nuage d'une analyse, ou avec le bouton ci-dessous",
