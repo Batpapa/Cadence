@@ -6,6 +6,7 @@ import { putTranscriptionAudio, deleteTranscriptionAudio } from './audioDb';
 import { transcriptionAudio } from './audioSync';
 import { trashCompanionFile } from '../services/driveService';
 import { refreshStorageEstimate } from '../services/storageService';
+import { ownedCopy } from '../services/ownedBlob';
 
 // ── What is done to a transcription ──────────────────────────────────────────
 // Every write goes through mutate() on the stored copy, and never brings back
@@ -26,7 +27,13 @@ export function wholeTune(abc: string, title: string): string {
  *  standalone page whose recording was deleted there (transcriptionHandoff.ts). */
 export async function addTranscription(record: Omit<TranscriptionRecord, 'id'>, audio: Blob | null, folderId: string | null = null): Promise<string> {
   const id = generateId();
-  if (audio) await putTranscriptionAudio(id, audio);
+  // A copy of its bytes, always: the recording may come out of IndexedDB — the
+  // take kept while waiting (audioDb.ts), deleted by endSetup right after; one
+  // brought from the standalone page, whose row is deleted right after — and
+  // on an iPhone, read back while the page still held that Blob, it pointed at
+  // the deleted row's file (services/ownedBlob.ts). A take is a few minutes:
+  // the copy costs little.
+  if (audio) await putTranscriptionAudio(id, await ownedCopy(audio));
   await mutate(s => {
     editTranscriptionModule(s, m => { m.transcriptions[id] = { ...record, id }; });
     // a folder only: the root needs no entry (an id in no folder is at the root)

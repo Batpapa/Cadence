@@ -3,6 +3,7 @@ import type { AppContext } from '../types';
 import type { Analysis } from '../session/model';
 import { importAnalysis } from './sessionShareService';
 import { tuneAnalyserOffered } from './extensions';
+import { ownedCopy } from './ownedBlob';
 
 // ── Analyses carried from the standalone analyser into an account ────────────
 // (2026-10-26) TuneAnalyser/ keeps nothing; its "Sign in to Cadence to keep
@@ -43,12 +44,14 @@ async function db(): Promise<IDBPDatabase> {
 export async function stageAnalyses(items: ReadonlyArray<Staged>): Promise<void> {
   // A copy of the bytes, not the Blob read from the analyser's own database:
   // WebKit can store a blob that came out of IndexedDB wrongly when it goes
-  // back in (2026-10-18, a slice stored without its offset). Made BEFORE the transaction opens: one
-  // that waits on anything but its own requests (arrayBuffer here) is closed
-  // by the browser — "The transaction has finished" (2026-10-26).
+  // back in (2026-10-18, a slice stored without its offset; 2026-11-29, one
+  // read back through rows since deleted — services/ownedBlob.ts). Made BEFORE
+  // the transaction opens: one that waits on anything but its own requests
+  // (arrayBuffer here) is closed by the browser — "The transaction has
+  // finished" (2026-10-26).
   const copies: Staged[] = await Promise.all(items.map(async item => ({
     session: item.session,
-    audio: item.audio ? new Blob([await item.audio.arrayBuffer()], { type: item.audio.type }) : null,
+    audio: item.audio ? await ownedCopy(item.audio) : null,
   })));
   const tx = (await db()).transaction(STORE, 'readwrite');
   for (const copy of copies) await tx.store.add(copy);
@@ -80,7 +83,11 @@ export async function importStagedAnalyses(ctx: AppContext): Promise<void> {
 
   for (const key of keys) {
     const item = await d.get(STORE, key) as Staged | undefined;
-    if (item) await importAnalysis(item.session, item.audio);
+    // A copy of its bytes, not the Blob read here: this row is deleted right
+    // after, and on an iPhone the recording, read back from the analyser
+    // before the page let go of that Blob, pointed at the deleted row's file
+    // (services/ownedBlob.ts). One at a time, so one recording in memory.
+    if (item) await importAnalysis(item.session, item.audio && await ownedCopy(item.audio));
     await d.delete(STORE, key);
   }
 }

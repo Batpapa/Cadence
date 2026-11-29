@@ -3,6 +3,7 @@ import type { AppContext } from '../types';
 import type { TranscriptionRecord } from '../transcription/model';
 import { addTranscription } from '../transcription/actions';
 import { transcriptionOffered } from './extensions';
+import { ownedCopy } from './ownedBlob';
 
 // ── Transcriptions carried from the standalone page into an account ──────────
 // (2026-11-28) Transcription/ keeps nothing, as TuneAnalyser/ does; its "Sign
@@ -45,7 +46,7 @@ async function db(): Promise<IDBPDatabase> {
 export async function stageTranscriptions(items: ReadonlyArray<Staged>): Promise<void> {
   const copies: Staged[] = await Promise.all(items.map(async item => ({
     record: item.record,
-    audio: item.audio ? new Blob([await item.audio.arrayBuffer()], { type: item.audio.type }) : null,
+    audio: item.audio ? await ownedCopy(item.audio) : null,
   })));
   const tx = (await db()).transaction(STORE, 'readwrite');
   for (const copy of copies) await tx.store.add(copy);
@@ -78,6 +79,8 @@ export async function importStagedTranscriptions(ctx: AppContext): Promise<void>
     const item = await d.get(STORE, key) as Staged | undefined;
     if (item?.record) {
       const { id: _pageId, ...record } = item.record;
+      // Its bytes are copied by addTranscription before this row is deleted
+      // (services/ownedBlob.ts says why it matters on an iPhone).
       await addTranscription(record, item.audio);
     }
     await d.delete(STORE, key);

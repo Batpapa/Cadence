@@ -7,6 +7,7 @@ import {
 import { generatedSessionName } from './sessionNaming';
 import { compareByDateThenName, editSessionTree, forgetSession } from './sessionTree';
 import { strippedReviewIds } from '../services/reviewEntries';
+import { ownedCopy } from '../services/ownedBlob';
 import { isAnalysisReviewId } from './reviewLink';
 
 // store.ts is imported lazily (dynamic import, below) rather than statically:
@@ -372,6 +373,11 @@ async function migrateToFinalShape(userId: string): Promise<void> {
   }
 
   // ── Only now, with everything safely applied, clear the legacy sources ───
+  // The trap of services/ownedBlob.ts is here too, left as it is: the audio and
+  // chunks above were written as read from the legacy stores deleted below, so
+  // on an iPhone they may read as gone until the page is reloaded (their
+  // stored files are right). Only data from before the analyser's module
+  // storage still comes this way (2026-11-29) — not worth copying for.
   if (sharedKeysToDelete.length > 0) {
     const tx = shared.transaction(LEGACY_SESSIONS_STORE, 'readwrite');
     for (const k of sharedKeysToDelete) void tx.store.delete(k);
@@ -940,23 +946,10 @@ export async function collectChunks(recordingId: string): Promise<Blob[]> {
  *
  *  Never the chunks as read (collectChunks): on an iPhone, the file built from
  *  them died one stop in four — 0:00 / 0:00, no upload, no download, "The
- *  object can not be found here" (tester, 2026-11-29). A Blob read back from
- *  IndexedDB in WebKit takes the data of the Blob that was WRITTEN for as long
- *  as that one is still alive in the page, rather than its own stored file
- *  (Blob's DeserializationContructor → BlobRegistryImpl::
- *  registerBlobURLOptionallyFileBacked: `if (RefPtr src =
- *  blobDataFromURL(srcURL)) { addBlobData(url, src); return; }`, read
- *  2026-11-29). Written as `new Blob(chunks)`, that data is a list of the
- *  chunks' own files, which clearChunks deletes at once — WebKit, unlike
- *  Chromium (ActiveBlobRegistry: "the blob file still needs to stay alive while
- *  it is still active"), deletes them whoever still points at them. Read back
- *  before the garbage collector came by, the recording pointed at nothing.
- *  Confirmed on the tester's iPhone the same day: the app closed and opened
- *  again (the written Blob gone with the page), the very recording played —
- *  its stored file had been right all along. The same class of failure as
- *  WebKit bugs 216298, 235687 and 240216. Copied,
- *  the written Blob holds its bytes itself, and whichever WebKit reads — those
- *  or the stored file — is there.
+ *  object can not be found here" (tester, 2026-11-29). Written as
+ *  `new Blob(chunks)`, the file was a list of the chunks' own files, which
+ *  clearChunks deletes right after, and WebKit read it back through that list
+ *  — services/ownedBlob.ts says why, and how it was confirmed.
  *
  *  The cost: the recording held once in memory, for the moment the stop takes
  *  (29 MB an hour at 64 kbit/s). Chunk by chunk, each its own Blob, so that no
@@ -964,9 +957,7 @@ export async function collectChunks(recordingId: string): Promise<Blob[]> {
  *  Android too — where it only frees the chunks' files sooner — for one path. */
 export async function collectChunkCopies(recordingId: string): Promise<Blob[]> {
   const copies: Blob[] = [];
-  for (const chunk of await collectChunks(recordingId)) {
-    copies.push(new Blob([await chunk.arrayBuffer()], { type: chunk.type }));
-  }
+  for (const chunk of await collectChunks(recordingId)) copies.push(await ownedCopy(chunk));
   return copies;
 }
 
