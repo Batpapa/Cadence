@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import abcjs from 'abcjs';
 import {
   classNotes, withOctaves, quaverGrid, metreOf, makeKey, modeOn, keyOfAbc, writeAbc, quaverContour, transcribe, parseMetre,
+  repeatStarts, learnedPattern, soundRepeats,
   type ClassNote, type Transcription, type GridNote,
 } from './transcription';
 
@@ -178,6 +179,65 @@ describe('transcribe', () => {
     expect(held.map(n => n.quavers)).toEqual([3, 1]);
     const stopped = scene(notes(20), accents).notes.filter(n => n.pitch === 66);
     expect(stopped.map(n => n.quavers)).toEqual([4]);
+  });
+});
+
+// The bars' two cues of 2026-11-28 (where the tune plays itself again; the accents as the
+// recording plays them): what they say, apart from the Viterbi that weighs them.
+describe('bar cues', () => {
+  const quavers = (pitches: number[], from = 0): GridNote[] =>
+    pitches.map((pitch, i) => ({ pitch, at: from + i, quavers: 1, sounds: 1 }));
+
+  it('hears a section played again start at its first bar, not half a bar in', () => {
+    // a 2-bar phrase A, again, then B and B: 8-quaver bars, the 1 and the 3 alike to an accent
+    const A = [62, 66, 69, 66, 62, 66, 69, 74, 76, 74, 72, 71, 69, 67, 66, 64];
+    const Bp = [67, 71, 74, 71, 67, 71, 74, 79, 78, 76, 74, 72, 71, 69, 67, 66];
+    const notes = quavers([...A, ...A, ...Bp, ...Bp, ...A, ...A]);
+    const r = repeatStarts(notes, notes.length, 8);
+    // B again (48), A back (64), A again (80) — with music either side to tell a repetition
+    // starting from one already going: each a bar's 1, more than half a bar in
+    for (const start of [48, 64, 80]) expect(r[start]!).toBeGreaterThan(r[start + 4]!);
+  });
+
+  it('hears in the sound a section played again start at its first bar', () => {
+    // the same phrases as above, now as 48-note energies (one note sounding a grid step of 4
+    // frames, its octave a little): what the sound says, whatever the notes decoded from it
+    const A = [62, 66, 69, 66, 62, 66, 69, 74, 76, 74, 72, 71, 69, 67, 66, 64];
+    const Bp = [67, 71, 74, 71, 67, 71, 74, 79, 78, 76, 74, 72, 71, 69, 67, 66];
+    const melody = [...A, ...A, ...Bp, ...Bp, ...A, ...A];
+    const F = 4, PITCHES = 48;
+    const features = new Float32Array(melody.length * F * PITCHES);
+    melody.forEach((p, k) => {
+      for (let u = k * F; u < (k + 1) * F; u++) { features[u * PITCHES + (p % PITCHES)] = 1; features[u * PITCHES + ((p + 12) % PITCHES)] = 0.3; }
+    });
+    const grid = melody.map((_, k) => k * F);
+    const r = soundRepeats(features, grid, melody.length, 8);
+    // over the tune, most on the bars' 1 — well over their 5 (the half bar the accents leave
+    // open); the cosine of whole windows smears it onto the neighbours
+    const on = (place: number) => r.reduce((s, v, k) => (k % 8 === place ? s + v : s), 0);
+    for (let place = 1; place < 8; place++) expect(on(0)).toBeGreaterThan(on(place));
+    expect(on(0)).toBeGreaterThan(1.5 * on(4));
+  });
+
+  it('hears nothing in a sound alike everywhere', () => {
+    // one bar played over and over: no repetition starts anywhere
+    const F = 4, PITCHES = 48, bar = [62, 66, 69, 66, 62, 66, 69, 74];
+    const features = new Float32Array(160 * F * PITCHES);
+    for (let k = 0; k < 160; k++) for (let u = k * F; u < (k + 1) * F; u++) features[u * PITCHES + bar[k % 8]! % PITCHES] = 1;
+    const r = soundRepeats(features, Array.from({ length: 160 }, (_, k) => k * F), 160, 8);
+    expect(Math.max(...r)).toBeLessThan(0.01);
+  });
+
+  it('learns the accents the recording plays, the prior kept for half', () => {
+    // a bar of 8 accented on its 2nd and 6th quavers, not on its beats
+    const w = Array.from({ length: 64 }, (_, k) => (k % 8 === 1 || k % 8 === 5 ? 2 : 0.2));
+    const bars = Array.from({ length: 64 }, (_, k) => k % 8 === 0);
+    const prior = [4, 0, 1, 0, 2, 0, 1, 0];
+    const p = learnedPattern(w, bars, prior);
+    expect(p.reduce((a, b) => a + b, 0)).toBeCloseTo(8);
+    expect(p[1]!).toBeGreaterThan(prior[1]!);
+    expect(p[0]!).toBeLessThan(prior[0]!);
+    expect(p[0]!).toBeGreaterThan(p[2]!);
   });
 });
 

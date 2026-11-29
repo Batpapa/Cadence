@@ -505,6 +505,33 @@ export function metreOf(novelty: ArrayLike<number>, features: Float32Array, P: n
 // step. With score following as the truth, bar lines on a true downbeat: 48 % on 30 s, 53 %
 // on 60 s (chance 14 %; the best fixed phase 76 %), within half a bar 71 / 74 %. A learned
 // model (structured perceptron, cross-validated) did no better.
+//
+// Two cues more since 2026-11-28 (the user: away from the Irish tables, toward any metre):
+//   - where the tune starts playing itself again: a span of the melody matching what came 2, 4
+//     or 8 bars before (or comes after) from a position on, and not just before it. A section
+//     played again starts there — its first bar (repeatStarts). The half bar is what it
+//     settles: the 1 and the 3 of a reel, the 1 and the 4 of a jig, accented alike;
+//   - the bar's accents as THIS recording plays them: once placed, each position's mean weight,
+//     mixed half and half with the pattern, and the bars placed again (learnedPattern) — one
+//     pass, a second changes nothing.
+// On the session truth (transcription-bench bars-diag.mjs): 54.1 -> 60.7 % on a downbeat (the
+// two halves of the sessions 61.4 / 60.0), bars off by half a bar 21 -> 14 %; the notes, the
+// metre, the dotted pairs as they were. Each cue alone: +2.5 and +1, in the judge's noise; the
+// two together hold over their neighbours (59.5-61.4) and on two other note engines (+4.3,
+// +5.2). And the pattern learned whole (no table at all after the first placing): 60.4 % —
+// the tables matter little once the recording says how it accents.
+//
+// And the repetition heard in the SOUND (2026-11-28 night, the metre + key research outside the
+// repo, metre-key-bench/JOURNAL.md): the decoder's notes are too wrong for repeats to be found
+// on them alone — on perfect notes the repetition is the strongest cue there is, on ours it
+// barely beats chance, wrong pitch classes and lost notes being what breaks it (simulated: 25 %
+// of notes a tone off costs 21 points, octaves nothing, repeated notes fused nothing). The
+// chroma of the 48-note energies, one per grid step, compared a whole number of bars away
+// (soundRepeats), owes nothing to the notes. On the session truth 61.9 -> 65.9 % on a downbeat
+// (the two halves 65.3 / 66.4; weights 7-14 times the mean all within 65.3-65.9), bars off by
+// half a bar 15.1 -> 11.5 %; the metre detected rather than given: 62.1 -> 66.1. On a second
+// bench, Bédou's solos (145 recordings, up to 2 min each, score following as the truth): 32.6 ->
+// 34.6 % — solo players accent little or on the 2 and the 4, which no cue here settles.
 
 // The given metres (never guessed) on the same plan: the bar's first beat strongest, the others
 // as in the two measured patterns; not measured on their own (no corpus of them yet).
@@ -523,18 +550,153 @@ function patternOf(metre: MetreShape): number[] {
 }
 const LENGTH_WEIGHT = 0.3;
 const SLIP = 20;
+/** The lags a section is looked for again at, in bars. */
+const REPEAT_LAGS = [2, 4, 8];
+/** How much melody either side of a position says it repeats from there, in quavers. */
+const REPEAT_SPAN = 8;
+/** A repetition starting at a bar line, against the mean weight of a position. */
+const REPEAT_WEIGHT = 1;
+/** The learned accents' share in the pattern of the second placing. */
+const LEARNED_SHARE = 0.5;
+/** The repetition heard in the sound, against its own mean (added to the notes' repetition). */
+const SOUND_REPEAT_WEIGHT = 1;
+/** How many grid steps of chroma either side of a position its similarity is read on, in bars. */
+const SOUND_REPEAT_SPAN = 1;
+/** How far the copy a whole number of bars away may have slipped on the grid, in steps. */
+const SOUND_REPEAT_SLIP = 2;
+/** The least mean rise the repetition heard is scaled by (a cosine): below it, it says nothing. */
+const SOUND_REPEAT_FLOOR = 0.01;
 
-/** For each grid position, whether a bar starts there. `forced`: a grid position a bar must
- *  start at — the user's (the Transcription module's "Align the bars", 2026-11-28): the one
- *  path through it, the rest of the tune laid out from there by the same rule, slips and all. */
-function barStarts(notes: GridNote[], gridLength: number, grid: number[], novelty: ArrayLike<number>, metre: MetreShape, forced?: number): boolean[] {
-  const pattern = patternOf(metre), B = pattern.length;
+/** What each grid position weighs: the accent of a note starting there, and its length. */
+function barWeights(notes: GridNote[], gridLength: number, grid: number[], novelty: ArrayLike<number>): Float64Array {
   const accent = new Float64Array(gridLength), length = new Float64Array(gridLength);
   for (const n of notes) { accent[n.at] = accentAt(novelty, grid[n.at]!); length[n.at] = n.quavers - 1; }
   let sum = 0, count = 0;
   for (const a of accent) if (a) { sum += a; count++; }
   const meanAccent = count ? sum / count : 1;
-  const w = Array.from(accent, (a, k) => a + LENGTH_WEIGHT * length[k]! * meanAccent);
+  return Float64Array.from(accent, (a, k) => a + LENGTH_WEIGHT * length[k]! * meanAccent);
+}
+
+/** For each grid position, how much a repetition starts there (see Bars above): at each lag
+ *  (REPEAT_LAGS bars, back and forth), the share of the REPEAT_SPAN quavers from it whose
+ *  pitch is the one a lag away, less that share over the REPEAT_SPAN before it — counted where
+ *  both spans are heard enough to say. Summed over the lags. `B`: the bar, in quavers. */
+export function repeatStarts(notes: GridNote[], gridLength: number, B: number): Float64Array {
+  const pitch = new Int16Array(gridLength).fill(-1);
+  for (const n of notes) for (let k = Math.ceil(n.at - 1e-9); k < n.at + n.quavers - 1e-9 && k < gridLength; k++) pitch[k] = n.pitch;
+  const out = new Float64Array(gridLength);
+  const same = new Float64Array(gridLength);
+  for (const bars of REPEAT_LAGS) {
+    for (const dir of [-1, 1]) {
+      const L = dir * bars * B;
+      // 1 the same pitch a lag away, 0 another, NaN not heard
+      for (let k = 0; k < gridLength; k++) {
+        const j = k + L;
+        same[k] = j < 0 || j >= gridLength || pitch[k]! < 0 || pitch[j]! < 0 ? NaN : pitch[k] === pitch[j] ? 1 : 0;
+      }
+      const share = (from: number, to: number): number => {
+        let t = 0, n = 0;
+        for (let k = Math.max(0, from); k < Math.min(gridLength, to); k++) if (!Number.isNaN(same[k]!)) { t += same[k]!; n++; }
+        return n >= REPEAT_SPAN / 2 ? t / n : NaN;
+      };
+      for (let k = 0; k < gridLength; k++) {
+        const rise = share(k, k + REPEAT_SPAN) - share(k - REPEAT_SPAN, k);
+        if (rise > 0) out[k] += rise;
+      }
+    }
+  }
+  return out;
+}
+
+/** For each grid position, how much the SOUND starts repeating there (see Bars above): the
+ *  chroma of `features` (frames x PITCHES) over each grid step, and at each lag (REPEAT_LAGS
+ *  bars, back and forth, the copy SOUND_REPEAT_SLIP steps either way, the best) the mean cosine
+ *  of the SOUND_REPEAT_SPAN bars from the position, less that of the span before it — counted
+ *  where it rises. Summed over the lags, then over its own mean. `B`: the bar, in quavers. */
+export function soundRepeats(features: Float32Array, grid: number[], gridLength: number, B: number): Float64Array {
+  const out = new Float64Array(gridLength);
+  const frames = Math.floor(features.length / PITCHES);
+  const chroma: Float64Array[] = [];
+  for (let k = 0; k < gridLength; k++) {
+    const from = Math.round(grid[k] ?? 0), to = Math.max(from + 1, Math.round(grid[k + 1] ?? from + 1));
+    const c = new Float64Array(12);
+    for (let u = Math.max(0, from); u < Math.min(to, frames); u++) for (let p = 0; p < PITCHES; p++) c[p % 12] += features[u * PITCHES + p]!;
+    let norm = 0;
+    for (const v of c) norm += v * v;
+    norm = Math.sqrt(norm) || 1;
+    for (let i = 0; i < 12; i++) c[i]! /= norm;
+    chroma.push(c);
+  }
+  const W = SOUND_REPEAT_SPAN * B;
+  // the mean cosine of the W steps from a and from c (both wholly on the grid)
+  const alike = (a: number, c: number): number => {
+    let sum = 0, n = 0;
+    for (let i = 0; i < W; i++) {
+      const x = chroma[a + i], y = chroma[c + i];
+      if (!x || !y) continue;
+      let d = 0;
+      for (let j = 0; j < 12; j++) d += x[j]! * y[j]!;
+      sum += d; n++;
+    }
+    return sum / (n || 1);
+  };
+  for (const bars of REPEAT_LAGS) for (const dir of [1, -1]) for (let q = W; q + W <= gridLength; q++) {
+    let rise = 0;
+    for (let j = -SOUND_REPEAT_SLIP; j <= SOUND_REPEAT_SLIP; j++) {
+      const c = q + dir * bars * B + j;
+      // windows cut short by the recording's ends compare fewer steps: none of them
+      if (c - W < 0 || c + W > gridLength) continue;
+      const r = alike(q, c) - alike(q - W, c - W);
+      if (r > rise) rise = r;
+    }
+    out[q] += rise;
+  }
+  // over its mean — floored: a sound alike everywhere (a bar played over and over) rises
+  // nowhere, and its rounding errors must not then be blown up into a cue
+  let mean = 0;
+  for (const v of out) mean += v;
+  mean = Math.max(SOUND_REPEAT_FLOOR, mean / (gridLength || 1));
+  for (let q = 0; q < gridLength; q++) out[q] = out[q]! / mean;
+  return out;
+}
+
+/** The bar's accents as the recording plays them under `bars`: each position's mean weight,
+ *  scaled to the sum of `prior` and mixed with it (LEARNED_SHARE). */
+export function learnedPattern(w: ArrayLike<number>, bars: boolean[], prior: number[]): number[] {
+  const B = prior.length;
+  const sum = new Float64Array(B), count = new Float64Array(B);
+  let pos = -1;
+  for (let k = 0; k < w.length; k++) {
+    if (bars[k]) pos = 0; else if (pos >= 0) pos++;
+    if (pos < 0 || pos >= B) continue;
+    sum[pos] += w[k]!; count[pos]++;
+  }
+  const mean = Array.from(sum, (s, i) => (count[i] ? s / count[i]! : 0));
+  const total = mean.reduce((a, b) => a + b, 0) || 1, priorTotal = prior.reduce((a, b) => a + b, 0);
+  return prior.map((p, i) => (1 - LEARNED_SHARE) * p + LEARNED_SHARE * (mean[i]! / total) * priorTotal);
+}
+
+/** For each grid position, whether a bar starts there: placed once against the metre's
+ *  pattern, then again against the pattern learned under those bars. `forced`: a grid position
+ *  a bar must start at — the user's (the Transcription module's "Align the bars", 2026-11-28):
+ *  the one path through it, both times, the rest of the tune laid out from there by the same
+ *  rule, slips and all. `features`: the 48-note energies, for the repetition heard in the
+ *  sound (soundRepeats). */
+function barStarts(notes: GridNote[], gridLength: number, grid: number[], novelty: ArrayLike<number>, features: Float32Array, metre: MetreShape, forced?: number): boolean[] {
+  const prior = patternOf(metre);
+  const w = barWeights(notes, gridLength, grid, novelty);
+  const repeats = repeatStarts(notes, gridLength, prior.length);
+  const heard = soundRepeats(features, grid, gridLength, prior.length);
+  for (let k = 0; k < gridLength; k++) repeats[k] += SOUND_REPEAT_WEIGHT * heard[k]!;
+  const first = placeBars(w, repeats, prior, gridLength, forced);
+  return placeBars(w, repeats, learnedPattern(w, first, prior), gridLength, forced);
+}
+
+/** The Viterbi path of the bar's phase: each position's weight times the pattern's at its
+ *  place in the bar, a repetition starting at a bar line counted there, a slip of a quaver
+ *  costing SLIP x the mean weight. */
+function placeBars(w: Float64Array, repeats: Float64Array, pattern: number[], gridLength: number, forced?: number): boolean[] {
+  const B = pattern.length;
   const meanW = w.reduce((a, b) => a + b, 0) / (w.length || 1) || 1;
   let score = new Float64Array(B);
   const back: Int8Array[] = [];
@@ -547,7 +709,8 @@ function barStarts(notes: GridNote[], gridLength: number, grid: number[], novelt
         const v = score[q]! - (d ? SLIP * meanW : 0);
         if (v > best) { best = v; arg = q; }
       }
-      next[phi] = best + w[k]! * pattern[(((k - phi) % B) + B) % B]!;
+      const place = (((k - phi) % B) + B) % B;
+      next[phi] = best + w[k]! * pattern[place]! + (place === 0 ? REPEAT_WEIGHT * meanW * repeats[k]! : 0);
       from[phi] = arg;
       // only the phase that starts a bar here goes through the forced position
       if (k === forced && (((k - phi) % B) + B) % B !== 0) next[phi] = -Infinity;
@@ -613,7 +776,7 @@ export function transcribe(classes: ArrayLike<number>, novelty: ArrayLike<number
     // again that no longer holds the note — it says nothing of these bars
     if (best > P) forced = undefined;
   }
-  const bars = barStarts(placed, gridLength, frameOf, novelty, metre, forced);
+  const bars = barStarts(placed, gridLength, frameOf, novelty, features, metre, forced);
   const onsets = new Map(placed.map((n, i) => [n.at, heard[i]!.start]));
   const notes = brokenPairs(splitRepeats(placed, frameOf, novelty, features), onsets, bars, frameOf, metre);
   return { notes: toBarEnd(notes, bars, metre), bars, grid: frameOf, metre: metre.text, rate };
