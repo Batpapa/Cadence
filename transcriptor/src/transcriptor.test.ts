@@ -50,6 +50,15 @@ describe('transcribeNotes', () => {
     expect(classesOf(notes)).toEqual([7, 9, 11]);
   });
 
+  it('still hears the notes of a recording that ends in a long silence', () => {
+    // a few notes, then 5 s of faint noise: wider than the longest segment looked for (before
+    // 03-12-2026, no note at all); the noise may leave a blip of no power, which the
+    // transcription drops (transcription.ts MIN_POWER) — the notes heard are the four
+    const tune: [number, number, number][] = [[62, 0.5, 0.25], [64, 0.75, 0.25], [66, 1.0, 0.25], [67, 1.25, 0.5]];
+    const notes = transcribeNotes(synth(tune, 7), RATE).filter(n => n.power > 0.01);
+    expect(classesOf(notes)).toEqual([2, 4, 6, 7]);
+  });
+
   it('puts each note at its octave in the octave profile', () => {
     const notes = transcribeNotes(synth([[57, 0.5, 0.5], [76, 1.0, 0.5]], 2), RATE);
     const loudest = (n: Note) => n.octaves.indexOf(Math.max(...n.octaves));

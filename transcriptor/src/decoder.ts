@@ -308,7 +308,11 @@ export function decode(a: Analysis, options: DecoderOptions = {}): Note[] {
     // D[j][k]: best segmentation up to boundary j, its last segment of state k
     for (let i2 = j - 1; i2 >= 0; i2--) {
       const len = B[j]! - B[i2]!;
-      if (len > maxF) break;
+      // segments longer than maxF are not looked for — except between two neighbouring
+      // boundaries, else a gap with no onset candidate wider than maxF (a silence, a last note
+      // left ringing: 3.64 s at the end of a user's banjo recording, 03-12-2026) left no path
+      // at all and the whole recording came out without a single note
+      if (len > maxF && i2 < j - 1) break;
       const inner = j < nb - 1 && i2 > 0;
       if (len < minRest && inner) continue;
       for (let k = 0; k < S; k++) {
