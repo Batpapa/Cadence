@@ -302,6 +302,7 @@ function StudySection({ ctx }: { ctx: AppContext }) {
       </div>
       <Sep />
 
+      <div data-tour="settings-forgetting">
       <Row label={t('settings.forgettingRate')} hint={t('settings.forgettingRateHint')} stacked>
         <div class="flex items-center gap-2 w-full">
           <span class="text-sm font-mono w-10 text-right tabular-nums shrink-0">×{lambdaDraft.toFixed(2)}</span>
@@ -316,6 +317,7 @@ function StudySection({ ctx }: { ctx: AppContext }) {
           </IconButton>
         </div>
       </Row>
+      </div>
       <Sep />
     </>
   );

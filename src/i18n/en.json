@@ -1433,6 +1433,8 @@
   "walkthrough.progress.settings.text": "**Tap “Settings”.**",
   "walkthrough.progress.threshold.title": "The mastery threshold",
   "walkthrough.progress.threshold.text": "90% by default: below it, a card is due again. Higher, more frequent reviews and a surer memory; lower, less work and more forgetting.",
+  "walkthrough.progress.forgetting.title": "The forgetting speed",
+  "walkthrough.progress.forgetting.text": "A multiplier on how fast Cadence assumes you forget, ×1 by default. Raise it if you find Cadence overestimates you, lower it if you find it underestimates you.",
   "walkthrough.importance.title": "Importance",
   "walkthrough.importance.desc": "What a card's importance is, and how to give it a different weight in each deck.",
   "walkthrough.importance.intro.title": "A weight",

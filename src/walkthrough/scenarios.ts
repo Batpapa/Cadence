@@ -361,6 +361,10 @@ export const SCENARIOS: ReadonlyArray<Scenario> = [
         { target: 'more', action: 'click', titleKey: 'walkthrough.progress.menu.title', textKey: 'walkthrough.progress.menu.text' },
         { target: 'menu-settings', action: 'click', titleKey: 'walkthrough.progress.settings.title', textKey: 'walkthrough.progress.settings.text' },
         { target: 'settings-threshold', titleKey: 'walkthrough.progress.threshold.title', textKey: 'walkthrough.progress.threshold.text' },
+        // Next to the threshold rather than in the "review" tour, where a
+        // tester looked for it (2026-11-18): both set how often cards come
+        // back, and this is the one screen where both are in view.
+        { target: 'settings-forgetting', titleKey: 'walkthrough.progress.forgetting.title', textKey: 'walkthrough.progress.forgetting.text' },
       ];
     },
   },

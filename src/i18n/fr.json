@@ -1433,6 +1433,8 @@
   "walkthrough.progress.settings.text": "**Appuyez sur « Paramètres ».**",
   "walkthrough.progress.threshold.title": "Le seuil de maîtrise",
   "walkthrough.progress.threshold.text": "90 % par défaut : sous ce seuil, une carte redevient à réviser. Plus haut, des révisions plus fréquentes et un souvenir plus sûr ; plus bas, moins de travail et plus d'oublis.",
+  "walkthrough.progress.forgetting.title": "La vitesse d'oubli",
+  "walkthrough.progress.forgetting.text": "Multiplicateur de la vitesse à laquelle Cadence estime que vous oubliez, ×1 par défaut. Augmentez-le si vous trouvez que Cadence vous surestime, diminuez-le si vous trouvez qu'il vous sous-estime.",
   "walkthrough.importance.title": "L'importance",
   "walkthrough.importance.desc": "Ce qu'est l'importance d'une carte, et comment lui donner un poids différent dans chaque paquet.",
   "walkthrough.importance.intro.title": "Un poids",
