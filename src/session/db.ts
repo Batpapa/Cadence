@@ -128,6 +128,10 @@ function legacyPerUserDbName(userId: string): string {
  *  name it exactly the same way. */
 export const userDbName = localDbName;
 
+/** The analyses database of the old shape, by its name: identityRename.ts
+ *  moves it with the others, for migrateToFinalShape to convert under the new id. */
+export const legacySessionDbName = legacyPerUserDbName;
+
 let _userId: string | null = null;
 let _sharedDb: IDBPDatabase | null = null;
 let _localDb: IDBPDatabase | null = null;
@@ -404,9 +408,50 @@ async function migrateToFinalShape(userId: string): Promise<void> {
  *  goes through the idb layer (it may be what's broken), never creates a
  *  database that isn't there. Draft names ride along so the caller can name
  *  files without touching AppState. */
-export async function collectUserSessionAudio(userId: string): Promise<{
+export async function collectUserSessionAudio(userId: string, alsoUnder: readonly string[] = []): Promise<{
   audio: Array<{ sessionId: string; blob: Blob }>;
   orphans: Array<{ recordingId: string; blob: Blob }>;
+  draftNames: Record<string, string>;
+  draftMimes: Record<string, string>;
+} | null> {
+  // `alsoUnder`: other ids whose database holds part of this user's audio —
+  // halfway through a rename of its id (identityRename.ts), a recording's
+  // chunks may sit in both. Read together, so that they are put back in order
+  // as one recording, not two halves of which the second will not play.
+  const parts = (await Promise.all([userId, ...alsoUnder].map(readLocalAudioParts))).filter(p => p !== null);
+  if (!parts.length) return null;
+  const audio: Array<{ sessionId: string; blob: Blob }> = [];
+  for (const p of parts) for (const a of p.audio) if (!audio.some(x => x.sessionId === a.sessionId)) audio.push(a);
+  const haveAudio = new Set(audio.map(a => a.sessionId));
+  const bySession = new Map<string, Array<{ seq: number; blob: Blob }>>();
+  for (const p of parts) {
+    for (const c of p.chunks) {
+      if (!bySession.has(c.recordingId)) bySession.set(c.recordingId, []);
+      const list = bySession.get(c.recordingId)!;
+      // In both databases (copied, not yet deleted from the source): once,
+      // the first read — `userId`'s, the source, which is the truth.
+      if (!list.some(x => x.seq === c.seq)) list.push({ seq: c.seq, blob: c.blob });
+    }
+  }
+  const orphans: Array<{ recordingId: string; blob: Blob }> = [];
+  for (const [recordingId, chunks] of bySession) {
+    // A recording whose audio was already finalized doesn't need its chunks.
+    if (haveAudio.has(recordingId)) continue;
+    chunks.sort((a, b) => a.seq - b.seq);
+    const blob = new Blob(chunks.map(c => c.blob), { type: chunks[0]!.blob.type });
+    if (blob.size > 0) orphans.push({ recordingId, blob });
+  }
+  const draftNames: Record<string, string> = {};
+  const draftMimes: Record<string, string> = {};
+  for (const p of [...parts].reverse()) { Object.assign(draftNames, p.draftNames); Object.assign(draftMimes, p.draftMimes); }
+  return { audio, orphans, draftNames, draftMimes };
+}
+
+/** The raw audio, chunks and draft labels of one local database; null when
+ *  it does not exist. */
+async function readLocalAudioParts(userId: string): Promise<{
+  audio: Array<{ sessionId: string; blob: Blob }>;
+  chunks: Array<{ recordingId: string; seq: number; blob: Blob }>;
   draftNames: Record<string, string>;
   draftMimes: Record<string, string>;
 } | null> {
@@ -429,22 +474,12 @@ export async function collectUserSessionAudio(userId: string): Promise<{
         if (value instanceof Blob && value.size > 0) audio.push({ sessionId: String(key), blob: value });
       }
     }
-    const haveAudio = new Set(audio.map(a => a.sessionId));
-    const orphans: Array<{ recordingId: string; blob: Blob }> = [];
+    const chunks: Array<{ recordingId: string; seq: number; blob: Blob }> = [];
     if (stores.has(CHUNKS_STORE)) {
-      const bySession = new Map<string, Array<{ seq: number; blob: Blob }>>();
       for (const { value } of await dumpRawStore(raw, CHUNKS_STORE)) {
         const c = value as { recordingId?: string; seq?: number; blob?: Blob };
         if (!c?.recordingId || !(c.blob instanceof Blob)) continue;
-        if (!bySession.has(c.recordingId)) bySession.set(c.recordingId, []);
-        bySession.get(c.recordingId)!.push({ seq: c.seq ?? 0, blob: c.blob });
-      }
-      for (const [recordingId, chunks] of bySession) {
-        // A recording whose audio was already finalized doesn't need its chunks.
-        if (haveAudio.has(recordingId)) continue;
-        chunks.sort((a, b) => a.seq - b.seq);
-        const blob = new Blob(chunks.map(c => c.blob), { type: chunks[0]!.blob.type });
-        if (blob.size > 0) orphans.push({ recordingId, blob });
+        chunks.push({ recordingId: c.recordingId, seq: c.seq ?? 0, blob: c.blob });
       }
     }
     const draftNames: Record<string, string> = {};
@@ -456,7 +491,7 @@ export async function collectUserSessionAudio(userId: string): Promise<{
         if (d?.mimeType) draftMimes[String(key)] = d.mimeType;
       }
     }
-    return { audio, orphans, draftNames, draftMimes };
+    return { audio, chunks, draftNames, draftMimes };
   } finally {
     raw.close();
   }

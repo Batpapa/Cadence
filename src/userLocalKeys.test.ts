@@ -24,6 +24,11 @@ const DEVICE_KEYS = new Set([
   // Keyed by a recording's or a page's own id (UUIDs), not by a user.
   'cadence_live_backup_discarded', 'cadence_recovery_attempt:', 'cadence_finder_runs:',
   'cadence_standalone_analyser_left', 'cadence_standalone_transcription_left',
+  // The identity rename under way and the old ids still to clean up
+  // (services/identityRename.ts): they name users, but belong to none.
+  'cadence_identity_rename', 'cadence_identity_cleanup',
+  // The Drive format a deployed version asked for (services/driveFormat.ts).
+  'cadence_drive_min_format',
 ]);
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));

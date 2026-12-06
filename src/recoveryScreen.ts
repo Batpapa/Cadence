@@ -10,6 +10,7 @@ import { collectUserSessionAudio, userDbName, localSessionAudioStats } from './s
 import { rawAttachmentBlobs } from './services/attachmentDb';
 import { buildZip, audioExtension } from './services/zip';
 import { applyTheme } from './services/themeService';
+import { companionIds } from './services/identityRename';
 
 // ── The recovery screen ──────────────────────────────────────────────────────
 // Plain markup, before any Preact root: what is left when the app cannot
@@ -122,7 +123,7 @@ export async function showRecoveryScreen(root: HTMLElement, err?: unknown): Prom
       // `?.has` may be true, false, or unknown (Safari lacks databases()) —
       // when unknown, still offer the button and let the click itself
       // discover there's nothing there (collectUserSessionAudio returns null).
-      if (sessionDbNames === null || sessionDbNames.has(userDbName(id))) {
+      if (sessionDbNames === null || [id, ...companionIds(id)].some(i => sessionDbNames.has(userDbName(i)))) {
         const audioBtn = document.createElement('button');
         audioBtn.className = 'btn-ghost text-xs shrink-0 inline-flex items-center gap-1.5';
         let audioLabel = t('recovery.audio');
@@ -243,7 +244,16 @@ async function downloadUserData(
 ): Promise<boolean> {
   const { id: _id, ...data } = (user ?? { id }) as Record<string, unknown> & { id?: string };
   try {
-    const held = await rawAttachmentBlobs(id);
+    // Halfway through a rename of this user's id, its attachments sit under
+    // both ids (services/identityRename.ts).
+    let held = await rawAttachmentBlobs(id);
+    for (const other of companionIds(id)) {
+      const moved = await rawAttachmentBlobs(other).catch(() => null);
+      if (moved?.size) {
+        held ??= new Map();
+        for (const [k, v] of moved) if (!held.has(k)) held.set(k, v);
+      }
+    }
     if (held && held.size > 0) {
       const cards = (data['cards'] ?? {}) as Record<string, { content?: { attachments?: Array<Record<string, unknown>> } }>;
       for (const card of Object.values(cards)) {
@@ -252,8 +262,14 @@ async function downloadUserData(
           if (att['type'] !== 'file' || !external?.id) continue;
           const blob = held.get(external.id);
           if (!blob) continue;
-          att['data'] = await blobToBase64(blob);
-          delete att['external'];
+          // One file whose bytes the browser has lost stays a reference, as one
+          // this device does not hold does; the others are still put back.
+          try {
+            att['data'] = await blobToBase64(blob);
+            delete att['external'];
+          } catch (e) {
+            console.warn('Recovery: an attachment could not be read', external.id, e);
+          }
         }
       }
     }
@@ -285,7 +301,9 @@ async function blobToBase64(blob: Blob): Promise<string> {
  *  available, from the local draft otherwise, from the id as a last resort. */
 async function downloadSessionAudioZip(id: string, safeName: string, user: Awaited<ReturnType<typeof loadUser>>): Promise<boolean> {
   try {
-    const collected = await collectUserSessionAudio(id);
+    // Halfway through a rename of this user's id (services/identityRename.ts),
+    // its recordings sit under both ids: both, together.
+    const collected = await collectUserSessionAudio(id, companionIds(id));
     if (!collected || (collected.audio.length === 0 && collected.orphans.length === 0)) {
       alert(t('recovery.noAudio')); // ui-ok: the recovery screen has no ModalHost (plain DOM, before any Preact root)
       return false;
@@ -299,20 +317,36 @@ async function downloadSessionAudioZip(id: string, safeName: string, user: Await
       return n === 1 ? base : `${base}-${n}`;
     };
     const entries: Array<{ name: string; data: Uint8Array }> = [];
+    // A recording whose bytes the browser has lost (the 2026-11-29 iPhone
+    // class) no longer sinks the whole archive: the others are zipped, and how
+    // many could not be read is said.
+    let unreadable = 0;
+    const read = async (blob: Blob): Promise<Uint8Array | null> => {
+      try { return new Uint8Array(await blob.arrayBuffer()); } catch (e) {
+        console.warn('Recovery: a recording could not be read', e);
+        unreadable++;
+        return null;
+      }
+    };
     for (const { sessionId, blob } of collected.audio) {
       const meta = metaSessions[sessionId];
       const nice = clean(meta?.name ?? collected.draftNames[sessionId] ?? sessionId);
       const ext = audioExtension(blob.type || meta?.mimeType || collected.draftMimes[sessionId]);
-      entries.push({ name: `${unique(nice)}.${ext}`, data: new Uint8Array(await blob.arrayBuffer()) });
+      const data = await read(blob);
+      if (data) entries.push({ name: `${unique(nice)}.${ext}`, data });
     }
     for (const { recordingId, blob } of collected.orphans) {
       const nice = clean(collected.draftNames[recordingId] ?? recordingId);
       const ext = audioExtension(blob.type || collected.draftMimes[recordingId]);
-      entries.push({ name: `recovered-${unique(nice)}.${ext}`, data: new Uint8Array(await blob.arrayBuffer()) });
+      const data = await read(blob);
+      if (data) entries.push({ name: `recovered-${unique(nice)}.${ext}`, data });
     }
-    const zip = buildZip(entries);
-    downloadBlob(new Blob([zip.buffer as ArrayBuffer], { type: 'application/zip' }), `cadence-audio-${safeName}-${id}.zip`);
-    return true;
+    if (entries.length) {
+      const zip = buildZip(entries);
+      downloadBlob(new Blob([zip.buffer as ArrayBuffer], { type: 'application/zip' }), `cadence-audio-${safeName}-${id}.zip`);
+    }
+    if (unreadable) alert(t('recovery.audioUnreadable', { count: unreadable })); // ui-ok: the recovery screen has no ModalHost (plain DOM, before any Preact root)
+    return entries.length > 0;
   } catch (e) {
     console.error('Recovery: audio zip failed:', e);
     alert(t('recovery.audioFailed', { message: e instanceof Error ? e.message : String(e) })); // ui-ok: the recovery screen has no ModalHost (plain DOM, before any Preact root)

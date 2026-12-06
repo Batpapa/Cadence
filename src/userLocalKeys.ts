@@ -64,6 +64,16 @@ export function userKeys(group?: 'drive' | 'app'): UserKey[] {
   return (Object.keys(KEYS) as UserKey[]).filter(k => !group || KEYS[k].group === group);
 }
 
+/** Every key of `from` given to `to`, and `from`'s removed (identityRename.ts).
+ *  `to` is expected to have none: the caller clears them first. */
+export function moveUserKeys(from: string, to: string): void {
+  for (const k of userKeys()) {
+    const value = localStorage.getItem(userKey(k, from));
+    if (value !== null) localStorage.setItem(userKey(k, to), value);
+    localStorage.removeItem(userKey(k, from));
+  }
+}
+
 /** Removes `uid`'s keys — all of them, or one group's. */
 export function forgetUserKeys(uid: string, group?: 'drive' | 'app'): void {
   for (const k of userKeys(group)) {

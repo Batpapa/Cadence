@@ -30,7 +30,9 @@ import { askIncompleteExport } from './incompleteExportModal';
 import { findDriveOrphans, trashDriveOrphans, driveStorageUsage, OrphanScanUnavailable, type DriveOrphan } from '../services/driveOrphans';
 import { listSnapshots, getSnapshotState, deleteSnapshot, type SnapshotMeta } from '../services/snapshotService';
 import { t, setLanguage } from '../services/i18nService';
-import { initDriveClient, isDriveFeatureEnabled, isDriveConnected, getDriveStatus, onStatusChange, connectDrive, disconnectDrive, clearDriveOwner, syncToCloud, manualSync, isLikelyInAppBrowser, hasUnpushedChanges, isConflictPending, lastDriveSyncError, type DriveStatus } from '../services/driveService';
+import { initDriveClient, isDriveFeatureEnabled, isDriveConnected, getDriveStatus, onStatusChange, connectDrive, disconnectDrive, clearDriveOwner, syncToCloud, manualSync, isLikelyInAppBrowser, hasUnpushedChanges, isConflictPending, lastDriveSyncError, driveLayoutNotice, type DriveStatus } from '../services/driveService';
+import { chooseDriveData } from './driveChoice';
+import { CONTACT_EMAIL } from '../config';
 import { isDriveAuthFailure } from '../services/driveAuthFailure';
 import { applyDriveState, showDriveConflictModal } from './driveConflictModal';
 import { connectFailureMessage } from './driveFailure';
@@ -353,9 +355,9 @@ function DriveRow() {
     return () => { window.removeEventListener('online', again); window.removeEventListener('offline', again); };
   }, []);
 
-  const handleConnect = async (allowSharedAccount = false) => {
+  const handleConnect = async (chosen?: string) => {
     try {
-      const result = await connectDrive(allowSharedAccount);
+      const result = await connectDrive(chosen);
       if (result.action === 'apply') {
         await applyDriveState(result.state, result.driveTs, result.version);
       } else if (result.action === 'conflict') {
@@ -363,21 +365,14 @@ function DriveRow() {
       } else if (result.action === 'none') {
         syncToCloud(getContext().user);
         void manualSync();
-      } else if (result.action === 'shared_account') {
-        // Same Google account already syncs another local user on this device
-        // — both would write the same Drive file over each other.
-        const body = document.createElement('p');
-        body.className = 'text-sm text-muted leading-relaxed';
-        body.textContent = t('settings.sync.sharedAccount.message');
-        showModal(t('settings.sync.sharedAccount.title'), body, [
-          { label: t('common.cancel'), onClick: closeModal },
-          {
-            label: t('settings.sync.sharedAccount.connectAnyway'), danger: true, onClick: async () => {
-              closeModal();
-              await handleConnect(true);
-            },
-          },
-        ], { dismissable: false });
+      } else if (result.action === 'identity_on_device') {
+        // These data are already another user of this device: refused, with
+        // no way to insist (the user's rule, 2026-12-06) — two local users on
+        // one file overwrite each other.
+        alertModal(t('settings.sync.onDevice.title'), t('settings.sync.onDevice.message', { name: result.name || '?' }));
+      } else if (result.action === 'choose') {
+        const fileId = await chooseDriveData(result.candidates);
+        if (fileId) await handleConnect(fileId);
       } else if (result.action === 'wrong_account') {
         const body = document.createElement('p');
         body.className = 'text-sm text-muted leading-relaxed';
@@ -457,6 +452,13 @@ function DriveRow() {
           the choice is made. */}
       {status === 'disconnected' && (
         <p class="text-xs text-muted leading-relaxed -mt-1 mb-1">{t('settings.sync.localOnlyNote')}</p>
+      )}
+      {/* What the layout check found for a person to know (driveService's
+          checkDriveLayout): nothing is lost either way, the sync goes on. */}
+      {status !== 'disconnected' && driveLayoutNotice.value && (
+        <p class="text-xs text-warn leading-relaxed -mt-1 mb-1">
+          {t(driveLayoutNotice.value === 'duplicate' ? 'settings.sync.notice.duplicate' : 'settings.sync.notice.blocked', { email: CONTACT_EMAIL })}
+        </p>
       )}
       {/* The attachments waiting for Drive (2026-12-06): counted, and a way
           to send them now — which, asked by a press, may open Google's

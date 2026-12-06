@@ -1,5 +1,6 @@
 import { signal } from '@preact/signals';
 import { isNative } from '../native/platform';
+import { DRIVE_FORMAT, LS_MIN_DRIVE_FORMAT } from './driveFormat';
 
 /** Who this running bundle is. See buildInfo() in webpack.config.js. */
 export interface BuildInfo { version: string; commit: string; dirty: boolean; build: string }
@@ -43,6 +44,9 @@ let pruned = false;
 
 interface Deployed extends BuildInfo {
   assets: string[];
+  /** Set by a deploy whose Drive layout older code must not touch (see
+   *  driveFormat.ts). Absent until then. */
+  minDriveFormat?: number;
   /** Every file the build ships. Absent from version.json before 2026-10-01. */
   files?: string[];
 }
@@ -137,6 +141,7 @@ async function checkForUpdate(): Promise<void> {
     const deployed: unknown = await res.json();
     lastSuccess = Date.now();
     if (!isDeployed(deployed)) return;
+    requireDriveFormat(deployed.minDriveFormat);
     if (deployed.build === APP_BUILD.build) {
       // Once per page is plenty: the deployed list does not change under it.
       if (!pruned) { pruned = true; await pruneCache(deployed); }
@@ -151,6 +156,21 @@ async function checkForUpdate(): Promise<void> {
   } finally {
     inFlight = false;
   }
+}
+
+/** A deployed version.json asking for a Drive format this code does not have:
+ *  Drive stops here until the update (driveService's blockDriveForUpdate),
+ *  which the header's pill already offers. Imported lazily: driveService reads
+ *  localStorage at its evaluation. */
+export function requireDriveFormat(min: unknown): void {
+  // Kept, or cleared once the deployed version no longer asks for more than
+  // this one has (the update came, or the requirement was withdrawn).
+  try {
+    if (typeof min === 'number' && min > DRIVE_FORMAT) localStorage.setItem(LS_MIN_DRIVE_FORMAT, String(min));
+    else localStorage.removeItem(LS_MIN_DRIVE_FORMAT);
+  } catch { /* storage refused: this page still stops below */ }
+  if (typeof min !== 'number' || !(min > DRIVE_FORMAT)) return;
+  void import('./driveService').then(m => m.blockDriveForUpdate());
 }
 
 /** Top-level, alongside the service worker registration and behind the same

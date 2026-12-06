@@ -1,7 +1,7 @@
 import { App } from '@capacitor/app';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import type { BundleInfo } from '@capgo/capacitor-updater';
-import { APP_BUILD, updateReady } from '../services/updateService';
+import { APP_BUILD, updateReady, requireDriveFormat } from '../services/updateService';
 
 /**
  * Over-the-air updates for the Android app — the native half of
@@ -30,6 +30,7 @@ interface DeployedNative {
   commit: string;
   dirty?: boolean;
   native?: { bundle: string; sha256: string; minNativeBuild: number };
+  minDriveFormat?: number;
 }
 
 type DeployedBundle = DeployedNative & { native: NonNullable<DeployedNative['native']> };
@@ -138,6 +139,7 @@ async function check(): Promise<void> {
     const deployed = await fetchDeployed(base);
     if (!deployed) return;
     lastSuccess = Date.now();
+    requireDriveFormat(deployed.minDriveFormat);
     if (deployed.build === updateReady.value?.build || !await isNewer(deployed)) return;
     await downloadDeployed(deployed as DeployedBundle, base);
   } catch (err) {

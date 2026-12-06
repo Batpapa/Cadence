@@ -101,6 +101,26 @@ export async function deleteUser(id: string): Promise<void> {
   await _db.delete(USER_STORE, id);
 }
 
+/** The user `from` becomes the user `to` (identityRename.ts): written under
+ *  the new id and gone from the old one in ONE transaction, so that no crash
+ *  can leave both, or neither. False when there is no `from` to rename. */
+export async function renameUserRecord(from: string, to: string): Promise<boolean> {
+  const tx = _db.transaction(USER_STORE, 'readwrite');
+  const user = await tx.store.get(from) as User | undefined;
+  if (!user) { await tx.done; return false; }
+  await tx.store.put({ ...user, id: to }, to);
+  await tx.store.delete(from);
+  await tx.done;
+  return true;
+}
+
+/** `from` replaced by `to` in the last-used id and the welcome screen's order. */
+export function renameUserInOrder(from: string, to: string): void {
+  if (getLastUserId() === from) setLastUserId(to);
+  const order = readUserOrder().map(x => (x === from ? to : x));
+  localStorage.setItem(LS_USER_ORDER, JSON.stringify(order.filter((x, i) => order.indexOf(x) === i)));
+}
+
 export function getLastUserId(): string | null {
   return localStorage.getItem(LS_LAST_USER);
 }

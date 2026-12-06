@@ -219,3 +219,26 @@ export async function clearSnapshotsForUser(userId: string): Promise<void> {
     for (const k of keys) await d.delete(STORE, k);
   } catch { /* best-effort */ }
 }
+
+/** `from`'s snapshots given to `to` (identityRename.ts), one at a time: each
+ *  is written under its new key before its old one goes, so an interruption
+ *  anywhere leaves every snapshot under one key or the other. Unlike the rest
+ *  of this file it THROWS: the rename must not report done over a snapshot it
+ *  could not move. `beforeItem` counts the attempt, `afterItem` the progress. */
+export async function moveSnapshots(
+  from: string, to: string, beforeItem: (label: string) => void, afterItem: (label: string) => void,
+): Promise<void> {
+  const d = await db();
+  const keys = (await d.getAllKeys(STORE) as string[]).filter(k => k.startsWith(`${from}:`));
+  for (const key of keys) {
+    beforeItem(`snapshot/${key}`);
+    const rec = await d.get(STORE, key) as SnapshotRecord | undefined;
+    if (!rec) continue;
+    // `rec.state.id` keeps the old id, deliberately: a restore goes through
+    // applyExternalData, which puts the current user's id in its place.
+    await d.put(STORE, { ...rec, userId: to }, `${to}:${key.slice(from.length + 1)}`);
+    await d.delete(STORE, key);
+    _measured.delete(key);
+    afterItem(`snapshot/${key}`);
+  }
+}

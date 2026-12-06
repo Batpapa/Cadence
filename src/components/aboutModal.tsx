@@ -7,6 +7,7 @@ import { ShareAppBody } from './shareAppModal';
 import { APP_BUILD, commitUrl } from '../services/updateService';
 import { isNative } from '../native/platform';
 import { devMode, toggleDevMode } from '../services/devMode';
+import { CONTACT_EMAIL } from '../config';
 
 // ── "About Cadence" ──────────────────────────────────────────────────────────
 // Behind the logo, since the header redesign of 2026-10-23. It merges two
@@ -15,10 +16,10 @@ import { devMode, toggleDevMode } from '../services/devMode';
 // section of Settings, where nobody went looking. The logo had no job at all
 // until then.
 
-function AboutLine({ textKey, href }: { textKey: string; href?: string }) {
+function AboutLine({ textKey, href, params }: { textKey: string; href?: string; params?: Record<string, string> }) {
   return (
     <p class="text-xs text-muted">
-      {href ? <a href={href} target="_blank" rel="noopener" class="text-accent hover:underline">{t(textKey)}</a> : t(textKey)}
+      {href ? <a href={href} target="_blank" rel="noopener" class="text-accent hover:underline">{t(textKey, params)}</a> : t(textKey, params)}
     </p>
   );
 }
@@ -101,7 +102,7 @@ function AboutBody() {
 
       <section class="space-y-2">
         <div class="section-title">{t('about.info')}</div>
-        <AboutLine textKey="settings.aboutLine2" />
+        <AboutLine textKey="settings.aboutLine2" params={{ email: CONTACT_EMAIL }} />
         <AboutLine textKey="settings.aboutLine3" href="https://github.com/Batpapa/Cadence" />
         {/* FolkFriend attribution (GPLv3) — required by the vendored engine: its index search,
             tempo and score following still run in Cadence (its decoder no longer does). */}

@@ -1056,6 +1056,8 @@ body > svg[style*="height: 1px"][style*="position: absolute"] {
    the markup must stay in index.html for the OAuth review, which reads the
    page without running it. `app-open` is set by AppRoot. */
 html.app-open #legal-footer { display: none; }
+/* Nor between two tries of the identity rename (index.html). */
+html.identity-renaming #legal-footer { display: none; }
 /* Nor does it ride the on-screen keyboard (services/softKeyboard.ts). */
 html.soft-keyboard-open #legal-footer { display: none; }
 

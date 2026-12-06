@@ -35,7 +35,7 @@ const STORE = 'blobs';
 const GRAVEYARD = 'graveyard';
 const DB_VERSION = 2;
 
-function dbName(userId: string): string {
+export function attachmentDbName(userId: string): string {
   return `cadence-attachments-local-user-${userId}`;
 }
 
@@ -57,7 +57,7 @@ export function initAttachmentDbForUser(userId: string): void {
 async function db(): Promise<IDBPDatabase> {
   if (!_userId) throw new Error('attachmentDb.ts: initAttachmentDbForUser() not called yet');
   if (_db) return _db;
-  _db = await openDB(dbName(_userId), DB_VERSION, {
+  _db = await openDB(attachmentDbName(_userId), DB_VERSION, {
     // Existence-checked rather than gated on oldVersion: this database is
     // young, and a store that is simply created when missing behaves the same
     // however the base came to exist.
@@ -111,7 +111,7 @@ export async function localAttachmentBytes(): Promise<{ count: number; bytes: nu
  *  `localSessionAudioStats` does next door, and null when there is no such
  *  database — which is the common case, not a failure. */
 export async function rawAttachmentBlobs(userId: string): Promise<Map<string, Blob> | null> {
-  const name = dbName(userId);
+  const name = attachmentDbName(userId);
   try {
     if (indexedDB.databases) {
       const all = await indexedDB.databases();
@@ -175,11 +175,11 @@ export async function forgetCondemned(driveFileId: string): Promise<void> {
 export async function deleteLocalAttachmentData(userId: string): Promise<void> {
   if (_db && _userId === userId) { _db.close(); _db = null; }
   await new Promise<void>((resolve) => {
-    const req = indexedDB.deleteDatabase(dbName(userId));
+    const req = indexedDB.deleteDatabase(attachmentDbName(userId));
     req.onsuccess = () => resolve();
     req.onerror = () => resolve();
     req.onblocked = () => {
-      console.warn(`[attachments] deleting ${dbName(userId)} was blocked by an open connection`);
+      console.warn(`[attachments] deleting ${attachmentDbName(userId)} was blocked by an open connection`);
       resolve();
     };
   });

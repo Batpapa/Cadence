@@ -18,6 +18,10 @@ import { statesEqual } from './stateDiff';
 // client, the clock. Not faked: every line of bookkeeping, precondition,
 // reconciliation and upload logic under test.
 
+// The device's user store, as connectDrive reads it (the users of this
+// device, to refuse data that are already one of them): this one user.
+vi.mock('../db', () => ({ getAllUserIds: async () => ['user-1'], loadUser: async () => undefined }));
+
 const USER = 'user-1';
 const FILE = 'file-1';
 
@@ -457,6 +461,19 @@ describe('what cannot produce it', () => {
     expect(driveNote()).toBe('second');
   });
 
+  // 2026-12: another device moves the data file into `cadence/{id}/`
+  // (driveLayout.ts). Its id and content stay, its version moves — for this
+  // tab, exactly a phantom bump, met by the precondition of its next push.
+  it('the file moved into an identity folder by another device: nothing asked, the push goes through', async () => {
+    const s = await connectedAndInSync();
+    advance(60_000);
+    edit(s, u => { u.note = 'second'; });
+    drive.phantomBump();
+    await s.mod.manualSync();
+    expect(s.duringFlush.at(-1)).toEqual({ screen: 'none' });
+    expect(driveNote()).toBe('second');
+  });
+
   it('an upload whose answer carried no usable version', async () => {
     const s = await connectedAndInSync();
     advance(60_000);
@@ -837,7 +854,7 @@ describe('connecting reads before it binds (2026-12-06)', () => {
         return response(answers.about ?? 200, answers.aboutBody ?? { user: { permissionId: 'google-1', emailAddress: 'anne@example.com' } });
       }
       if (u.includes('/drive/v3/files?q=')) return response(answers.search ?? 200, answers.search && answers.search >= 400 ? { error: {} } : { files: [] });
-      if (u === 'https://www.googleapis.com/drive/v3/files' && init?.method === 'POST') {
+      if (u.split('?')[0] === 'https://www.googleapis.com/drive/v3/files' && init?.method === 'POST') {
         seen.created++;
         return response(answers.create ?? 200, (answers.create ?? 200) >= 400 ? { error: {} } : { id: 'new-file' });
       }
@@ -910,7 +927,9 @@ describe('connecting reads before it binds (2026-12-06)', () => {
     const s = await openTab(state());
     const seen = connectDrive({});
     expect((await s.mod.connectDrive()).action).toBe('none');
-    expect(seen.created).toBe(1);
+    // Since 2026-12: the `cadence` folder, this user's identity folder, and
+    // the data file in it (driveLayout.createIdentity).
+    expect(seen.created).toBe(3);
     expect(bound()).toBe('new-file');
   });
 });

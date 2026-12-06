@@ -205,6 +205,12 @@ function buildInfo() {
  *  longer belongs to any live build) — see services/updateService.ts. At the
  *  REPORT stage, after RealContentHashPlugin has settled the final
  *  contenthashed names. */
+/** The Drive format older code must have to touch the Drive at all (see
+ *  src/services/driveFormat.ts): null = no requirement, the check inactive.
+ *  Set it to a number only in a deploy that needs it — first, before lifting
+ *  identityPolicy's ONE_IDENTITY_PER_ACCOUNT. */
+const MIN_DRIVE_FORMAT = null;
+
 class VersionPlugin {
   constructor(info) { this.info = info; }
   apply(compiler) {
@@ -214,7 +220,8 @@ class VersionPlugin {
         () => {
           const assets = [...compilation.entrypoints.get('main').getFiles()].filter(f => /\.(js|css)$/.test(f));
           const files = Object.keys(compilation.assets).filter(f => !f.endsWith('.LICENSE.txt'));
-          compilation.emitAsset('version.json', new webpack.sources.RawSource(JSON.stringify({ ...this.info, assets, files })));
+          const drive = MIN_DRIVE_FORMAT === null ? {} : { minDriveFormat: MIN_DRIVE_FORMAT };
+          compilation.emitAsset('version.json', new webpack.sources.RawSource(JSON.stringify({ ...this.info, assets, files, ...drive })));
         },
       );
     });

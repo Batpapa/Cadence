@@ -21,6 +21,7 @@ import { alertModal } from './modal';
 function syncFailureText(err: unknown, read: boolean): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw === 'gis_unavailable' || raw === 'Drive client not ready') return t('settings.sync.connectFailed.message');
+  if (raw === 'drive_update_required') return t('settings.sync.updateRequired');
   return describeFailure(err, message => t(read ? 'sidebar.sync.failed.readMessage' : 'sidebar.sync.failed.message', {
     message: /^(drive_|upload failed)/.test(message) ? t('sidebar.sync.cause.unexpected') : message,
   }));

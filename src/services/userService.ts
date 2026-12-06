@@ -47,6 +47,10 @@ export function ensureCurrentProfile(user: User): void {
   if (!user.profileIds) user.profileIds = [];
 
   if (user.profileIds.length === 0) {
+    // Carries the id the user had when it was made — on a device whose user
+    // was later renamed to its Drive identity (identityRename.ts), an OLD id.
+    // Deliberately left so: it lives in the synced data, and a profile id is
+    // a name, not a reference to the user.
     const profileId = `${user.id}-default`;
     // In the user's language, and only here, at creation (2026-09-17): a French
     // user used to see "Default" in the header from day one. A name is data —

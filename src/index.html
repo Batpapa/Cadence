@@ -75,6 +75,39 @@
             if (app) app.appendChild(p);
           });
         }
+        // A rename of the user's id under way (services/identityRename.ts): each of
+        // its tries reloads the page, so the page paints its screen's lines at
+        // once, where identityRenameScreen.tsx draws them — rather than a blank
+        // page and the legal footer between two tries. Same classes as
+        // bootScreen.tsx, same texts as identityRename.title / .wait (en, fr);
+        // replaced as soon as the screen itself is drawn.
+        var renaming=null; try { renaming=localStorage.getItem('cadence_identity_rename'); } catch(e) {}
+        if (renaming && !d.dataset.unsupported) {
+          d.classList.add('identity-renaming');
+          document.addEventListener('DOMContentLoaded',function(){
+            // The screen itself already drawn (it takes the class away): nothing to add.
+            if (!d.classList.contains('identity-renaming')) return;
+            var lang=null; try { lang=localStorage.getItem('cadence_lastLanguage'); } catch(e) {}
+            var fr=lang ? lang==='fr' : /^fr/i.test(nav.language||'');
+            var app=document.getElementById('app');
+            if (!app) return;
+            var wrap=document.createElement('div');
+            wrap.id='identity-rename-boot';
+            wrap.className='fixed inset-0 bg-bg flex items-center justify-center overflow-y-auto py-8';
+            var body=document.createElement('div');
+            body.className='w-full max-w-[352px] mx-4 flex flex-col items-center text-center';
+            var mark=document.createElement('div');
+            mark.className='mb-[22px] w-[78px] h-[78px]';
+            var title=document.createElement('p');
+            title.className='text-[15px] text-primary';
+            title.textContent=fr ? 'Mise à jour des données' : 'Updating data';
+            var wait=document.createElement('p');
+            wait.className='text-[13.5px] text-muted mt-1.5';
+            wait.textContent=fr ? "Ne pas fermer l'application." : 'Do not close the app.';
+            body.appendChild(mark); body.appendChild(title); body.appendChild(wait);
+            wrap.appendChild(body); app.appendChild(wrap);
+          });
+        }
       })();
     </script>
     <link rel="manifest" href="manifest.json" />

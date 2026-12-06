@@ -21,7 +21,7 @@ import { openDB, type IDBPDatabase } from 'idb';
 const STORE = 'audio';
 const DB_VERSION = 1;
 
-function dbName(userId: string): string {
+export function transcriptionDbName(userId: string): string {
   return `cadence-transcription-local-user-${userId}`;
 }
 
@@ -41,7 +41,7 @@ export function initTranscriptionDbForUser(userId: string): void {
 async function db(): Promise<IDBPDatabase> {
   if (!_userId) throw new Error('transcription/audioDb.ts: initTranscriptionDbForUser() not called yet');
   if (_db) return _db;
-  _db = await openDB(dbName(_userId), DB_VERSION, {
+  _db = await openDB(transcriptionDbName(_userId), DB_VERSION, {
     upgrade(d) {
       if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE);
     },
@@ -81,7 +81,7 @@ export function transcriptionDbUserId(): string | null {
  *  never an empty database created to find out. A take not transcribed yet
  *  counts: it is a recording only this device has. */
 export async function localTranscriptionAudioStats(userId: string): Promise<{ count: number; bytes: number } | null> {
-  const name = dbName(userId);
+  const name = transcriptionDbName(userId);
   if (!indexedDB.databases) return null;
   try {
     const all = await indexedDB.databases();
@@ -119,11 +119,11 @@ export async function localTranscriptionAudioStats(userId: string): Promise<{ co
 export async function deleteLocalTranscriptionData(userId: string): Promise<void> {
   if (_db && _userId === userId) { _db.close(); _db = null; }
   await new Promise<void>((resolve) => {
-    const req = indexedDB.deleteDatabase(dbName(userId));
+    const req = indexedDB.deleteDatabase(transcriptionDbName(userId));
     req.onsuccess = () => resolve();
     req.onerror = () => resolve();
     req.onblocked = () => {
-      console.warn(`[transcription] deleting ${dbName(userId)} was blocked by an open connection`);
+      console.warn(`[transcription] deleting ${transcriptionDbName(userId)} was blocked by an open connection`);
       resolve();
     };
   });

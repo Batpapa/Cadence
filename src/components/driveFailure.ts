@@ -14,6 +14,7 @@ import { isLikelyInAppBrowser } from '../services/driveService';
 export function connectFailureMessage(e: unknown): string | null {
   const msg = e instanceof Error ? e.message : String(e);
   if (msg.includes('popup_closed') || msg.includes('access_denied')) return null;
+  if (msg === 'drive_update_required') return t('settings.sync.updateRequired');
   // Offline, timed out, unreachable, a server busy (5xx, 429): the network's
   // kind of failure, whatever step it hit — retrying later is the answer.
   const network = describeFailure(e, () => '');

@@ -1,10 +1,17 @@
 import type { AppState } from '../types';
 import { GOOGLE_CLIENT_ID } from '../config';
 import { withTimeout } from '../utils';
-import { getAllUserIds } from '../db';
-import { userKey, userKeyPrefix, forgetUserKeys } from '../userLocalKeys';
+import { signal } from '@preact/signals';
+import { getAllUserIds, loadUser } from '../db';
+import { userKey, forgetUserKeys } from '../userLocalKeys';
 import { isNative } from '../native/platform';
 import { decideReconcile } from './reconcilePolicy';
+import { decideLayout, decideFirstConnect, decideChosen, mayMigrate, type FirstConnectInputs } from './identityPolicy';
+import {
+  classifyLocation, readAccount, migrateFile, createIdentity, convergeCompanionFolder, companionFolderIn,
+  readUserName, type DriveIo,
+} from './driveLayout';
+import { driveFormatTooOld } from './driveFormat';
 import { HttpError, NetworkFailure, RequestTimeoutError, isOffline, readJson, timedFetch } from './networkRequest';
 import { NEEDS_AUTH, AUTH_FAILED, isDriveAuthFailure } from './driveAuthFailure';
 
@@ -23,13 +30,17 @@ export type ReconcileResult =
 export type ConnectResult =
   | ReconcileResult
   | { action: 'wrong_account'; existingEmail: string; newEmail: string }
-  // Another local user on this device already syncs with this same Google
-  // account — both would bind to the same Drive file and overwrite each other.
-  // `userId` is that other local user: the welcome screen's Drive recovery
-  // opens it rather than creating a second user bound to the same file.
-  | { action: 'shared_account'; email: string; userId: string };
+  // These data are already another user of this device (by their identity,
+  // or by the file that user is bound to): refused, nothing bound (the user's
+  // rule, 2026-12-06). It replaces « Connecter quand même », which let two
+  // local users write the same file over each other.
+  | { action: 'identity_on_device'; userId: string; name: string }
+  // Several data sets on the account (duplicates left by an old bug): the
+  // person picks one, and connectDrive is called again with its file.
+  | { action: 'choose'; candidates: Array<{ fileId: string; name: string | null }> }
+  // Nothing on the account, and nothing made yet (connectDrive's deferCreate).
+  | { action: 'empty_account' };
 
-const FILE_NAME     = 'cadence-data.json';
 const SCOPE         = 'https://www.googleapis.com/auth/drive.file';
 /** 2026-08-18: on some mobile browsers the consent popup can open but never
  *  actually navigate (stays on about:blank forever, no error callback ever
@@ -77,12 +88,16 @@ interface DriveUserState {
   flushInProgress: boolean;
   /** When the OLDEST currently-unpushed edit happened — anchors the debounce ceiling. */
   firstPendingAt: number | null;
+  /** The data file's parents, from the last version read (`fields=version,parents`). */
+  parents: string[] | null;
+  /** The identity folder the data file is in, once the layout check knows it. */
+  identityFolder: string | null;
 }
 
 let _state: DriveUserState = {
   userId: '', fileId: null, status: 'disconnected',
   syncTimer: null, retryTimer: null, pendingState: null, flushInProgress: false,
-  firstPendingAt: null,
+  firstPendingAt: null, parents: null, identityFolder: null,
 };
 
 // Key helpers — accept an explicit userId for cross-user operations (e.g. clear on delete).
@@ -274,59 +289,29 @@ export function initDriveForUser(userId: string): void {
     pendingState:    null,
     flushInProgress: false,
     firstPendingAt:  null,
+    parents:         null,
+    identityFolder:  null,
   };
+  forgetLayout();
+  boundIdentity = null;
 }
 
-/** Other users of this device bound to the same Drive data as `userId`, best
- *  match first: the same Drive file, then the same Google account.
- *
- *  For the welcome screen's recovery, which must open the user already here
- *  rather than create a second one. connectDrive's shared-account check is not
- *  enough for that (2026-09-14, a duplicate in real use): it needs the owner AND
- *  the connected flag, and neither existed before 2026-06-01 — a user connected
- *  earlier carries only its file id. The file id is also the stronger proof:
- *  one Google account, one Cadence file. The account alone still finds a user
- *  that has since disconnected Drive, which keeps its owner.
- *
- *  Ids only: whether each is still a real user is the caller's to check, since
- *  keys can outlive a user removed before clearDriveStateForUser existed. */
-export function localUsersOnSameDrive(userId: string): string[] {
-  const matches = (keyOf: (uid: string) => string, value: string | null): string[] => {
-    if (!value) return [];
-    const prefix = keyOf('');
-    const found: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i)!;
-      if (!key.startsWith(prefix) || localStorage.getItem(key) !== value) continue;
-      const uid = key.slice(prefix.length);
-      if (uid !== userId) found.push(uid);
-    }
-    return found;
-  };
-  const byFile  = matches(lsFileId, localStorage.getItem(lsFileId(userId)));
-  const byOwner = matches(lsOwner, localStorage.getItem(lsOwner(userId)));
-  return [...byFile, ...byOwner.filter(uid => !byFile.includes(uid))];
-}
-
-/** Hands the Drive connection just made for `fromUid` to `toUid`, an existing
- *  user of the same account who is not connected any more — the welcome
- *  screen's recovery found them, and opening them disconnected would show data
- *  Drive may have long moved past.
- *
- *  Exactly a reconnect from Settings as far as `toUid` is concerned: no merge
- *  base survives, so their boot reconciliation applies Drive if they never
- *  changed anything locally and asks otherwise. A no-op when `toUid` is still
- *  bound to a file: their own bookkeeping is then the one to trust. */
-export function adoptDriveConnection(fromUid: string, toUid: string): void {
-  if (localStorage.getItem(lsFileId(toUid))) return;
-  for (const keyOf of [lsFileId, lsConnected, lsOwner, lsHint]) {
-    const value = localStorage.getItem(keyOf(fromUid));
-    if (value !== null) localStorage.setItem(keyOf(toUid), value);
+/** Other users of this device, by the data file each is bound to — a user
+ *  bound to a file still at the Drive's root has no identity to recognise it
+ *  by. Live users only: these keys outlive a user whose IndexedDB the WebView
+ *  wiped without its localStorage (2026-10-25). */
+async function otherUsersByFile(googleId: string): Promise<{ others: string[]; byFile: Record<string, string>; disconnected: string[] }> {
+  const others = (await getAllUserIds()).filter(uid => uid !== _state.userId);
+  const byFile: Record<string, string> = {};
+  // …and those who were connected to this same account and disconnected
+  // since: `disconnectDrive` drops the file id, the owner stays.
+  const disconnected: string[] = [];
+  for (const uid of others) {
+    const fileId = localStorage.getItem(lsFileId(uid));
+    if (fileId) byFile[fileId] = uid;
+    else if (googleId && localStorage.getItem(lsOwner(uid)) === googleId) disconnected.push(uid);
   }
-  localStorage.removeItem(lsSyncedTs(toUid));
-  localStorage.removeItem(lsSyncedVersion(toUid));
-  localStorage.removeItem(lsFailed(toUid));
-  localStorage.removeItem(lsInflight(toUid));
+  return { others, byFile, disconnected };
 }
 
 export function clearDriveOwner(): void {
@@ -715,7 +700,23 @@ export function driveAnswerBudgetMs(body: BodyInit | null | undefined): number {
   return DRIVE_ANSWER_MS + Math.ceil(size / DRIVE_SLOWEST_BYTES_PER_MS);
 }
 
+/** Thrown by every Drive request once this code is too old (driveFormat.ts). */
+const DRIVE_UPDATE_REQUIRED = 'drive_update_required';
+/** Known from an earlier start too (driveFormat.ts keeps it). */
+let driveTooOld = driveFormatTooOld();
+
+/** updateService / otaUpdate, when the deployed version.json asks for a
+ *  Drive format above driveFormat.ts's DRIVE_FORMAT. For the life of the
+ *  page: the update is the way out. */
+export function blockDriveForUpdate(): void {
+  if (driveTooOld) return;
+  driveTooOld = true;
+  lastFlushError = new Error(DRIVE_UPDATE_REQUIRED);
+  if (isDriveConnected()) setStatus('error');
+}
+
 async function driveRequest(url: string, options: RequestInit = {}, interactive = false): Promise<Response> {
+  if (driveTooOld) throw new Error(DRIVE_UPDATE_REQUIRED);
   // A request that never settles used to hold everything behind it for the
   // life of the page (2026-10-19): the flush in flight is never released, and
   // no later edit is pushed until a reload. Safari suspended mid-request on an
@@ -773,44 +774,6 @@ async function asRateLimit(resp: Response): Promise<Response> {
   const body = await withinMs(resp.clone().text(), DRIVE_ANSWER_MS).catch(() => '');
   if (!/"(user)?RateLimitExceeded"/i.test(body)) return resp;
   return new Response(body, { status: 429, statusText: 'Rate limit (403)', headers: resp.headers });
-}
-
-/** Only ever runs from connectDrive(), i.e. behind a button — interactive.
- *  `created` matters: a file we just created is empty BY CONSTRUCTION, so
- *  local may push without reading it — whereas a *found* file holds someone's
- *  data, and failing to read it must abort the connect, never default to
- *  "push local over it". */
-async function findOrCreateFile(): Promise<{ id: string; created: boolean }> {
-  const q = encodeURIComponent(`name='${FILE_NAME}' and trashed=false`);
-  const search = await driveRequest(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`, {}, true
-  );
-  // Only an answered, well-formed search may say "there is no file". Until
-  // 2026-12-06 any answer was read for its list: a 403, a 429 or a 500 has
-  // none, so it read as "no file" and a SECOND cadence-data.json was created
-  // beside the real one — which this device then synced on its own, never
-  // having read the user's data. Unknown is not empty: the connect aborts.
-  if (!search.ok) throw new HttpError(search.status, `drive_unreadable: search ${search.status}`);
-  // An answered search with no `files` key is read as empty, like every other
-  // listing here (files ?? []): Google's own samples read it that way, and
-  // refusing it could fail every first connect. Anything else is not a list.
-  const files = (await readJson(search) as { files?: unknown }).files ?? [];
-  if (!Array.isArray(files)) throw new Error('drive_unreadable: search without a list');
-  if (files.length) {
-    const id = (files[0] as { id?: unknown }).id;
-    if (typeof id !== 'string' || !id) throw new Error('drive_unreadable: a file without an id');
-    return { id, created: false };
-  }
-  const create = await driveRequest('https://www.googleapis.com/drive/v3/files', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: FILE_NAME, mimeType: 'application/json' }),
-  }, true);
-  // A failed create used to bind the string "undefined" as the file id.
-  if (!create.ok) throw new HttpError(create.status, `drive_create_failed: ${create.status}`);
-  const id = ((await readJson(create)) as { id?: string }).id;
-  if (!id) throw new Error('drive_create_failed: no id');
-  return { id, created: true };
 }
 
 /** Who the connected account is, from Drive's own about.get — strictly: a
@@ -875,7 +838,13 @@ async function backfillLoginHint(): Promise<void> {
   }
 }
 
-export async function connectDrive(allowSharedAccount = false): Promise<ConnectResult> {
+/** `chosen`: the data file picked after a 'choose' answer.
+ *  `deferCreate`: on an account with nothing on it, make nothing yet and
+ *  answer 'empty_account' — the welcome screen's restore, which first asks for
+ *  a name and may be cancelled there (an identity made for nobody would later
+ *  hand its random id to every device that connects). `createDriveIdentity`
+ *  makes it once the name is given. */
+export async function connectDrive(chosen?: string, opts: { deferCreate?: boolean } = {}): Promise<ConnectResult> {
   // Known offline: said at once, before anything is touched — offline, the
   // sign-in script never arrives, and the failure used to come before any
   // status was shown, so the button did nothing at all (2026-12-06).
@@ -892,12 +861,15 @@ export async function connectDrive(allowSharedAccount = false): Promise<ConnectR
   localStorage.removeItem(lsSyncedVersion());
   localStorage.removeItem(lsFailed());
   localStorage.removeItem(lsInflight());
+  forgetLayout();
   // What this attempt records of the account, so that a failure before
   // anything is bound takes it back (see the catch).
   let recordedOwner = false;
   const hintBefore = localStorage.getItem(lsHint());
   try {
-    await requestToken('consent');
+    // A second call, after the person picked among several data sets, has the
+    // token the first one got.
+    if (!chosen || !hasValidToken()) await requestToken('consent');
     // Who the account is, from Drive's own about.get — which the drive.file
     // scope authorises. It used to come from oauth2/v3/userinfo, which needs an
     // openid/email/profile scope this app never requests: the call answered 401,
@@ -917,34 +889,31 @@ export async function connectDrive(allowSharedAccount = false): Promise<ConnectR
       return { action: 'wrong_account', existingEmail: localStorage.getItem(lsHint()) ?? '', newEmail: email };
     }
 
-    // The Drive file is looked up by a constant name within this account, so
-    // two local users syncing with the SAME Google account would bind to the
-    // SAME file and wholesale-overwrite each other. Surface it before binding
-    // anything; the user may still insist (allowSharedAccount).
-    //
-    // Only a user still in IndexedDB counts. These keys outlive the user record
-    // when the WebView's IndexedDB is wiped and its localStorage is not (Android
-    // app, 2026-10-25): the welcome screen was empty, yet every connect named that
-    // ghost — Settings raised this warning, and the welcome screen's recovery
-    // tried to open it, found nothing, and sat on « Connexion… » for good.
-    if (!allowSharedAccount && googleId) {
-      const ownerPrefix = userKeyPrefix('driveOwner');
-      let liveUsers: Set<string> | null = null;
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i)!;
-        if (!key.startsWith(ownerPrefix)) continue;
-        const uid = key.slice(ownerPrefix.length);
-        if (uid === _state.userId) continue;
-        if (localStorage.getItem(key) === googleId && localStorage.getItem(lsConnected(uid)) === '1') {
-          liveUsers ??= new Set(await getAllUserIds());
-          if (!liveUsers.has(uid)) continue;
-          // The token just obtained does belong to that account; saying so keeps
-          // initDriveForUser from discarding it if that other user is opened next.
-          localStorage.setItem(LS_TOKEN_OWNER, googleId);
-          setStatus('disconnected');
-          return { action: 'shared_account', email, userId: uid };
-        }
+    // What the account holds decides what this user binds to (identityPolicy.ts):
+    // an identity already there, a file still at the root, nothing — or data
+    // that are already another user of this device, refused before anything
+    // is bound (the user's rule, 2026-12-06).
+    const io = driveIo(true);
+    const account = await readAccount(io);
+    const { others, byFile, disconnected } = await otherUsersByFile(googleId);
+    const inputs: FirstConnectInputs = {
+      account, localId: _state.userId, otherLocalUserIds: others, localUsersByFileId: byFile,
+      // Not for a user reconnecting to its own account: two users of this
+      // device who both once used it would otherwise lock each other out.
+      disconnectedSameAccount: existingOwner && existingOwner === googleId ? [] : disconnected,
+    };
+    let decision = chosen ? decideChosen(chosen, inputs) : decideFirstConnect(inputs);
+    if (decision.action === 'on_device' || decision.action === 'choose') {
+      // The token just obtained does belong to this account; saying so keeps
+      // initDriveForUser from discarding it if that other user is opened next.
+      if (googleId) localStorage.setItem(LS_TOKEN_OWNER, googleId);
+      setStatus('disconnected');
+      if (decision.action === 'on_device') {
+        const name = (await loadUser(decision.userId).catch(() => undefined))?.name ?? '';
+        return { action: 'identity_on_device', userId: decision.userId, name };
       }
+      const candidates = await Promise.all(decision.fileIds.map(async fileId => ({ fileId, name: await readUserName(io, fileId) })));
+      return { action: 'choose', candidates };
     }
 
     if (email)    localStorage.setItem(lsHint(), email);
@@ -957,7 +926,40 @@ export async function connectDrive(allowSharedAccount = false): Promise<ConnectR
       localStorage.setItem(LS_TOKEN_OWNER, googleId);
     }
 
-    const { id: fileId, created } = await findOrCreateFile();
+    if (decision.action === 'create' && opts.deferCreate) {
+      // The account and the owner are recorded above, as by any connect; the
+      // file comes with the name (createDriveIdentity).
+      setStatus('disconnected');
+      return { action: 'empty_account' };
+    }
+
+    let fileId: string;
+    let created = false;
+    if (decision.action === 'create') {
+      let made = await createIdentity(io, _state.userId);
+      if (made === 'lost') {
+        // Another device made an identity on this account at the same moment:
+        // decide again on what the account now holds — a refusal or a choice
+        // now is the rare race's own, said as a failure to retry.
+        decision = decideFirstConnect({ ...inputs, account: await readAccount(io) });
+        if (decision.action !== 'bind') throw new Error('drive_create_failed: another identity was made at the same moment');
+        made = null as never;
+      }
+      if (made) {
+        fileId = made.fileId;
+        // Found rather than made: it may hold this user's data from another
+        // device, and is read below like any found file.
+        created = made.made;
+        _state.identityFolder = made.folderId;
+        boundIdentity = _state.userId;
+      } else {
+        fileId = (decision as { fileId: string }).fileId;
+        boundIdentity = (decision as { identity: string | null }).identity;
+      }
+    } else {
+      fileId = decision.fileId;
+      boundIdentity = decision.identity;
+    }
     _state.fileId = fileId;
     localStorage.setItem(lsFileId(), _state.fileId);
     localStorage.setItem(lsConnected(), '1');
@@ -1028,6 +1030,7 @@ export function disconnectDrive(): void {
     clearStoredToken();
   }
   _state.fileId = null;
+  forgetLayout();
   localStorage.removeItem(lsFileId());
   localStorage.removeItem(lsConnected());
   localStorage.removeItem(lsHint());
@@ -1125,6 +1128,9 @@ async function flushSync(interactive = false): Promise<void> {
       _state.syncTimer = setTimeout(() => { _state.syncTimer = null; void flushSync(autoMayPrompt()); }, SYNC_DEBOUNCE_MS);
     }
     setStatus(_state.pendingState ? 'pending' : 'connected');
+    // Pushed: Drive answered with a token in hand — the moment to look at
+    // where the file lives (the parents came with the precondition's read).
+    void checkDriveLayout(interactive);
   } catch (e) {
     if (consumed && !_state.pendingState) _state.pendingState = consumed;
     if (isDriveAuthFailure(e)) {
@@ -1406,8 +1412,8 @@ export function refreshFromDrive(): Promise<void> {
   refreshInFlight ??= (async () => {
     try {
       const base = getSyncedVersion();
-      if (base !== null && (await getDriveVersion(false)) === base) return;
-      await reconcileHook!(false);
+      if (base !== null && (await getDriveVersion(false)) === base) { void checkDriveLayout(false); return; }
+      if (await reconcileHook!(false)) void checkDriveLayout(false);
     } catch {
       /* no token without a window, offline, Drive unreachable — see above */
     } finally {
@@ -1430,14 +1436,19 @@ export type DriveFileRead =
 async function getDriveVersion(interactive: boolean): Promise<string> {
   if (!_state.fileId) throw new Error('drive_unreadable');
   const resp = await driveRequest(
-    `https://www.googleapis.com/drive/v3/files/${_state.fileId}?fields=version`, {}, interactive
+    `https://www.googleapis.com/drive/v3/files/${_state.fileId}?fields=version,parents`, {}, interactive
   );
   if (!resp.ok) throw new HttpError(resp.status, `drive_unreadable: version ${resp.status}`);
   // Bounded like the content (bodyWithin): every flush waits on this answer.
   let version: string | number | undefined;
   const text = await bodyWithin(resp);
   // No JSON at all: a Wi-Fi login page answered in Drive's place — the network.
-  try { version = (JSON.parse(text) as { version?: string | number }).version; } catch { throw new NetworkFailure('not_drive'); }
+  // `parents`, in the same answer and so free: where the file lives, for the
+  // layout check (checkDriveLayout) — read on every flush, so a file moved by
+  // another device is noticed on the next one.
+  let parents: unknown;
+  try { ({ version, parents } = JSON.parse(text) as { version?: string | number; parents?: unknown }); } catch { throw new NetworkFailure('not_drive'); }
+  if (Array.isArray(parents) && parents.every(x => typeof x === 'string')) _state.parents = parents as string[];
   if (version == null || version === '') throw new Error('drive_unreadable: no version');
   return String(version);
 }
@@ -1521,6 +1532,134 @@ export async function readDriveFile(interactive = false): Promise<DriveFileRead>
   return { status: 'ok', data: data as AppState & { _lastModified?: number; _deviceId?: string }, version };
 }
 
+// ── Where the data file lives: the identity layout ───────────────────────────
+// Since 2026-12, `cadence/{user id}/cadence-data.json` (driveLayout.ts, and
+// identityPolicy.ts for what is decided). Checked after every successful push
+// and boot reconciliation, from the parents the version read brought: a file
+// still at the root is migrated under this user's id; one already in another
+// identity makes this device take that id at its next cold start (main.ts
+// registers what to do: identityRename.ts). Never inside a reconciliation,
+// never while the conflict modal waits on the person.
+
+function driveIo(interactive: boolean): DriveIo {
+  return { request: (url, init) => driveRequest(url, init, interactive) };
+}
+
+/** What the layout check found that a person should know: data that are
+ *  another user of this device too ('duplicate'), or an account where the
+ *  migration has to wait for someone to settle what is there ('blocked'). */
+export const driveLayoutNotice = signal<'duplicate' | 'blocked' | null>(null);
+
+let onRenameNeeded: ((id: string) => void | Promise<void>) | null = null;
+/** main.ts: what to do when this user's data turn out to carry another id. */
+export function setRenameHook(fn: (id: string) => void | Promise<void>): void { onRenameNeeded = fn; }
+
+/** The parents already looked at, this page: the same answer is not worked out twice. */
+let layoutCheckedFor: string | null = null;
+let layoutInFlight: Promise<void> | null = null;
+/** A check that failed is not tried again on every push (each costs several
+ *  requests, against Drive's rate limits): not before this. */
+let layoutRetryAfter = 0;
+const LAYOUT_RETRY_MS = 10 * 60_000;
+
+/** What the layout check knew, forgotten: another connection, another account. */
+function forgetLayout(): void {
+  _state.parents = null;
+  _state.identityFolder = null;
+  layoutCheckedFor = null;
+  layoutRetryAfter = 0;
+  driveLayoutNotice.value = null;
+  // Folder ids by path belong to the account they were found on: kept across
+  // a switch of account, every attachment upload would aim at the old one's
+  // folders and fail until a reload (the tester, 2026-12-06).
+  _folderIds.clear();
+}
+
+/** The welcome screen's restore on an empty account, once a name is given
+ *  (connectDrive's deferCreate): this user's identity made on the Drive, and
+ *  bound. Throws when it cannot be — the user is still created, unsynced. */
+export async function createDriveIdentity(): Promise<void> {
+  // Decided again: while the name was typed, another device may have put
+  // something on the account (an identity, or an old version's data file).
+  const io = driveIo(true);
+  const { others, byFile, disconnected } = await otherUsersByFile(localStorage.getItem(lsOwner()) ?? '');
+  const again = decideFirstConnect({
+    account: await readAccount(io), localId: _state.userId, otherLocalUserIds: others,
+    localUsersByFileId: byFile, disconnectedSameAccount: disconnected,
+  });
+  if (again.action !== 'create') throw new Error('drive_create_failed: the account is no longer empty');
+  const made = await createIdentity(io, _state.userId);
+  if (made === 'lost') throw new Error('drive_create_failed: another identity was made at the same moment');
+  _state.fileId = made.fileId;
+  _state.identityFolder = made.folderId;
+  boundIdentity = _state.userId;
+  localStorage.setItem(lsFileId(), made.fileId);
+  localStorage.setItem(lsConnected(), '1');
+  setStatus('connected');
+}
+
+/** The identity of the data this user was just bound to by connectDrive:
+ *  the welcome screen's restore creates its user with it. Null for a file
+ *  still at the root (the user keeps its id; the layout check migrates the
+ *  file under it). */
+let boundIdentity: string | null = null;
+export function connectedIdentity(): string | null { return boundIdentity; }
+
+/** `fresh`: read the parents first (a companion folder about to be made). */
+export async function checkDriveLayout(interactive: boolean, fresh = false): Promise<void> {
+  if (!_state.fileId || conflictPending) return;
+  // A fresh look asked while another check runs: that one first, then this.
+  if (fresh && layoutInFlight) { await layoutInFlight; if (_state.identityFolder) return; }
+  if (!fresh && Date.now() < layoutRetryAfter) return;
+  layoutInFlight ??= (async () => {
+    try {
+      // The parents come with the version every push reads first; only a
+      // companion folder about to be made asks for them afresh.
+      if (fresh) await getDriveVersion(interactive);
+      for (let round = 0; round < 2; round++) {
+        const parents = _state.parents;
+        const fileId = _state.fileId;
+        if (!parents || !fileId) return;
+        const key = `${fileId}:${parents.join(',')}`;
+        if (layoutCheckedFor === key) return;
+        const io = driveIo(interactive);
+        const location = await classifyLocation(io, fileId, parents);
+        _state.identityFolder = location.kind === 'identity' ? location.folderId : null;
+        const decision = decideLayout({ location, localId: _state.userId, localUserIds: await getAllUserIds() });
+        if (decision.action === 'migrate') {
+          const out = await migrateFile(io, fileId, parents, _state.userId, mayMigrate);
+          if (out.outcome === 'blocked') { driveLayoutNotice.value = 'blocked'; layoutCheckedFor = key; return; }
+          // Moved — by this device or another: read where it is now, and decide again.
+          await getDriveVersion(interactive);
+          continue;
+        }
+        if (decision.action === 'converge') {
+          driveLayoutNotice.value = null;
+          const ext = await convergeCompanionFolder(io, decision.folderId, localStorage.getItem(lsFolderId()));
+          if (ext) localStorage.setItem(lsFolderId(), ext);
+          // Paths cached under a companion folder emptied into this one would
+          // keep sending files there.
+          _folderIds.clear();
+        } else if (decision.action === 'rename') {
+          await onRenameNeeded?.(decision.id);
+        } else if (decision.action === 'duplicate') {
+          driveLayoutNotice.value = 'duplicate';
+        }
+        layoutCheckedFor = key;
+        return;
+      }
+    } catch (e) {
+      // Best-effort: the data sync itself goes by the file's id and does not
+      // depend on any of this; a push some minutes on looks again.
+      layoutRetryAfter = Date.now() + LAYOUT_RETRY_MS;
+      console.warn('[drive] layout check failed', e);
+    } finally {
+      layoutInFlight = null;
+    }
+  })();
+  return layoutInFlight;
+}
+
 // ── Companion files ───────────────────────────────────────────────────────────
 // Everything above synchronises ONE file: the user blob, small, mutable, and
 // merged under a version/counter protocol because two devices can genuinely
@@ -1590,8 +1729,20 @@ async function resolveCompanionFolder(interactive: boolean, create: boolean): Pr
     localStorage.removeItem(lsFolderId());
   }
 
+  // In the new layout, the companion folder is the one beside the data file,
+  // and only that one: searching the whole Drive by name would find another
+  // identity's. The layout is made known first when a folder may be created.
+  if (create && !_state.identityFolder) await checkDriveLayout(interactive, true).catch(() => { /* the old way, below */ });
+  if (_state.identityFolder) {
+    const inside = await companionFolderIn(driveIo(interactive), _state.identityFolder, create);
+    if (inside) localStorage.setItem(lsFolderId(), inside);
+    return inside;
+  }
+  // The layout is not known (the file still at the root, moved elsewhere by
+  // hand, or a check that failed): only one at the root may be taken — one
+  // inside an identity folder belongs to that identity.
   const q = encodeURIComponent(
-    `name='${COMPANION_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+    `'root' in parents and name='${COMPANION_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
   );
   const search = await driveRequest(
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`, {}, interactive,

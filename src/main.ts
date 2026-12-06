@@ -13,7 +13,9 @@ import { initPWA } from './services/pwaService';
 import { initUpdateCheck } from './services/updateService';
 import { swallowReportedSaveRejections } from './services/saveHealth';
 import { ensurePersistentStorage } from './services/storageService';
-import { initDriveClient, isDriveConnected, readDriveFile, reconcileDriveData, initDriveVisibilitySync, initDriveTokenRenewal, initDriveForUser, resumePendingSync, setReconcileHook, markReconcileFailed, connectDrive, clearDriveStateForUser, getDriveAccountEmail, isDriveFeatureEnabled, markSyncedAfterApply, syncToCloud, manualSync, localUsersOnSameDrive, adoptDriveConnection, refreshFromDrive, type ConnectResult } from './services/driveService';
+import { initDriveClient, isDriveConnected, readDriveFile, reconcileDriveData, initDriveVisibilitySync, initDriveTokenRenewal, initDriveForUser, resumePendingSync, setReconcileHook, markReconcileFailed, connectDrive, clearDriveStateForUser, getDriveAccountEmail, isDriveFeatureEnabled, markSyncedAfterApply, syncToCloud, manualSync, refreshFromDrive, checkDriveLayout, setRenameHook, connectedIdentity, createDriveIdentity, type ConnectResult } from './services/driveService';
+import { forgetUserKeys, moveUserKeys } from './userLocalKeys';
+import { chooseDriveData } from './components/driveChoice';
 import { isTextField } from './services/softKeyboard';
 import { sessionRecordingSignal } from './session/ui/sessionStore';
 import { initSessionDbForUser, initAudioUploadRetry } from './session/db';
@@ -36,6 +38,8 @@ import { importStagedAnalyses, hasStagedAnalyses } from './services/standaloneHa
 import { importStagedTranscriptions, hasStagedTranscriptions } from './services/transcriptionHandoff';
 import { showUsageChoiceModal } from './components/usageChoice';
 import { showRecoveryScreen } from './recoveryScreen';
+import { runIdentityRenameAtBoot } from './components/identityRenameScreen';
+import { holdUserLock, requestRename, renameInProgress } from './services/identityRename';
 import type { User } from './types';
 
 // index.html's bootstrap found a browser too old to run Cadence and is putting
@@ -102,6 +106,17 @@ export async function createAndOpenUser(name: string, root: HTMLElement): Promis
  *  mutate() — a brand-new user never has legacy data, but the check itself
  *  still needs the right user in scope. */
 async function openUserStores(userId: string): Promise<void> {
+  // A rename of this user's id is under way (services/identityRename.ts): its
+  // data are being moved, in another window of this version, or waiting for
+  // the next start. Opened now, this window would write where they are being
+  // moved from. The start does the rename first — and waits for the other
+  // window, if there is one.
+  // The lock, taken here, is held for the life of the page: a rename of this
+  // user waits for every window that has it open.
+  if (renameInProgress()?.from === userId || !(await holdUserLock(userId))) {
+    location.reload();
+    await new Promise<never>(() => { /* the page is going */ });
+  }
   await initSessionDbForUser(userId);
   initAttachmentDbForUser(userId);
   initTranscriptionDbForUser(userId);
@@ -160,7 +175,14 @@ async function recoverUserFromDrive(root: HTMLElement): Promise<DriveRecovery> {
 
   let result: ConnectResult;
   try {
-    result = await connectDrive();
+    let chosen: string | undefined;
+    for (;;) {
+      result = await connectDrive(chosen, { deferCreate: true });
+      if (result.action !== 'choose') break;
+      // Several data sets on the account (duplicates of an old bug): which.
+      chosen = (await chooseDriveData(result.candidates)) ?? undefined;
+      if (!chosen) { discard(); return { kind: 'cancelled' }; }
+    }
   } catch (e) {
     discard();
     // Why, in the same words as Settings' Drive row (2026-12-06) — a Drive
@@ -169,28 +191,26 @@ async function recoverUserFromDrive(root: HTMLElement): Promise<DriveRecovery> {
       : { kind: 'failed', message: () => connectFailureMessage(e) ?? '' };
   }
 
-  // Once the file is found, it identifies the data beyond doubt. A user of this
-  // device already bound to it (or to this account) IS the data being looked for,
-  // however old its bookkeeping — see localUsersOnSameDrive. Opened even when it
-  // had disconnected Drive, and reconnected on the way (adoptDriveConnection).
-  if (result.action === 'apply' || result.action === 'conflict' || result.action === 'none') {
-    const existing = new Set(await getAllUserIds());
-    const known = localUsersOnSameDrive(user.id).find(id => existing.has(id));
-    if (known) {
-      adoptDriveConnection(user.id, known);
-      discard();
-      await openUser(known, root);
-      return { kind: 'opened' };
-    }
+  // Bound to data that carry an identity: this user is created with it, the
+  // same id as on the user's other devices (identityPolicy.ts). Its keys so
+  // far were written under the id drawn a moment ago; any left under the
+  // identity by an install wiped without its storage are not this user's.
+  const identity = connectedIdentity();
+  if ((result.action === 'apply' || result.action === 'conflict' || result.action === 'none') && identity && identity !== user.id) {
+    forgetUserKeys(identity);
+    moveUserKeys(user.id, identity);
+    user.id = identity;
+    initDriveForUser(identity);
   }
 
   switch (result.action) {
-    case 'shared_account':
-      // This Google account already syncs a user of this device: that user IS
-      // the data being looked for. Its own boot reconciles it with Drive.
+    case 'identity_on_device': {
+      // These data are already a user of this device: refused, nothing kept
+      // (the user's rule, 2026-12-06) — that user is on this very screen.
       discard();
-      await openUser(result.userId, root);
-      return { kind: 'opened' };
+      const name = result.name;
+      return { kind: 'failed', message: () => t('userSelector.recover.onDevice', { name: name || '?' }) };
+    }
 
     case 'wrong_account':
       // Needs a recorded owner, which a user created a moment ago cannot have.
@@ -215,9 +235,31 @@ async function recoverUserFromDrive(root: HTMLElement): Promise<DriveRecovery> {
       return { kind: 'opened' };
     }
 
+    case 'empty_account':
+      // Nothing on this account, and nothing made on it yet: the identity is
+      // made once a name is given — cancelled here, nothing is left on the
+      // Drive for a later device to take the id of.
+      return {
+        kind: 'empty',
+        email: getDriveAccountEmail(),
+        finish: async (name) => {
+          user.name = name;
+          let bound = true;
+          try { await createDriveIdentity(); } catch (e) {
+            // The user is made all the same, unsynced: Settings connects later.
+            console.warn('[drive] could not make the identity on Drive', e);
+            discard();
+            bound = false;
+          }
+          await openBrandNewUser(user, root);
+          if (bound) { syncToCloud(appState.value); void manualSync(); }
+        },
+        cancel: discard,
+      };
+
     case 'none':
-      // Nothing on this account yet. The connection is made and kept only if a
-      // name is given: this becomes an ordinary new user, already synced.
+      // An empty data file found (a husk). The connection is made and kept
+      // only if a name is given: this becomes an ordinary new user, synced.
       return {
         kind: 'empty',
         email: getDriveAccountEmail(),
@@ -249,6 +291,14 @@ async function showUserSelector(root: HTMLElement): Promise<void> {
 }
 
 export async function openUser(id: string, root: HTMLElement): Promise<void> {
+  // Before anything reads or writes this user (saveUser below would bring
+  // back a record a rename has just moved): a rename of its id under way, or
+  // another window holding it for one, sends this page back to the start,
+  // which does the rename first (services/identityRename.ts).
+  if (renameInProgress()?.from === id || !(await holdUserLock(id))) {
+    location.reload();
+    await new Promise<never>(() => { /* the page is going */ });
+  }
   initDriveForUser(id);
 
   const saved = await loadUser(id);
@@ -301,6 +351,12 @@ export async function openUser(id: string, root: HTMLElement): Promise<void> {
   try {
     await initDb();
 
+    // The local user's id becoming the one its Drive carries, decided while
+    // the app ran (services/identityRename.ts): done here, before any user is
+    // opened, behind its own screen — and it does not return while it cannot
+    // go on.
+    await runIdentityRenameAtBoot(root);
+
     // The single-blob store of before 2026-06-01 is no longer moved into the
     // per-user one: that migration went on 2026-11-26, every user from before
     // then being known and long migrated (db.ts's LEGACY_STORE).
@@ -352,6 +408,7 @@ async function reconcileWithDrive(interactive = true): Promise<boolean> {
     // Also discards any buffered upload and settles the status (green) —
     // see markSyncedAfterApply.
     await applyDriveState(result.state, result.driveTs, result.version);
+    void checkDriveLayout(false);
     return false;
   }
   if (result.action === 'conflict') {
@@ -366,6 +423,8 @@ async function reconcileWithDrive(interactive = true): Promise<boolean> {
   // never reached Drive (the tab that made them was closed before a flush
   // succeeded), push them now — nothing else would.
   resumePendingSync(appState.value);
+  // Settled: where the file lives can be looked at (services/driveLayout.ts).
+  void checkDriveLayout(false);
   return true;
 }
 
@@ -410,6 +469,13 @@ function finishBoot(root: HTMLElement): void {
   // every flush now runs a version precondition, and a first-ever connect made
   // in this same session needs the hook for its own first push.
   setReconcileHook(reconcileWithDrive);
+  // This user's data carry another id (the first device to migrate gave it):
+  // this device takes it at its next start (services/identityRename.ts). The
+  // user is saved first — the rename moves what IndexedDB holds.
+  setRenameHook(async (id) => {
+    await saveUser(appState.value);
+    requestRename(appState.value.id, id);
+  });
   if (isDriveConnected()) {
     void (async () => {
       try {
