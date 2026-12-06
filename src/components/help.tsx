@@ -104,7 +104,7 @@ function getInfoContent(ctx: AppContext): { title: string; sections: HelpSection
         sections: [
           { style: 'definition', heading: t('help.folder.what.heading'),   items: [t('help.folder.what.1'), t('help.folder.what.2')] },
           { style: 'logic',      heading: t('help.folder.study.heading'),  items: [t('help.folder.study.1')] },
-          { style: 'logic',      heading: t('help.folder.manage.heading'), items: [t('help.folder.manage.1'), t('help.folder.manage.2'), t('help.folder.manage.3'), t('help.folder.manage.4')] },
+          { style: 'logic',      heading: t('help.folder.manage.heading'), items: [t('help.folder.manage.1'), t('help.folder.manage.2'), t('help.folder.manage.3'), t('help.folder.manage.4'), t('help.folder.manage.5')] },
           { style: 'metrics',    heading: t('help.folder.list.heading'),   items: [t('help.folder.list.1')] },
         ],
       } : {
@@ -136,7 +136,7 @@ function getInfoContent(ctx: AppContext): { title: string; sections: HelpSection
       return {
         title: t('help.context.deck'),
         sections: [
-          { style: 'definition', heading: t('help.deck.what.heading'),       items: [t('help.deck.what.1'), t('help.deck.what.2'), t('help.deck.what.3'), t('help.deck.what.4')] },
+          { style: 'definition', heading: t('help.deck.what.heading'),       items: [t('help.deck.what.1'), t('help.deck.what.2'), t('help.deck.what.3'), t('help.deck.what.4'), t('help.deck.what.5')] },
           { style: 'metrics',    heading: t('help.deck.metrics.heading'),    items: [t('help.deck.metrics.1'), t('help.deck.metrics.2'), t('help.deck.metrics.3'), t('help.deck.metrics.4'), t('help.deck.metrics.5')] },
           { style: 'logic',      heading: t('help.deck.cards.heading'),      items: [t('help.deck.cards.1'), t('help.deck.cards.2'), t('help.deck.cards.3'), t('help.deck.cards.4')] },
           { style: 'logic',      heading: t('help.deck.importance.heading'), items: [t('help.deck.importance.1'), t('help.deck.importance.2'), t('help.deck.importance.3')], extension: irish(theSessionOffered() && t('help.deck.importance.tunebooks')) },

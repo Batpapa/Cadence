@@ -948,7 +948,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
    *  and sets' but in the Simple view (2026-11-28, the user). */
   const notesShown = notesInAnalysis(ctx.user);
   const cardNotes = notesShown && showsNotes(view);
-  const openNotes = () => showAnalysisNotesModal(session.notes ?? '', (notes) => {
+  const openNotes = () => showAnalysisNotesModal(session.name, session.notes ?? '', (notes) => {
     void edit(a => { if (notes.trim()) a.notes = notes; else delete a.notes; });
   });
 

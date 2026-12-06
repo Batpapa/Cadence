@@ -242,6 +242,11 @@ export interface Deck {
   name: string;
   entries: DeckEntry[];
   favorite?: boolean;
+  /** The user's free notes on the deck, markdown, as a card's (2026-12-06:
+   *  a repertoire holds things that are not cards). Absent = no note; a
+   *  cleared note is deleted rather than stored empty. Optional, so a device
+   *  on an older bundle leaves it where it is. */
+  notes?: string;
 }
 
 // ── Personal data ────────────────────────────────────────────────────────────
@@ -283,6 +288,10 @@ export interface Folder {
   name: string;
   folderIds: string[];
   deckIds: string[];
+  /** The user's free notes on the folder, markdown, as a deck's (2026-12-06).
+   *  Absent = no note; a cleared note is deleted rather than stored empty.
+   *  Optional, so a device on an older bundle leaves it where it is. */
+  notes?: string;
 }
 
 // ── User = entire state for one person ───────────────────────────────────────

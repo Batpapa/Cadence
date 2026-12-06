@@ -37,8 +37,8 @@ export interface SmartView {
   exportedAt: string;
   attachmentContentIncluded: boolean;
   profiles: Array<{ id: string; name: string; current?: true }>;
-  folders: Array<{ id: string; name: string; parentId: string | null }>;
-  decks: Array<{ id: string; name: string; folderId: string | null; favorite?: true; cards: Array<{ cardId: string; importance?: number }> }>;
+  folders: Array<{ id: string; name: string; parentId: string | null; notes?: string }>;
+  decks: Array<{ id: string; name: string; folderId: string | null; favorite?: true; notes?: string; cards: Array<{ cardId: string; importance?: number }> }>;
   cards: Array<Record<string, unknown>>;
   reviews: Array<{ profileId: string; cardId: string; entries: Array<[string, string] | [string, string, 'linked']> }>;
   analyses: AnalysisView[];
@@ -161,7 +161,7 @@ export function smartView(state: AppState, withContent: boolean, cards: Record<s
       const f = state.folders[id];
       if (!f || seen.has(id)) continue;
       seen.add(id);
-      folders.push({ id, name: f.name, parentId });
+      folders.push({ id, name: f.name, parentId, ...(f.notes?.trim() ? { notes: f.notes } : {}) });
       walk(f.folderIds, id);
     }
   };
@@ -183,6 +183,7 @@ export function smartView(state: AppState, withContent: boolean, cards: Record<s
       return {
         id, name: d.name, folderId: findParentFolder(id, 'deck', state),
         ...(d.favorite ? { favorite: true as const } : {}),
+        ...(d.notes?.trim() ? { notes: d.notes } : {}),
         cards: d.entries.map(e => (e.importance === undefined ? { cardId: e.cardId } : { cardId: e.cardId, importance: e.importance })),
       };
     }),

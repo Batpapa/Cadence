@@ -118,9 +118,10 @@ export function setDetectionOn(user: { modules?: Record<string, unknown> }): boo
 }
 
 /** Whether notes are shown on the page rather than behind their buttons —
- *  "Show notes in the analysis", on by default. Absent = on. */
+ *  "Show notes in the analysis", off by default since 2026-12-06. Absent = off;
+ *  only an explicit `true` shows them. */
 export function notesInAnalysis(user: { modules?: Record<string, unknown> }): boolean {
-  return analyserModuleOf(user)?.notesInAnalysis !== false;
+  return analyserModuleOf(user)?.notesInAnalysis === true;
 }
 
 

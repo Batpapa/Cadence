@@ -14,6 +14,7 @@ import { deckAvailability, cardAvailability, effectiveImportance, isAvailable, d
 import { t } from '../services/i18nService';
 import { StudyButton, useHiddenHeaderLabels } from '../components/studyModal';
 import { showNewCardModal } from '../components/theSessionImport';
+import { NotesSection } from '../components/notesSection';
 
 
 function formatDays(d: number): string {
@@ -296,6 +297,20 @@ export function DeckView({ deckId }: { deckId: string }) {
           />
         </div>
         </div>
+
+        {/* ── Notes ── the card page's section (2026-12-06) */}
+        <NotesSection
+          notes={deck.notes ?? ''}
+          tour="deck-notes"
+          onSave={(text) => {
+            void mutate(s => {
+              const d = s.decks[deckId];
+              if (!d) return;
+              if (text.trim()) d.notes = text;
+              else delete d.notes;
+            });
+          }}
+        />
 
       </div>
 

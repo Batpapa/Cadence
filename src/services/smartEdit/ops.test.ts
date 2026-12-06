@@ -82,6 +82,39 @@ describe('creating and referring', () => {
     expect(summary.changes.map(c => `${c.kind}:${c.action}`)).toEqual(['folder:create', 'deck:create', 'card:create']);
   });
 
+  it("writes a deck's notes, and removes them on an empty text rather than storing it (2026-12-06)", () => {
+    const created = run([{ op: 'createDeck', id: 'new:d', name: 'Repertoire', notes: '## Set list\nOpen with the polka' }]);
+    expect(created.errors).toEqual([]);
+    expect(Object.values(created.s.decks).find(d => d.name === 'Repertoire')!.notes).toBe('## Set list\nOpen with the polka');
+
+    const updated = run([{ op: 'updateDeck', id: 'd1', notes: 'Key of D first' }]);
+    expect(updated.errors).toEqual([]);
+    expect(updated.s.decks['d1']!.notes).toBe('Key of D first');
+    expect(updated.summary.changes[0]!.fields).toEqual(['notes']);
+
+    const s = state();
+    s.decks['d1']!.notes = 'old';
+    const cleared = run([{ op: 'updateDeck', id: 'd1', notes: '  ' }], s);
+    expect(cleared.errors).toEqual([]);
+    expect('notes' in cleared.s.decks['d1']!).toBe(false);
+  });
+
+  it("writes a folder's notes the same way (2026-12-06)", () => {
+    const created = run([{ op: 'createFolder', id: 'new:f', name: 'Repertoire', notes: 'Spring gigs' }]);
+    expect(created.errors).toEqual([]);
+    expect(Object.values(created.s.folders).find(f => f.name === 'Repertoire')!.notes).toBe('Spring gigs');
+
+    const updated = run([{ op: 'updateFolder', id: 'f1', notes: 'Kept for sessions' }]);
+    expect(updated.errors).toEqual([]);
+    expect(updated.s.folders['f1']!.notes).toBe('Kept for sessions');
+    expect(updated.summary.changes[0]!.fields).toEqual(['notes']);
+
+    const s = state();
+    s.folders['f1']!.notes = 'old';
+    const cleared = run([{ op: 'updateFolder', id: 'f1', notes: '' }], s);
+    expect('notes' in cleared.s.folders['f1']!).toBe(false);
+  });
+
   it('refuses a new: id used before the operation that creates it', () => {
     const { errors } = run([
       { op: 'addToDeck', deckId: 'd1', cards: [{ cardId: 'new:c' }] },

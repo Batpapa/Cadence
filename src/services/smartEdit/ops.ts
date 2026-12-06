@@ -1,4 +1,4 @@
-import type { AppState, Attachment, Card, CardRef, SessionRating } from '../../types';
+import type { AppState, Attachment, Card, CardRef, Deck, Folder, SessionRating } from '../../types';
 import { generateId } from '../../utils';
 import { arrayBufferToBase64 } from '../fileTransfer';
 import { removeCards } from '../cardService';
@@ -108,11 +108,11 @@ const FIELDS: Record<string, readonly string[]> = {
   createProfile: ['id', 'name'],
   renameProfile: ['id', 'name'],
   deleteProfile: ['id'],
-  createFolder: ['id', 'name', 'parentId'],
-  updateFolder: ['id', 'name', 'parentId'],
+  createFolder: ['id', 'name', 'parentId', 'notes'],
+  updateFolder: ['id', 'name', 'parentId', 'notes'],
   deleteFolder: ['id'],
-  createDeck: ['id', 'name', 'folderId', 'favorite', 'cards'],
-  updateDeck: ['id', 'name', 'folderId', 'favorite'],
+  createDeck: ['id', 'name', 'folderId', 'favorite', 'notes', 'cards'],
+  updateDeck: ['id', 'name', 'folderId', 'favorite', 'notes'],
   deleteDeck: ['id'],
   addToDeck: ['deckId', 'cards'],
   removeFromDeck: ['deckId', 'cardIds'],
@@ -214,6 +214,12 @@ function strList(op: Op, field: string): string[] {
 function bool(op: Op, field: string): boolean {
   if (typeof op[field] !== 'boolean') throw new Fail('badField', { field });
   return op[field] as boolean;
+}
+
+/** A deck's or a folder's notes as their pages store them: absent rather
+ *  than empty. */
+function setNotes(target: Deck | Folder, text: string): void {
+  if (text.trim()) target.notes = text; else delete target.notes;
 }
 
 function positive(v: unknown, field: string): number {
@@ -330,6 +336,7 @@ class Runner {
     const label = name(op);
     const parentId = this.parent(op, 'parentId');
     this.s.folders[id] = { id, name: label, folderIds: [], deckIds: [] };
+    if (op['notes'] !== undefined) setNotes(this.s.folders[id]!, str(op, 'notes'));
     if (parentId) this.s.folders[parentId]!.folderIds.push(id); else this.s.rootFolderIds.push(id);
     this.note('folder', id, 'create', label);
   }
@@ -345,6 +352,7 @@ class Runner {
       moveFolderToParent(this.s, id, parentId);
       fields.push('parentId');
     }
+    if (op['notes'] !== undefined) { setNotes(folder, str(op, 'notes')); fields.push('notes'); }
     this.note('folder', id, 'update', folder.name, fields);
   }
 
@@ -389,6 +397,7 @@ class Runner {
     const folderId = this.parent(op, 'folderId');
     this.s.decks[id] = { id, name: label, entries: [] };
     if (op['favorite'] !== undefined && bool(op, 'favorite')) this.s.decks[id]!.favorite = true;
+    if (op['notes'] !== undefined) setNotes(this.s.decks[id]!, str(op, 'notes'));
     moveDeckToParent(this.s, id, folderId);
     if (op['cards'] !== undefined) this.addEntries(id, list(op, 'cards'));
     this.note('deck', id, 'create', label);
@@ -403,6 +412,7 @@ class Runner {
       if (bool(op, 'favorite')) deck.favorite = true; else delete deck.favorite;
       fields.push('favorite');
     }
+    if (op['notes'] !== undefined) { setNotes(deck, str(op, 'notes')); fields.push('notes'); }
     if ('folderId' in op) { moveDeckToParent(this.s, id, this.parent(op, 'folderId')); fields.push('folderId'); }
     this.note('deck', id, 'update', deck.name, fields);
   }

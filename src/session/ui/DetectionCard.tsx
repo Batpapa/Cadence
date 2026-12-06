@@ -753,7 +753,9 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
             on={!!ann.notes}
             onClick={(e) => {
               e.stopPropagation();
-              showDetectionNotesModal(ann.displayName, ann.notes ?? '', (notes) => opts.onEditNotes!(ann.id, notes));
+              // The name as the card shows it (NavigableName): the detection's
+              // own is the recogniser's, all in lower case.
+              showDetectionNotesModal(tuneName({ tuneId: ann.tuneId, displayName: ann.displayName }).text, ann.notes ?? '', (notes) => opts.onEditNotes!(ann.id, notes));
             }}
           >
             <NotesIcon size={focus ? 20 : 14} />

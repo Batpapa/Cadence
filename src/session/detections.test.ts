@@ -158,11 +158,12 @@ describe('detectionsOnCards', () => {
 });
 
 describe('notesInAnalysis', () => {
-  // On for everyone who never touched it: a note written by hand is meant to
-  // be seen (2026-11-28). Only an explicit `false` hides it.
-  it('is on unless explicitly turned off', () => {
-    expect(notesInAnalysis({})).toBe(true);
-    expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {} } } })).toBe(true);
+  // Off for everyone who never touched it since 2026-12-06 (it was on from
+  // 2026-11-28). Only an explicit `true` shows the notes; a `false` written
+  // back when absence meant on stays off.
+  it('is off unless explicitly turned on', () => {
+    expect(notesInAnalysis({})).toBe(false);
+    expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {} } } })).toBe(false);
     expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {}, notesInAnalysis: true } } })).toBe(true);
     expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {}, notesInAnalysis: false } } })).toBe(false);
   });

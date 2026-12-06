@@ -9,11 +9,9 @@ import { updateCardFile } from '../services/cardFiles';
 import { pct, externalSourceLink } from '../utils';
 import { focusIfDesktop } from '../services/device';
 import { addTouchDragSupport } from '../components/touchDrag';
-import { TrashIcon, ExternalLinkIcon, iconElement, TuneIcon, TuneSetIcon, PencilIcon, EyeIcon, EyeOffIcon, SaveIcon, PlusIcon, GearIcon, DeckAddIcon, ChevronDownIcon, LinkIcon } from '../components/icons';
+import { TrashIcon, ExternalLinkIcon, iconElement, TuneIcon, TuneSetIcon, PencilIcon, PlusIcon, GearIcon, DeckAddIcon, ChevronDownIcon, LinkIcon } from '../components/icons';
 import { IconButton, Metric, EmptyState } from '../components/ui';
-import { selectionIsHidden, toggleSpoiler } from '../components/spoilerToggle';
 import { confirmModal, showModal, closeModal } from '../components/modal';
-import { renderNotes } from '../components/markdown';
 import { AttachmentList, CardRefList, showCardPicker, cardToRef, openCardScore, hasScore,
   type AttachmentListOptions } from '../components/attachmentList';
 import { decksContainingCard, deckPath } from '../services/deckService';
@@ -44,15 +42,7 @@ import type { Card, SessionRating } from '../types';
 import { fieldValueToDate } from '../services/dateFormat';
 import { mountDateField } from '../components/dateField';
 import { TagText } from '../components/tagText';
-
-// ── Local bridges ─────────────────────────────────────────────────────────────
-
-function VanillaEl({ el }: { el: HTMLElement }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { ref.current!.replaceChildren(el); });
-  return <div ref={ref} />;
-}
-
+import { NotesSection } from '../components/notesSection';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -476,9 +466,6 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
   const [importanceDraft,     setImportanceDraft]     = useState('');
   const [importanceCtx,       setImportanceCtx]       = useState(contextDeckId ?? ''); // '' = Défaut
   const importanceRef = useRef<HTMLInputElement>(null);
-  const [isEditingNotes, setIsEditingNotes] = useState(false);
-  const [notesDraft,     setNotesDraft]     = useState(card?.content.notes ?? '');
-  const notesRef = useRef<HTMLTextAreaElement>(null);
 
   // One scratchpad for the whole row: which pill is being dragged, and which
   // one currently wears the drop indicator. A ref, not module state — two cards
@@ -494,45 +481,6 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
       list.splice(insertBefore > from ? insertBefore - 1 : insertBefore, 0, moved!);
     });
   }, [cardId]);
-
-  useEffect(() => {
-    if (isEditingNotes && notesRef.current) focusIfDesktop(notesRef.current);
-  }, [isEditingNotes]);
-
-  // The hidden-text button (spoilerToggle.ts): there while text is selected in
-  // the notes, and which way it goes. Read off the textarea on every selection
-  // change rather than kept in sync by hand. Left as it is when the textarea
-  // loses focus: a press on the button itself must still find it there.
-  const [notesSel, setNotesSel] = useState<null | 'hide' | 'show'>(null);
-  const readNotesSel = useCallback(() => {
-    const ta = notesRef.current;
-    if (!ta || document.activeElement !== ta) return;
-    const { selectionStart: s, selectionEnd: e } = ta;
-    setNotesSel(s === e ? null : selectionIsHidden(ta.value, s, e) ? 'show' : 'hide');
-  }, []);
-  useEffect(() => {
-    if (!isEditingNotes) { setNotesSel(null); return; }
-    document.addEventListener('selectionchange', readNotesSel);
-    return () => document.removeEventListener('selectionchange', readNotesSel);
-  }, [isEditingNotes, readNotesSel]);
-
-  /** Applies the button's edit as one insertion, so a single undo takes it
-   *  back; a browser refusing `insertText` gets the new text set instead. */
-  const toggleNotesSpoiler = () => {
-    const ta = notesRef.current;
-    if (!ta) return;
-    const edit = toggleSpoiler(ta.value, ta.selectionStart, ta.selectionEnd);
-    if (!edit) return;
-    ta.focus({ preventScroll: true });
-    ta.setSelectionRange(edit.from, edit.to);
-    if (!document.execCommand('insertText', false, edit.insert)) {
-      const next = ta.value.slice(0, edit.from) + edit.insert + ta.value.slice(edit.to);
-      ta.value = next;
-      setNotesDraft(next);
-    }
-    ta.setSelectionRange(edit.selStart, edit.selEnd);
-    readNotesSel();
-  };
 
   useLayoutEffect(() => {
     if (isEditingImportance && importanceRef.current) {
@@ -1025,65 +973,12 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
       </div>
 
       {/* ── Notes ── */}
-      <div class="space-y-2" data-tour="card-notes">
-        <div class="flex items-center justify-between">
-          <span class="section-title">{t('card.section.notes')}</span>
-          {/* The hidden-text button sits OUT of the flow, just left of the eye:
-              appearing and vanishing with the selection, it must never change
-              the row's height and push the textarea under the finger. */}
-          <div class="relative">
-          {isEditingNotes && notesSel && (
-            <button
-              type="button"
-              class="btn-ghost px-2 py-1 inline-flex items-center gap-1 text-xs leading-none whitespace-nowrap absolute right-full mr-1 top-1/2 -translate-y-1/2"
-              title={t(notesSel === 'hide' ? 'card.notes.hideTitle' : 'card.notes.showTitle')}
-              // Kept from taking the focus: the selection it acts on is the
-              // textarea's, and on a phone a tap that blurs it would end the
-              // selection before the click arrives.
-              onPointerDown={(e) => e.preventDefault()}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={toggleNotesSpoiler}
-            >
-              {notesSel === 'hide' ? <EyeOffIcon size={14} /> : <EyeIcon size={14} />}
-              {t(notesSel === 'hide' ? 'card.notes.hide' : 'card.notes.show')}
-            </button>
-          )}
-          <IconButton
-            data-tour="card-notes-edit"
-            label={isEditingNotes ? t('card.saveNotes') : t('card.editNotes')}
-            onClick={() => {
-              if (isEditingNotes) void mutate(s => { s.cards[cardId]!.content.notes = notesDraft; });
-              setIsEditingNotes(v => !v);
-            }}
-          >
-            {isEditingNotes ? <SaveIcon size={14} /> : <PencilIcon size={14} />}
-          </IconButton>
-          </div>
-        </div>
-        {isEditingNotes ? (
-          <textarea
-            ref={notesRef}
-            data-tour="card-notes-text"
-            value={notesDraft}
-            class="input w-full font-mono text-xs resize-none"
-            rows={12}
-            onInput={(e) => setNotesDraft((e.target as HTMLTextAreaElement).value)}
-            // Besides `selectionchange`, which not every engine fires for a
-            // textarea's own selection.
-            onSelect={readNotesSel}
-            onKeyUp={readNotesSel}
-            onMouseUp={readNotesSel}
-            onTouchEnd={readNotesSel}
-            onBlur={(e) => {
-              const val = (e.target as HTMLTextAreaElement).value;
-              setNotesDraft(val);
-              void mutate(s => { s.cards[cardId]!.content.notes = val; });
-            }}
-          />
-        ) : notesDraft.trim() ? (
-          <VanillaEl el={renderNotes(notesDraft)} />
-        ) : null}
-      </div>
+      <NotesSection
+        notes={card.content.notes}
+        tour="card-notes"
+        hiding
+        onSave={(text) => { void mutate(s => { s.cards[cardId]!.content.notes = text; }); }}
+      />
 
       {/* ── Tunes (tunesets only) ── */}
       {/* The set's DEFINITION, deliberately not an attachment: a set can

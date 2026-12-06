@@ -46,6 +46,9 @@ describe('walkthrough scenarios', () => {
       ...[...source.matchAll(/\bdataset\.tour = '([^']+)'/g)].map(m => m[1]!),
       // data-tour={cond ? 'x' : undefined}: every name quoted in the expression.
       ...[...source.matchAll(/\bdata-tour=\{([^}`]*)\}/g)].flatMap(m => [...m[1]!.matchAll(/'([^']+)'/g)].map(q => q[1]!)),
+      // <NotesSection tour="x">: the section names its pencil x-edit and its
+      // textarea x-text itself (components/notesSection.tsx, 2026-12-06).
+      ...[...source.matchAll(/<NotesSection\b[^>]*?\btour="([^"]+)"/g)].flatMap(m => [`${m[1]}-edit`, `${m[1]}-text`]),
     ]);
     // Or a name built from an id — data-tour={`study-${id}`}, or tour={`…`}
     // on a component passing it on (ChoiceCard, MenuRow) — which covers

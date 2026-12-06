@@ -7,6 +7,25 @@ import { renderMarkdown } from './markdown';
 
 const parse = (src: string) => renderMarkdown(src);
 
+describe('line breaks', () => {
+  // Notes keep every line break typed; a markdown file keeps markdown's rule,
+  // which joins a single break into the paragraph (2026-12-06).
+  it('keeps a single line break when asked to, as notes do', async () => {
+    const html = await renderMarkdown('First line\nSecond line', { breaks: true });
+    expect(html).toMatch(/First line<br\s*\/?>\s*Second line/);
+  });
+
+  it('joins it by default, as a markdown file is read', async () => {
+    expect(await parse('First line\nSecond line')).not.toMatch(/<br/);
+  });
+
+  it('leaves lists and spoilers as they were with breaks on', async () => {
+    const html = await renderMarkdown('- one\n- two\n\n||hidden||', { breaks: true });
+    expect(html.match(/<li>/g)).toHaveLength(2);
+    expect(html).toContain('class="spoiler"');
+  });
+});
+
 describe('spoiler markdown extension (||…||)', () => {
   it('renders ||text|| as a hidden spoiler span', async () => {
     const html = await parse('La capitale est ||Lisbonne||.');

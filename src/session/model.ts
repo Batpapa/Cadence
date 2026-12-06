@@ -320,8 +320,11 @@ export interface TuneAnalyserModuleData {
   experimentalSets?: boolean;
   /** "Show notes in the analysis" (2026-11-28, Bédou's request, the user's
    *  call): the analysis's note under its title, and its tunes' and sets'
-   *  notes on their cards — but in the Simple view. Absent = on; only `false`
-   *  is ever written. Read it through `notesInAnalysis()`. */
+   *  notes on their cards — but in the Simple view. OFF by default since
+   *  2026-12-06 (the user, knowing that whoever had it on without touching it
+   *  loses it and must turn it back on): absent = off. Both values are written
+   *  from then on; a `false` stored while absence meant on still reads as
+   *  off. Read it through `notesInAnalysis()`. */
   notesInAnalysis?: boolean;
   // `pitchShift` (the instruments' pitch in semitones, 2026-09-13) and
   // `anyPitch` (2026-11-07) were settings here, retired the same day the engine

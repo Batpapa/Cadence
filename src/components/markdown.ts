@@ -69,10 +69,17 @@ function getPurify(): Promise<typeof import('dompurify').default> {
  * other event-handler attributes, `<script>`, and `javascript:` hrefs are
  * removed. No custom allow-list is needed, and not having one means nothing
  * silently rots as the defaults improve.
+ *
+ * `breaks`: a single line break shows as one, instead of markdown's rule that
+ * joins it into the paragraph (marked's own option). Notes want it — they are
+ * typed in a text box, where Enter means "next line" (2026-12-06, the user
+ * asking why their line breaks vanished). A markdown FILE does not: one
+ * written elsewhere is often wrapped at a fixed width, and every wrap would
+ * turn into a break.
  */
-export async function renderMarkdown(src: string): Promise<string> {
+export async function renderMarkdown(src: string, { breaks = false }: { breaks?: boolean } = {}): Promise<string> {
   const [marked, purify] = await Promise.all([getMarked(), getPurify()]);
-  return purify.sanitize(marked.parse(src) as string);
+  return purify.sanitize(marked.parse(src, { breaks }) as string);
 }
 
 /**
@@ -136,7 +143,7 @@ export function renderNotes(notes: string): HTMLElement {
   // Empty notes render as nothing at all: the card page hides the body when
   // there is none, and study never calls this with an empty string.
   if (!notes.trim()) return wrap;
-  renderMarkdown(notes).then(html => {
+  renderMarkdown(notes, { breaks: true }).then(html => {
     wrap.innerHTML = html;
     wrap.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
   }).catch(() => { wrap.textContent = notes; });

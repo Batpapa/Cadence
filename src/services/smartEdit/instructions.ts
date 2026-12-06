@@ -160,8 +160,8 @@ A longer one. The request: "Create a deck Reels in my Irish folder with two new 
 
 - \`format\`: \`"${VIEW_FORMAT}"\` (see "Formats"). \`exportedAt\`: when the view was made.
 - \`profiles\`: \`{id, name, current?}\`. Each profile has its own review history. At least one must always remain.
-- \`folders\`: \`{id, name, parentId}\` — \`parentId\` null means the top level.
-- \`decks\`: \`{id, name, folderId, favorite?, cards: [{cardId, importance?}]}\` — \`importance\` here overrides the card's own for this deck only.
+- \`folders\`: \`{id, name, parentId, notes?}\` — \`parentId\` null means the top level.
+- \`decks\`: \`{id, name, folderId, favorite?, notes?, cards: [{cardId, importance?}]}\` — \`importance\` here overrides the card's own for this deck only.
 - \`cards\`: \`{id, name, type?, tags, aliases?, externalId?, defaultImportance, computedName?, tunes?, notes, attachments}\`.
   - \`type\`: absent for an ordinary card, \`"tune"\` for one piece of music, \`"tuneset"\` for a set of tunes played back to back.
   - \`defaultImportance\`: how often the card is prioritised — 1 normal, 2 twice as important, 0.5 half.
@@ -182,13 +182,15 @@ Every operation is an object with an \`"op"\` field and only the fields listed f
 - \`{"op": "deleteProfile", "id": "…"}\` — deletes that profile's whole review history. Not the last profile.
 
 ### Folders
-- \`{"op": "createFolder", "id": "new:…", "name": "…", "parentId"?: "…" | null}\`
-- \`{"op": "updateFolder", "id": "…", "name"?: "…", "parentId"?: "…" | null}\` — \`parentId\` moves it (null = top level); not into itself or one of its own sub-folders.
+- \`{"op": "createFolder", "id": "new:…", "name": "…", "parentId"?: "…" | null, "notes"?: "…"}\`
+- \`{"op": "updateFolder", "id": "…", "name"?: "…", "parentId"?: "…" | null, "notes"?: "…"}\` — \`parentId\` moves it (null = top level); not into itself or one of its own sub-folders.
+  - \`notes\` (markdown, as on a card) **replaces** the whole current value; \`""\` removes them.
 - \`{"op": "deleteFolder", "id": "…"}\` — also deletes its sub-folders and every deck inside them. The cards stay in the library.
 
 ### Decks
-- \`{"op": "createDeck", "id": "new:…", "name": "…", "folderId"?: "…" | null, "favorite"?: true, "cards"?: [{"cardId": "…", "importance"?: 2}]}\`
-- \`{"op": "updateDeck", "id": "…", "name"?: "…", "folderId"?: "…" | null, "favorite"?: true | false}\`
+- \`{"op": "createDeck", "id": "new:…", "name": "…", "folderId"?: "…" | null, "favorite"?: true, "notes"?: "…", "cards"?: [{"cardId": "…", "importance"?: 2}]}\`
+- \`{"op": "updateDeck", "id": "…", "name"?: "…", "folderId"?: "…" | null, "favorite"?: true | false, "notes"?: "…"}\`
+  - \`notes\` (markdown, as on a card) **replaces** the whole current value; \`""\` removes them.
 - \`{"op": "deleteDeck", "id": "…"}\` — the cards stay in the library.
 - \`{"op": "addToDeck", "deckId": "…", "cards": [{"cardId": "…", "importance"?: 2}]}\` — a card already in the deck only has its importance updated.
 - \`{"op": "removeFromDeck", "deckId": "…", "cardIds": ["…"]}\` — each card must be in the deck.

@@ -451,15 +451,14 @@ function SessionSettingsBody() {
         }}
       />
 
-      {/* On by default. Written only to turn it OFF: absence is the default. */}
+      {/* Off by default since 2026-12-06. Both values written, so a choice
+          never reads as the default (CLAUDE.md, optional flags). */}
       <SettingRow
         checked={notesInAnalysis(appState.value)}
         label={t('sessions.notesInAnalysis')}
         hint={t('sessions.notesInAnalysis.hint')}
         onToggle={(next) => {
-          void mutate(s => editAnalyserModule(s, m => {
-            if (next) delete m.notesInAnalysis; else m.notesInAnalysis = false;
-          }));
+          void mutate(s => editAnalyserModule(s, m => { m.notesInAnalysis = next; }));
         }}
       />
 

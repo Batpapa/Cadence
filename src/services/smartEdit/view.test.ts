@@ -38,6 +38,20 @@ describe('what the AI is shown', () => {
     expect(v.profiles).toEqual([{ id: 'p1', name: 'Me', current: true }]);
   });
 
+  it("shows a deck's notes when it has some, and nothing when it has none", () => {
+    const s = state();
+    s.decks['d1']!.notes = 'Open with the polka';
+    expect(smartView(s, false).decks[0]!.notes).toBe('Open with the polka');
+    expect('notes' in smartView(state(), false).decks[0]!).toBe(false);
+  });
+
+  it("shows a folder's notes the same way", () => {
+    const s = state();
+    s.folders['f2']!.notes = 'Spring gigs';
+    expect(smartView(s, false).folders[1]).toEqual({ id: 'f2', name: 'Sub', parentId: 'f1', notes: 'Spring gigs' });
+    expect('notes' in smartView(state(), false).folders[1]!).toBe(false);
+  });
+
   it('shows attachments by name and size only, unless content is asked for', () => {
     const without = smartView(state(), false).cards[0]!['attachments'];
     expect(without).toEqual([

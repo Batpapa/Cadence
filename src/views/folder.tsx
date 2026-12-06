@@ -5,6 +5,7 @@ import { generateId, DAY_NAMES_KEYS, timeAgo, pct, availabilityColor } from '../
 import { addTouchDragSupport } from '../components/touchDrag';
 import { TrashIcon, StarIcon, LibraryIcon, WandIcon, FolderIcon, ChevronDownIcon, PlusIcon } from '../components/icons';
 import { IconButton, EmptyState } from '../components/ui';
+import { NotesSection } from '../components/notesSection';
 import { promptModal, confirmModal, confirmModalWithOption } from '../components/modal';
 import { showCreateDeckModal } from '../components/sidebar';
 import { StudyButton, ShrinkLabel, ShrinkIcon, useHiddenHeaderLabels } from '../components/studyModal';
@@ -580,6 +581,22 @@ export function FolderView({ folderId }: { folderId: string | null }) {
           )}
         </div>
       </div>
+
+      {/* ── Notes (a folder, not the home) ── the card page's section (2026-12-06) */}
+      {folder && (
+        <NotesSection
+          notes={folder.notes ?? ''}
+          tour="folder-notes"
+          onSave={(text) => {
+            void mutate(s => {
+              const f = s.folders[folder.id];
+              if (!f) return;
+              if (text.trim()) f.notes = text;
+              else delete f.notes;
+            });
+          }}
+        />
+      )}
 
       {/* ── Dashboard (root only) ── */}
       {!folderId && <Dashboard user={user} />}

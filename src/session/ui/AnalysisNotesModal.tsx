@@ -114,9 +114,14 @@ export function NotesShown({ notes }: { notes: string | undefined }) {
 }
 
 /** Opens the notes of an analysis. `onSave` receives the whole text — empty
- *  when the note was cleared — and is the caller's to persist. */
-export function showAnalysisNotesModal(notes: string, onSave: (notes: string) => void): void {
-  showNotesModal(t('sessions.notes.title'), t('sessions.notes.placeholder'), notes, onSave);
+ *  when the note was cleared — and is the caller's to persist. Titled with the
+ *  analysis's name, as a detection's notes are with the tune's (2026-12-06,
+ *  the user: the two dialogs looked different) — and so in the same style, a
+ *  name's (ModalOptions.nameTitle). An analysis without a name keeps the
+ *  dialogs' own title. */
+export function showAnalysisNotesModal(name: string, notes: string, onSave: (notes: string) => void): void {
+  if (name.trim()) showNotesModal(t('sessions.notes.titleOf', { name }), t('sessions.notes.placeholder'), notes, onSave, 'whole');
+  else showNotesModal(t('sessions.notes.title'), t('sessions.notes.placeholder'), notes, onSave);
 }
 
 /** The same, on one detection (2026-11-16): the very same two states, under
