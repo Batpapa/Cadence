@@ -6,6 +6,9 @@ import {
 } from './attachmentDb';
 import { isQuotaError } from './saveHealth';
 import { afterBootIdle } from '../bootSettled';
+import { signal } from '@preact/signals';
+import { isDriveAuthFailure } from './driveAuthFailure';
+import { NetworkFailure } from './networkErrors';
 
 // ── Resolving an attachment's bytes ──────────────────────────────────────────
 // One module owns two questions, and nothing else may answer them by hand:
@@ -313,10 +316,13 @@ export type MissingReason = 'not-uploaded' | 'offline' | 'gone';
 
 /** Raised when the bytes are nowhere this device can get them. */
 export class AttachmentNotHere extends Error {
+  /** `cause`: what Drive's request really threw, for 'offline' — a token not
+   *  held (no failure at all) reads differently from the network. */
   constructor(
     public readonly file: ResolvableFile & { external: ExternalFile },
     public readonly reason: MissingReason,
-  ) { super('attachment_not_here:' + reason); }
+    cause?: unknown,
+  ) { super('attachment_not_here:' + reason, cause === undefined ? undefined : { cause }); }
 }
 
 /** The bytes, wherever they are: this device first, then Drive — and what came
@@ -343,8 +349,8 @@ export async function attachmentBlob(
   const held = await getAttachmentBlob(external.id);
   if (held) return typed(held);
 
-  const missing = (reason: MissingReason) =>
-    new AttachmentNotHere(f as ResolvableFile & { external: ExternalFile }, reason);
+  const missing = (reason: MissingReason, cause?: unknown) =>
+    new AttachmentNotHere(f as ResolvableFile & { external: ExternalFile }, reason, cause);
   if (!external.driveFileId) throw missing('not-uploaded');
 
   let fetched: Blob | null;
@@ -352,9 +358,16 @@ export async function attachmentBlob(
     fetched = await (await driveModule()).downloadCompanionFile(external.driveFileId, interactive, onProgress);
   } catch (e) {
     console.warn('[attachments] could not fetch ' + f.name + ' from Drive', e);
-    throw missing('offline');
+    throw missing('offline', e);
   }
   if (!fetched) throw missing('gone');
+  // A page where the file should be — a Wi-Fi login page answering in Drive's
+  // place — is not the file: neither shown nor cached under its id, where it
+  // would have stood for the file for good, editable and saved over it (the
+  // tester, 2026-12-06). Unless the file is a web page itself.
+  if (fetched.type.startsWith('text/html') && !f.mimeType.startsWith('text/html')) {
+    throw missing('offline', new NetworkFailure('not_drive'));
+  }
   // Cached under the SAME id, which is safe precisely because an id names one
   // immutable set of bytes: an edit elsewhere lands under a new id and misses
   // this row rather than being masked by it.
@@ -591,6 +604,32 @@ export async function restoreExternalAttachments(
 
 const ATTACHMENTS_DIR = 'attachments';
 
+/** The attachments waiting for Drive, as the header cloud and Settings show
+ *  them (2026-12-06): until then the backlog had no sign anywhere — a green
+ *  cloud spoke of the data file only, and a file attached offline sat on this
+ *  device alone without a word. `failed`: the last attempt did not go
+ *  through. `needsToken`: it stopped for want of a token, so nothing will
+ *  send them before a click (red too — the user, 2026-12-06: gold only while
+ *  a send is on its way). Null until first counted. */
+export const attachmentBacklog = signal<{ count: number; bytes: number; failed: boolean; needsToken: boolean } | null>(null);
+
+/** How the attempt that just ran went. */
+type BacklogOutcome = 'sent' | 'failed' | 'needsToken';
+
+/** Counts the backlog again. `outcome` says how the attempt that just ran
+ *  went; left out, the previous answer stands while anything is waiting. */
+export async function refreshAttachmentBacklog(outcome?: BacklogOutcome): Promise<void> {
+  try {
+    const { appState } = await storeModule();
+    const { ids, bytes } = await pendingAttachmentUploads(appState.value);
+    const before = attachmentBacklog.value;
+    const waiting = ids.length > 0;
+    const failed = waiting && (outcome ? outcome === 'failed' : before?.failed ?? false);
+    const needsToken = waiting && (outcome ? outcome === 'needsToken' : before?.needsToken ?? false);
+    attachmentBacklog.value = { count: ids.length, bytes, failed, needsToken };
+  } catch { /* counted at the next pass */ }
+}
+
 /** What has not reached Drive yet, and how much it weighs. */
 export async function pendingAttachmentUploads(user: AppState): Promise<{ ids: string[]; bytes: number }> {
   const held = new Set(await heldAttachmentIds());
@@ -687,16 +726,36 @@ async function uploadAttachmentHere(externalId: string, interactive: boolean): P
   void purgeCondemnedFiles();
 }
 
-/** Sends whatever is waiting. Never interactive: this runs on its own. */
-export async function uploadPendingAttachments(): Promise<{ ok: number; failed: number }> {
+/** Sends whatever is waiting. Not interactive when it runs on its own;
+ *  `interactive` for a click that asked (the cloud, Settings' « Envoyer »),
+ *  which may then raise a token window. `error`: the last failure, for that
+ *  click to say why. */
+export async function uploadPendingAttachments(interactive = false): Promise<{ ok: number; failed: number; error?: unknown }> {
   const { appState } = await storeModule();
   const { ids } = await pendingAttachmentUploads(appState.value);
-  let ok = 0, failed = 0;
+  let ok = 0, failed = 0, waitingForToken = 0;
+  let error: unknown;
   for (const id of ids) {
-    try { await uploadAttachment(id, false); ok++; }
-    catch (e) { failed++; console.warn('[attachments] upload of ' + id + ' failed', e); }
+    try { await uploadAttachment(id, interactive); ok++; }
+    catch (e) {
+      failed++; console.warn('[attachments] upload of ' + id + ' failed', e);
+      // A real failure outranks a declined window as the reason to give: a
+      // later closed window must not silence an earlier network failure.
+      if (error === undefined || isDriveAuthFailure(error)) error = e;
+      if (isDriveAuthFailure(e)) {
+        // Declined once is declined for the lot: asking again per file would
+        // bring Google's window back for each (the consent screen, on Android).
+        waitingForToken += ids.length - ok - failed + 1;
+        failed = ids.length - ok;
+        break;
+      }
+    }
   }
-  return { ok, failed };
+  // A real failure first; else stopped for want of a token (red as well, but
+  // said as waiting for a click, not as a failure).
+  void refreshAttachmentBacklog(ids.length === 0 ? undefined
+    : failed > waitingForToken ? 'failed' : waitingForToken > 0 ? 'needsToken' : 'sent');
+  return failed > 0 ? { ok, failed, error } : { ok, failed };
 }
 
 // ── Applying the rule to a library that already exists ──────────────────────
@@ -1102,6 +1161,7 @@ export function initAttachmentSync(): void {
   _pendingHint = true;   // until a pass proves otherwise
   if (!_wired) {
     _wired = true;
+    void afterBootIdle().then(() => refreshAttachmentBacklog());
     void driveModule().then(drive => {
       drive.registerDrivePendingWork({
         pending: () => _pendingHint,
@@ -1218,10 +1278,16 @@ export async function reuploadResurrected(discarded: AppState): Promise<number> 
 export function uploadAttachmentSoon(att: Attachment): void {
   if (att.type !== 'file' || !att.external || att.external.driveFileId) return;
   const id = att.external.id;
-  void uploadAttachment(id, false).catch((e: unknown) => {
-    _pendingHint = true;
-    console.warn('[attachments] background upload failed, left in the backlog', e);
-  });
+  void uploadAttachment(id, false)
+    .then(() => refreshAttachmentBacklog())
+    .catch((e: unknown) => {
+      _pendingHint = true;
+      console.warn('[attachments] background upload failed, left in the backlog', e);
+      // No token: it waits for a click (red, said as such); else a failure.
+      void refreshAttachmentBacklog(isDriveAuthFailure(e) ? 'needsToken' : 'failed');
+    });
+  // Counted at once: the file waits from the moment it is attached.
+  void refreshAttachmentBacklog();
 }
 
 /** Condemns the Drive copies of everything hanging off `cards`, for a whole

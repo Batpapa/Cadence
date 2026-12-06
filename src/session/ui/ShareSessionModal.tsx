@@ -5,7 +5,8 @@ import { ArrowRightIcon } from '../../components/icons';
 import { ChoiceCard, InlineStatus } from '../../components/ui';
 import { loadSessionAudio, probeSyncedAudio, downloadSyncedAudioOnce, type SyncedAudioProbe } from '../db';
 import { shareSession, exportSessionFile, packageSize } from '../../services/sessionShareService';
-import { getShareCapacity, ShareTooLargeError, isAbortError } from '../../services/shareService';
+import { getShareCapacity, ShareTooLargeError, isAbortError, shareFailure } from '../../services/shareService';
+import { describeFailure } from '../../services/networkRequest';
 import { exportAnalysisCSV, exportAnalysisTXT, exportAnalysisClipsZip, analysisTextReport } from '../../services/analysisExport';
 import { isScraperServerWarm } from '../../services/scraperServerStatus';
 import { formatBytes } from '../../utils';
@@ -90,7 +91,9 @@ type UploadState =
 type CapacityState =
   | { status: 'checking' }
   | { status: 'ok'; available: number; max: number | null }
-  | { status: 'unknown' };
+  /** `reason`: why it could not be asked, shown under the button
+   *  (2026-12-06) — the line used to vanish without a word. */
+  | { status: 'unknown'; reason: string };
 
 /** The clips zip, from the click to the download. */
 type ClipsState =
@@ -174,7 +177,7 @@ function ShareSessionModal({ session }: { session: Analysis }) {
     setCapacity({ status: 'checking' });
     getShareCapacity().then(
       c => setCapacity({ status: 'ok', available: c.availableBytes, max: c.maxBytes }),
-      () => setCapacity({ status: 'unknown' }),
+      e => setCapacity({ status: 'unknown', reason: describeFailure(e, message => t('theSession.error', { message })) }),
     );
     // eslint-disable-next-line
   }, [view]);
@@ -254,7 +257,7 @@ function ShareSessionModal({ session }: { session: Analysis }) {
         setUpload({ phase: 'idle' });
         return;
       }
-      setUpload({ phase: 'error', message: t('theSession.error', { message: e instanceof Error ? e.message : String(e) }) });
+      setUpload({ phase: 'error', message: shareFailure(e) });
     }
   };
 
@@ -416,6 +419,9 @@ function ShareSessionModal({ session }: { session: Analysis }) {
           {checkingRoom && (
             <p class="text-xs text-dim">{t(isScraperServerWarm() ? 'sessions.share.checkingRoom' : 'sessions.share.wakingServer')}</p>
           )}
+          {/* The question failed: the button stays, the server decides at the
+              upload — but the reader knows the room could not be checked. */}
+          {capacity?.status === 'unknown' && <InlineStatus tone="warn">{capacity.reason}</InlineStatus>}
           {neverFits && capacity?.status === 'ok' && capacity.max !== null && (
             <p class="text-xs text-warn">{t('sessions.share.tooBigForServer', { max: formatBytes(capacity.max), needed: formatBytes(needed) })}</p>
           )}        </div>

@@ -3,6 +3,7 @@ import type { SyncedAudio } from './model';
 import { onNetworkChange, onUnmeteredNetwork } from './network';
 import { userKey, type UserKey } from '../userLocalKeys';
 import { bootSettled } from '../bootSettled';
+import { NetworkFailure, isOffline } from '../services/networkRequest';
 
 // ── A module's recordings, on this device and on Drive ───────────────────────
 // Written for the analyser (session/db.ts, where every rule below was learnt,
@@ -142,7 +143,15 @@ export function companionAudio(host: CompanionAudioHost) {
   async function dropSynced(id: string, fileAlreadyGone = false): Promise<void> {
     const entry = await syncedOf(id);
     if (!entry) return;
-    if (!fileAlreadyGone) await (await driveModule()).trashCompanionFile(entry.fileId);
+    // The record goes only once the file is in the trash (2026-12-06):
+    // trashCompanionFile answers false rather than throwing, and that answer
+    // was ignored — the analysis then read « pas sur Drive » while the file was
+    // still there, not even trashed. Interactive: the one caller with a live
+    // file is a confirmed click, owed the reason (hence OrThrow).
+    if (!fileAlreadyGone) {
+      if (isOffline()) throw new NetworkFailure('offline');
+      await (await driveModule()).trashCompanionFileOrThrow(entry.fileId, true);
+    }
     const { mutate } = await storeModule();
     await mutate(user => host.drop(user, [id]));
   }

@@ -1,5 +1,6 @@
 import { loadPopularityDb, savePopularityDb, type PopularityDb } from '../trending/db';
 import { fetchPublishedHistory } from '../trending/publishedHistory';
+import { HttpError, effectiveStatus, fetchWithin, readJson } from './networkRequest';
 
 // ── TheSession popularity history sync ────────────────────────────────────────
 // Ports Program.cs (TheSession_PopularityHistory) to the browser: both
@@ -38,13 +39,18 @@ interface RawTuneEntry {
  *  are actually still PENDING) can't be known until this whole walk finishes
  *  and gets compared against what's already synced (see
  *  syncPopularityHistory). */
+/** Past this, GitHub counts as not answering (2026-12-06): one snapshot is
+ *  about 750 KB, so a minute is room enough, and a stalled one no longer
+ *  holds « Synchronisation » on screen for ever. */
+const GITHUB_TIMEOUT_MS = 60_000;
+
 async function fetchAllCommits(onPage?: (foundSoFar: number) => void): Promise<Commit[]> {
   const commits: Commit[] = [];
   for (let page = 1; ; page++) {
     const url = `${API_BASE}/repos/${OWNER}/${REPO}/commits?path=${encodeURIComponent(FILE_PATH)}&per_page=100&page=${page}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`GitHub commits fetch failed: ${res.status}`);
-    const data = (await res.json()) as Array<{ sha: string; commit: { committer: { date: string } } }>;
+    const res = await fetchWithin(url, GITHUB_TIMEOUT_MS);
+    if (!res.ok) throw new HttpError(effectiveStatus(res), `GitHub commits fetch failed: ${res.status}`);
+    const data = (await readJson(res)) as Array<{ sha: string; commit: { committer: { date: string } } }>;
     if (data.length === 0) break;
     for (const c of data) commits.push({ sha: c.sha, date: c.commit.committer.date });
     onPage?.(commits.length);
@@ -56,9 +62,9 @@ async function fetchAllCommits(onPage?: (foundSoFar: number) => void): Promise<C
 
 async function fetchSnapshot(sha: string): Promise<RawTuneEntry[]> {
   const url = `${RAW_BASE}/${OWNER}/${REPO}/${sha}/${FILE_PATH}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Snapshot fetch failed (${sha}): ${res.status}`);
-  return (await res.json()) as RawTuneEntry[];
+  const res = await fetchWithin(url, GITHUB_TIMEOUT_MS);
+  if (!res.ok) throw new HttpError(effectiveStatus(res), `Snapshot fetch failed (${sha}): ${res.status}`);
+  return (await readJson(res)) as RawTuneEntry[];
 }
 
 /** Appends this snapshot's values to every known tuneId (null if absent this week),
@@ -111,29 +117,46 @@ export async function syncPopularityHistory(onProgress?: (p: SyncProgress) => vo
   }
   const known = new Set(dbState.snapshots);
 
-  const allCommits = await fetchAllCommits(found => onProgress?.({ phase: 'checking', found }));
-  const pending = allCommits.filter(c => !known.has(c.date));
-  if (pending.length === 0) return dbState;
+  try {
+    const allCommits = await fetchAllCommits(found => onProgress?.({ phase: 'checking', found }));
+    const pending = allCommits.filter(c => !known.has(c.date));
+    if (pending.length === 0) return dbState;
 
-  const total = pending.length;
-  let done = 0;
-  onProgress?.({ phase: 'syncing', done, total });
-
-  for (let i = 0; i < pending.length; i += BATCH_SIZE) {
-    const batch = pending.slice(i, i + BATCH_SIZE);
-    const snapshots = await Promise.all(batch.map(c => fetchSnapshot(c.sha)));
-    for (let j = 0; j < batch.length; j++) {
-      applySnapshot(dbState, batch[j]!.date, snapshots[j]!);
-    }
-    done += batch.length;
+    const total = pending.length;
+    let done = 0;
     onProgress?.({ phase: 'syncing', done, total });
 
-    const batchIndex = Math.floor(i / BATCH_SIZE);
-    if ((batchIndex + 1) % CHECKPOINT_EVERY_N_BATCHES === 0) {
-      await savePopularityDb(dbState);
+    for (let i = 0; i < pending.length; i += BATCH_SIZE) {
+      const batch = pending.slice(i, i + BATCH_SIZE);
+      const snapshots = await Promise.all(batch.map(c => fetchSnapshot(c.sha)));
+      for (let j = 0; j < batch.length; j++) {
+        applySnapshot(dbState, batch[j]!.date, snapshots[j]!);
+      }
+      done += batch.length;
+      onProgress?.({ phase: 'syncing', done, total });
+
+      const batchIndex = Math.floor(i / BATCH_SIZE);
+      if ((batchIndex + 1) % CHECKPOINT_EVERY_N_BATCHES === 0) {
+        await savePopularityDb(dbState);
+      }
     }
+  } catch (e) {
+    // GitHub failing (its limit is per Wi-Fi network) hid the history this
+    // device already had (the user, 2026-12-06: show it, with a warning). What
+    // was walked so far is kept too: every week applied is a whole week.
+    if (dbState.snapshots.length === 0) throw e;
+    await savePopularityDb(dbState).catch(() => { /* kept in memory for this visit */ });
+    throw new TrendingUpdateFailed(dbState, e);
   }
 
   await savePopularityDb(dbState);
   return dbState;
+}
+
+/** The update failed, but there is history to show: `db`, as far as it goes. */
+export class TrendingUpdateFailed extends Error {
+  constructor(readonly db: PopularityDb, cause: unknown) {
+    super('trending_update_failed', { cause });
+    this.name = 'TrendingUpdateFailed';
+  }
 }

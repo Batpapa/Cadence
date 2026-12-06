@@ -11,6 +11,9 @@ import { showDeckChoiceModal, decksContainingCard, isInEveryDeck, deckAddIcon } 
 import { mutateWithRule } from '../../services/attachmentStore';
 import { getContext } from '../../store';
 import { hasLibrary } from '../../services/pageMode';
+import { alertModal } from '../../components/modal';
+import { describeFailure, HttpError } from '../../services/networkRequest';
+import { TuneUnavailableError } from '../../services/tuneFetchError';
 
 // Out of sessionUiShared.tsx since 2026-11-26.
 
@@ -79,8 +82,16 @@ export function TuneDeckButton({ tuneId, ctx, getPinnedDeckIds, onCardAdded, car
       let card: Card;
       try {
         card = tuneResultToCard(await fetchTuneById(Number(tuneId)));
-      } catch {
+      } catch (e) {
         setBusy(false);   // nothing was fetched, so nothing is asked and nothing is written
+        // Said (2026-12-06): this used to end in silence, the button turning
+        // back as if nothing had been pressed — offline above all. A dialog:
+        // a 24 px button in a row has nowhere to say it, and it was pressed.
+        // A 404: a tune since taken off TheSession, still in this device's index.
+        alertModal(t('sessions.addCard.failed.title'), e instanceof TuneUnavailableError
+          ? t('theSession.id.unavailable')
+          : e instanceof HttpError && e.status === 404 ? t('theSession.id.notFound')
+          : describeFailure(e, message => t('theSession.error', { message })));
         return;
       }
       setBusy(false);

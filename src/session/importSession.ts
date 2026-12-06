@@ -2,6 +2,7 @@ import { WakeLockManager } from '../services/wakeLock';
 import { createFileSource } from './audio/sources';
 import type { PcmSource } from './audio/sources';
 import { RecognitionClient } from './recognitionClient';
+import { describeFailure } from '../services/networkRequest';
 import { saveSessionMeta, saveSessionAudio } from './db';
 import { keepRecordings } from './keepRecordings';
 import { ANALYSIS_SAMPLE_RATE, FF_PCM_WINDOW, HOP_S_IMPORT, IMPORT_MIN_S } from './sessionConfig';
@@ -75,6 +76,8 @@ export interface ImportProgress {
 export interface ImportSessionCallbacks {
   onPhase?: (phase: ImportPhase) => void;
   onIndexProgress?: (steps: IndexProgress[]) => void;
+  /** RecognitionClient's, passed on — also kept in `cardsUnreachable`. */
+  onCardsUnreachable?: (count: number) => void;
   onProgress?: (p: ImportProgress) => void;
   onDetections?: (events: DetectionEvent[], all: Detection[]) => void;
   /** The end of the analysis, past the recognition: the tunes still being
@@ -118,6 +121,10 @@ export class ImportSession {
    *  real content; used as a floor for the persisted session duration so a
    *  long recording never gets saved shorter than what was actually analyzed. */
   private analyzedDurationS = 0;
+  /** Cards this recognition went without, their ABC on Drive out of reach
+   *  (2026-12-06). Kept here for a screen reopened after it was said: the
+   *  callback fires once, when the cards are read. */
+  cardsUnreachable = 0;
 
   readonly sessionId: string;
   /** Editable during analysis (renderImportAnalysis title input) — same field save() persists under. */
@@ -195,6 +202,7 @@ export class ImportSession {
       this.setPhase('initializing');
       this.recognition = new RecognitionClient(ANALYSIS_SAMPLE_RATE, {
         onIndexProgress: p => this.cb.onIndexProgress?.(p),
+        onCardsUnreachable: count => { this.cardsUnreachable = count; this.cb.onCardsUnreachable?.(count); },
         onWindow: result => this.onWindow(result),
         onDetections: events => this.applyEvents(events),
         onError: message => this.cb.onError?.(message),
@@ -258,7 +266,8 @@ export class ImportSession {
       return await this.save();
     } catch (err) {
       this.setPhase('error');
-      this.cb.onError?.(String(err));
+      // The network in its words (2026-12-06); anything else as before.
+      this.cb.onError?.(describeFailure(err, words => words));
       throw err;
     } finally {
       this.wakeLock.stop();

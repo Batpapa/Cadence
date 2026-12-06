@@ -1,4 +1,5 @@
-import type { FFWorkerRequest, FFWorkerResponse } from './recognition/ffWorker';
+import type { FFWorkerRequest, FFWorkerResponse, WorkerNetworkFailure } from './recognition/ffWorker';
+import { describeFailure, HttpError, NetworkFailure, RequestTimeoutError } from '../services/networkRequest';
 import { noteTuneIndexCached, type IndexProgress } from './recognition/indexStore';
 import type { WindowResult, DetectionEvent } from './model';
 import type { TempoReading } from './liveTempo';
@@ -22,8 +23,9 @@ export interface RecognitionSources {
    *  (set_source_order). */
   sourceOrder: string[];
   /** The tune cards' versions — called only when `cards` is on. `onRead`:
-   *  after each file or link read, `done` of `total`. */
-  gatherCards: (onRead?: (done: number, total: number) => void) => Promise<CardIndexTune[]>;
+   *  after each file or link read, `done` of `total`. `onUnreachable`: once
+   *  read, how many cards were left out because Drive could not be reached. */
+  gatherCards: (onRead?: (done: number, total: number) => void, onUnreachable?: (count: number) => void) => Promise<CardIndexTune[]>;
 }
 
 let recognitionSources: (() => RecognitionSources) | null = null;
@@ -39,6 +41,9 @@ export interface RecognitionCallbacks {
   /** What the start is doing, one step per thing under way at once: the
    *  worker's (engine, index), and beside it the page reading the cards. */
   onIndexProgress?: (steps: IndexProgress[]) => void;
+  /** Once the cards are read: how many were left out of this recognition
+   *  because their ABC is on Drive, out of reach (0 when none). */
+  onCardsUnreachable?: (count: number) => void;
   onWindow?: (result: WindowResult, abc: string | null) => void;
   onDetections?: (events: DetectionEvent[]) => void;
   onError?: (message: string) => void;
@@ -56,6 +61,15 @@ export interface RecognitionOptions {
   /** Follow the tempo of the audio too (liveTempo.ts): a reading a second of
    *  signal, through `onTempo`. */
   tempo?: boolean;
+}
+
+/** The worker's failure as an error of this page: typed again when it was the
+ *  network's (the index download), so that it is worded like any other. */
+function workerFailure(message: string, network: WorkerNetworkFailure | undefined): Error {
+  if (network?.kind === 'timeout') return new RequestTimeoutError(message);
+  if (network?.kind === 'unreachable') return new NetworkFailure(message);
+  if (network?.kind === 'http') return new HttpError(network.status, message);
+  return new Error(message);
 }
 
 export class RecognitionClient implements RecognitionSink {
@@ -117,7 +131,14 @@ export class RecognitionClient implements RecognitionSink {
         // The worker cannot write to the page console usefully on its own (its
         // lines land in a separate context), so it ships them here.
         case 'debug':         console.log(`[live] worker: ${msg.line}`); break;
-        case 'error':         this.cb.onError?.(msg.message); rejectReady(new Error(msg.message)); break;
+        case 'error': {
+          // The network's failures, typed again and said in words (2026-12-06):
+          // « TypeError: Failed to fetch » used to be the status line.
+          const err = workerFailure(msg.message, msg.network);
+          this.cb.onError?.(describeFailure(err, words => words));
+          rejectReady(err);
+          break;
+        }
       }
     };
 
@@ -144,7 +165,7 @@ export class RecognitionClient implements RecognitionSink {
         saidAt = Date.now();
         this.sayInit();
       };
-      void sources.gatherCards(onRead).catch((e: unknown) => { console.warn('[recognition] cards not gathered', e); return []; })
+      void sources.gatherCards(onRead, count => this.cb.onCardsUnreachable?.(count)).catch((e: unknown) => { console.warn('[recognition] cards not gathered', e); return []; })
         .then(tunes => this.send({ type: 'cards', tunes }));
     }
   }

@@ -17,6 +17,20 @@ vi.mock('../../services/abcLink', () => ({
   },
   peekAbcLink: () => undefined,
 }));
+// A file kept out of the state: on this device (`held`), else on a Drive out
+// of reach.
+const held = new Map<string, string>();
+vi.mock('../../services/attachmentStore', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../services/attachmentStore')>();
+  return {
+    ...real,
+    attachmentBlob: async (f: { external: { id: string } }) => {
+      const text = held.get(f.external.id);
+      if (text === undefined) throw new real.AttachmentNotHere(f as never, 'offline');
+      return new Blob([text]);
+    },
+  };
+});
 
 const { cardIndexTunes, installCardRecognition } = await import('./cardIndexSource');
 const { getSettingAbcMetaSync } = await import('./indexStore');
@@ -29,7 +43,10 @@ const tuneCard = (guid: string, attachments: Card['content']['attachments'], typ
   ({ id: guid, guid, name: guid, defaultImportance: 1, tags: [], type, content: { notes: '', attachments } });
 const file = (text: string) => ({ type: 'file' as const, name: 'a.abc', mimeType: 'text/vnd.abc', data: btoa(text) });
 
-beforeEach(() => { kv.clear(); online.clear(); });
+const externalFile = (id: string) =>
+  ({ type: 'file' as const, name: 'a.abc', mimeType: 'text/vnd.abc', data: '', external: { id, bytes: 1, driveFileId: 'd-' + id } });
+
+beforeEach(() => { kv.clear(); online.clear(); held.clear(); });
 
 describe('cardIndexTunes', () => {
   it('reads attached and linked scores of tune cards only', async () => {
@@ -60,6 +77,20 @@ describe('cardIndexTunes', () => {
     await cardIndexTunes({ b: tuneCard('b', [link('https://x.org/b.abc')]) });
     await cardIndexTunes({ a: tuneCard('a', [file(TUNE('A'))]) });
     expect(kv.get('cardLinkAbc')).toEqual({});
+  });
+
+  // Said, not dropped in silence (2026-12-06): the screen shows how many.
+  it('counts the cards whose ABC is on a Drive out of reach, and leaves them out', async () => {
+    held.set('here', TUNE('H'));
+    let unreachable: number | null = null;
+    const tunes = await cardIndexTunes({
+      h: tuneCard('h', [externalFile('here')]),
+      o: tuneCard('o', [externalFile('gone1'), externalFile('gone2')]),
+      // One file out of reach, the other here: still recognised, not counted.
+      m: tuneCard('m', [externalFile('gone3'), file(TUNE('M'))]),
+    }, undefined, n => { unreachable = n; });
+    expect(tunes.map(t => t.guid).sort()).toEqual(['h', 'm']);
+    expect(unreachable).toBe(1);
   });
 });
 

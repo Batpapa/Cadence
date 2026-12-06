@@ -5,6 +5,7 @@ import { theSessionKeyToAbc, findSettingInScore } from '../../services/theSessio
 import { cardScoreIndex, decodeAbc, isAbcFile, isAbcLink, splitAbcTunes, buildHeardSetAbc, tunesetAbcFileName } from '../../services/abcService';
 import { fetchAbcLink, peekAbcLink } from '../../services/abcLink';
 import { hydratedEntry } from '../../services/attachmentStore';
+import { showResolveFailure } from '../../components/resolveFailure';
 import { getAttachmentBlob } from '../../services/attachmentDb';
 import { arrayBufferToBase64 } from '../../services/fileTransfer';
 import { showPreviewModal } from '../../components/fileViewer';
@@ -268,7 +269,7 @@ async function cardScorePreview(settingId: string, givenCardId: string | undefin
     const att = getContext().user.cards[cardId]?.content.attachments[at];
     if (att?.type !== 'file') return;
     let shown: FileEntry;
-    try { shown = await hydratedEntry(att, true); } catch { return; }
+    try { shown = await hydratedEntry(att, true); } catch (e) { showResolveFailure(e, att.name); return; }
     show(shown, at, version, att.preferredIndex, true, carry);
   };
   return () => show(entry, target.attachmentIndex, target.blockIndex, target.preferredIndex, false);

@@ -13,6 +13,7 @@ import { appState } from '../store';
 import { hydratedEntry } from '../services/attachmentStore';
 import { MusicNoteIcon, ExpandIcon, PlayIcon, StopIcon } from './icons';
 import { t } from '../services/i18nService';
+import { isOffline } from '../services/networkRequest';
 import { unlockAbcjsAudio } from '../services/audioSession';
 import { abcjsVolumeMultiplier } from '../services/playbackVolume';
 
@@ -246,7 +247,9 @@ export function IncipitRow({ card, where, onOpenScore, class: className = '' }: 
       {scores.map(s => s.abc === false
         // It has a score; this device just cannot produce it. Said plainly,
         // rather than drawing one tune fewer and letting the row lie.
-        ? <p key={s.key} class="text-xs text-dim py-1">{t('card.incipit.unavailable')}</p>
+        // Offline said as such (2026-12-06): a score in a link, or kept on
+        // Drive, that the connection is all that stands between.
+        ? <p key={s.key} class="text-xs text-dim py-1">{t(isOffline() ? 'card.incipit.offline' : 'card.incipit.unavailable')}</p>
         : <Incipit key={s.key} abc={s.abc} mode={mode} />)}
     </div>
   );

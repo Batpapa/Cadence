@@ -20,8 +20,12 @@ import { sessionRecordingSignal } from '../session/ui/sessionStore';
 import { softKeyboardOpen } from '../services/softKeyboard';
 import { navLabels } from '../services/userService';
 import {
-  isDriveFeatureEnabled, getDriveStatus, onStatusChange, manualSync, type DriveStatus,
+  isDriveFeatureEnabled, getDriveStatus, onStatusChange, hasUnpushedChanges, driveSyncScheduled, type DriveStatus,
 } from '../services/driveService';
+import { isOffline } from '../services/networkRequest';
+import { attachmentBacklog } from '../services/attachmentStore';
+import { syncFromClick } from './syncFromClick';
+import { formatBytes } from '../utils';
 import {
   HomeIcon, LibraryIcon, SearchIcon, HelpIcon, SettingsIcon, ModulesIcon,
   CloudUpIcon, ChevronDownIcon, CheckIcon, PanelLeftIcon, CadenceLogo,
@@ -265,18 +269,63 @@ const SYNC_TITLE: Record<DriveStatus, string> = {
   connecting:   '',
 };
 
+
+/** One line of the cloud's title for the attachments waiting for Drive, or
+ *  nothing when none wait (2026-12-06). */
+function backlogTitle(b: { count: number; bytes: number; failed: boolean; needsToken: boolean } | null): string {
+  if (!b?.count) return '';
+  const vars = { n: b.count, size: formatBytes(b.bytes) };
+  if (b.needsToken) return t(b.count === 1 ? 'sidebar.sync.attachmentsNeedToken' : 'sidebar.sync.attachmentsNeedTokenPlural', vars);
+  if (isOffline()) return t(b.count === 1 ? 'sidebar.sync.attachmentsOffline' : 'sidebar.sync.attachmentsOfflinePlural', vars);
+  if (b.failed) return t(b.count === 1 ? 'sidebar.sync.attachmentsFailed' : 'sidebar.sync.attachmentsFailedPlural', vars);
+  return t(b.count === 1 ? 'sidebar.sync.attachments' : 'sidebar.sync.attachmentsPlural', vars);
+}
+
 function SyncBtn({ status, icon }: { status: DriveStatus; icon: number }) {
+  // The attachments waiting for Drive count too (2026-12-06, the user): the
+  // cloud takes the worse of the two. Theirs: gold while they wait, red when
+  // sending them failed (gold again offline, where failing is expected) or
+  // when they wait for a token (nothing sends them before a click).
+  // GOLD MEANS A SEND IS ON ITS WAY, and only that (the user, 2026-12-06).
+  const backlog = attachmentBacklog.value;
+  // Offline and back change the colour and the title: redrawn on both.
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const again = () => redraw(n => n + 1);
+    window.addEventListener('online', again);
+    window.addEventListener('offline', again);
+    return () => { window.removeEventListener('online', again); window.removeEventListener('offline', again); };
+  }, []);
+  const offline = isOffline();
+  const waiting = status === 'connected' && !!backlog?.count;
+  // Offline, a sync that failed with its automatic retry armed IS a send on its
+  // way, the network permitting (the tester, 2026-12-06: an edit made offline
+  // turned the cloud red « Erreur de sync »): gold, said as offline. Red when
+  // nothing is scheduled — a boot read that failed, a token to ask for.
+  const offlineWaiting = offline && status === 'error' && driveSyncScheduled() && hasUnpushedChanges();
+  const offlineData = offline && (status === 'pending' || offlineWaiting);
+  const data: DriveStatus = offlineWaiting ? 'pending' : status;
+  const backlogRed = !!backlog?.count && (backlog.needsToken || (backlog.failed && !offline));
+  // The worse of the two: red attachments over gold or green data (the tester:
+  // pending data hid a failed upload behind gold); waiting ones over green.
+  const shown: DriveStatus = backlogRed && (data === 'connected' || data === 'pending') ? 'error'
+    : waiting ? 'pending' : data;
   const cls =
-    status === 'pending'   ? 'text-gold cursor-pointer' :
-    status === 'syncing'   ? 'text-accent animate-pulse cursor-default' :
-    status === 'connected' ? 'text-success cursor-default' :
-                             'text-danger cursor-pointer';
-  const clickable = status === 'pending' || status === 'error';
+    shown === 'pending'   ? 'text-gold cursor-pointer' :
+    shown === 'syncing'   ? 'text-accent animate-pulse cursor-default' :
+    shown === 'connected' ? 'text-success cursor-default' :
+                            'text-danger cursor-pointer';
+  const clickable = shown === 'pending' || shown === 'error';
+  const dataTitle = offlineData ? t('sidebar.sync.offline')
+    : offline && status === 'error' ? t('sidebar.sync.offlineError')
+    : offline && status === 'connected' && !waiting ? t('sidebar.sync.connectedOffline')
+    : waiting ? '' : t(SYNC_TITLE[status] as Parameters<typeof t>[0]);
+  const title = [dataTitle, backlogTitle(backlog)].filter(Boolean).join('\n');
   return (
     <button
       class={`hdr-btn ${cls}`}
-      title={t(SYNC_TITLE[status] as Parameters<typeof t>[0])}
-      onClick={clickable ? () => void manualSync() : undefined}
+      title={title}
+      onClick={clickable ? () => void syncFromClick() : undefined}
     >
       <CloudUpIcon size={icon} />
     </button>

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { TrashIcon, NotesIcon, MoreHorizontalIcon, CloudUpIcon } from '../../components/icons';
 import type { AutoUploadState } from '../companionAudio';
-import { IconButton } from '../../components/ui';
+import { IconButton, InlineStatus } from '../../components/ui';
 import { confirmModal } from '../../components/modal';
 import { useContextMenu, type ContextMenuEntry } from '../../components/contextMenu';
 import type { IndexProgress } from '../recognition/indexStore';
@@ -137,6 +137,18 @@ export const BUCKET_TEXT: Record<Detection['bucket'], string> = {
   medium: 'text-warn',
   low: 'text-dim',
 };
+
+/** The cards a recognition went without, their ABC on Drive out of reach
+ *  (cardIndexSource.ts) — a background step, so a line that stays, never a
+ *  dialog (2026-12-06). Nothing when none. */
+export function CardsUnreachableLine({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <InlineStatus tone="warn" class="mt-2 justify-center">
+      {count === 1 ? t('sessions.recognition.cardsUnreachable') : t('sessions.recognition.cardsUnreachablePlural', { count })}
+    </InlineStatus>
+  );
+}
 
 /** One line per step under way (recognitionClient.ts), for a
  *  `whitespace-pre-line` status. */

@@ -1,5 +1,6 @@
 import type { AppContext } from '../../types';
 import { t } from '../../services/i18nService';
+import { describeFailure } from '../../services/networkRequest';
 import { formatBytes } from '../../utils';
 import { isMobileDevice, isAppleTouchDevice } from '../../services/device';
 import { showModal, closeModal, alertModal, MODAL_W } from '../../components/modal';
@@ -19,7 +20,7 @@ import { type Analysis } from '../model';
 import { appState } from '../../store';
 import { nameTemplateSetting, launchNameTemplate } from '../sessionNaming';
 import {
-  activeLive, activeImport, setActiveLive, setActiveImport,
+  activeLive, activeImport, setActiveLive, setActiveImport, liveStartFailed,
   lastImportDump, importStarting, importPlaybackWarn,
 } from './sessionStore';
 import { registerCardPanel } from '../../services/cardPanels';
@@ -87,7 +88,7 @@ export async function startImport(ctx: AppContext, file: File, folderId: string 
   } catch (err) {
     // preflight probes the file and loads the streaming decoder; anything it
     // throws used to escape into a floating rejection nobody ever saw.
-    alertModal(t('sessions.import'), String(err));
+    alertModal(t('sessions.import'), describeFailure(err, words => words));
   } finally {
     importStarting.value = false;
   }
@@ -305,7 +306,9 @@ async function finishImportRun(
       if (wholeFileWarning) showWholeFileFailure(wholeFileWarning);
       else alertModal(t('sessions.import'), t('sessions.cantDecode'));
     } else {
-      alertModal(t('sessions.import'), msg);
+      // The network in its words (2026-12-06: the index that could not be
+      // downloaded read « Error: TypeError: Failed to fetch »).
+      alertModal(t('sessions.import'), describeFailure(err, words => words));
     }
     onCancelledOrError();
   }
@@ -367,9 +370,9 @@ export function startLiveSession(ctx: AppContext, kind: LiveSourceKind = 'mic', 
     const name = err instanceof Error ? err.name : '';
 
     // Dismissing the browser's share picker is a decision, not a failure:
-    // straight back to the library with nothing said. (The microphone keeps
-    // its old behaviour — a denied mic permission is worth a message, and it
-    // already gets one on the live screen.)
+    // straight back to the library with nothing said. (A denied microphone is
+    // worth a message, and gets one on the live screen: LiveSession keeps it
+    // in `lastError` for a screen that listens only after the failure.)
     if (kind === 'device' && (name === 'NotAllowedError' || name === 'AbortError' || name === 'NotFoundError')) {
       setActiveLive(null);
       return;
@@ -391,7 +394,10 @@ export function startLiveSession(ctx: AppContext, kind: LiveSourceKind = 'mic', 
       alertModal(t('sessions.source'), t('sessions.source.device.unsupportedApp'));
       return;
     }
-    /* anything else: surfaced via the onError callback, as before */
+    // Anything else: said on the live screen (onError, or LiveSession.lastError
+    // for a screen that listens after the failure). It stays for that, but
+    // nothing records any more.
+    liveStartFailed();
   });
 }
 

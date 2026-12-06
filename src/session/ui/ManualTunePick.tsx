@@ -13,7 +13,8 @@ import { tuneName } from './tuneNames';
 import type { Card } from '../../types';
 import { fetchTuneById, searchTunes, tuneTypeToMeter, type TuneResult } from '../../services/theSessionService';
 import { TuneUnavailableError } from '../../services/tuneFetchError';
-import { ensureTuneSearchIndex, searchLocalTuneIndex } from '../../services/tuneNameIndexService';
+import { ensureTuneSearchIndex, searchLocalTuneIndex, aliasesUnavailable } from '../../services/tuneNameIndexService';
+import { HttpError, describeFailure } from '../../services/networkRequest';
 import { PlusIcon } from '../../components/icons';
 import { InlineStatus } from '../../components/ui';
 import { useDebounce, useLatestOnly } from '../../components/lookupHooks';
@@ -230,8 +231,8 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
    *  tune, or anything else — the network, most of the time — in its own words. */
   const describeError = (e: unknown): string =>
     e instanceof TuneUnavailableError ? t('theSession.id.unavailable')
-      : e instanceof Error && /: 404$/.test(e.message) ? t('theSession.id.notFound')
-      : t('theSession.error', { message: e instanceof Error ? e.message : String(e) });
+      : e instanceof HttpError && e.status === 404 ? t('theSession.id.notFound')
+      : describeFailure(e, message => t('theSession.error', { message }));
 
   /** TheSession's tune `id`, fetched: true once reported, else the failure in
    *  words — or null when a later keystroke made the answer moot. */
@@ -315,13 +316,14 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
         }
         if (!fresh()) return;
         lists.set('thesession', tunes);
-        setStatus(show() ? '' : t('theSession.noResults'));
+        // Nothing, and the aliases could not be searched: said (2026-12-06).
+        setStatus(show() ? '' : t(aliasesUnavailable() ? 'theSession.noResultsNoAliases' : 'theSession.noResults'));
       } catch (e) {
         if (!fresh()) return;
         // TheSession unreachable: the cards still stand, wherever they rank.
         lists.set('thesession', []);
         show();
-        setStatus(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }), true);
+        setStatus(describeFailure(e, message => t('theSession.error', { message })), true);
       }
     }, 300);
   };

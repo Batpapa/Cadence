@@ -11,7 +11,7 @@ import { focusIfDesktop } from '../services/device';
 import { addTouchDragSupport } from '../components/touchDrag';
 import { TrashIcon, ExternalLinkIcon, iconElement, TuneIcon, TuneSetIcon, PencilIcon, PlusIcon, GearIcon, DeckAddIcon, ChevronDownIcon, LinkIcon } from '../components/icons';
 import { IconButton, Metric, EmptyState } from '../components/ui';
-import { confirmModal, showModal, closeModal } from '../components/modal';
+import { confirmModal, showModal, closeModal, alertModal } from '../components/modal';
 import { AttachmentList, CardRefList, showCardPicker, cardToRef, openCardScore, hasScore,
   type AttachmentListOptions } from '../components/attachmentList';
 import { decksContainingCard, deckPath } from '../services/deckService';
@@ -32,7 +32,9 @@ import { showAliasModal } from '../components/aliasModal';
 import { cardAliases } from '../services/aliasService';
 import { removeCards } from '../services/cardService';
 import { cardPanels } from '../services/cardPanels';
-import { lookupItiMapping } from '../services/itiMappingService';
+import { lookupItiMapping, ItiMappingUnavailable } from '../services/itiMappingService';
+import { failureCause, HttpError } from '../services/networkRequest';
+import { TuneUnavailableError } from '../services/tuneFetchError';
 import type { ItiMappingEntry } from '../services/itiMappingDb';
 import { useContextMenu, type ContextMenuItem } from '../components/contextMenu';
 import { t } from '../services/i18nService';
@@ -253,7 +255,7 @@ async function refreshSetTunes(cardId: string, externalId: string | undefined): 
       existing.tunes = setCard.tunes;
     });
   } catch (e) {
-    showContextMenuError(t('card.contextMenu.refreshSetError', { message: e instanceof Error ? e.message : String(e) }));
+    showContextMenuError(t('card.contextMenu.refreshSetError', { message: messageOf(e) }));
   }
 }
 
@@ -289,6 +291,15 @@ function showTypeLockedModal(sets: Card[]): void {
   showModal(t('card.type.lockedTitle'), body, []);
 }
 
+/** A failure's words for the « …: {message} » errors below: the network as
+ *  « hors connexion », not a browser's raw « Failed to fetch » (2026-12-06). */
+const messageOf = (e: unknown): string =>
+  // TheSession's own two verdicts in words (the tester, 2026-12-06: a 451 read
+  // in English, a 404 as « réponse inattendue du serveur »).
+  e instanceof TuneUnavailableError ? t('card.contextMenu.causeUnavailable')
+  : e instanceof HttpError && e.status === 404 ? t('card.contextMenu.causeNotFound')
+  : failureCause(e);
+
 /** Re-fetches the tune and applies one field back onto the card. The field
  *  itself is decided by `apply` (see theSessionService), so the card page and
  *  the library's bulk refresh share the same rules. */
@@ -305,7 +316,7 @@ async function refreshFromTheSession(
       apply(card, tune);
     });
   } catch (e) {
-    showContextMenuError(t(errorKey, { message: e instanceof Error ? e.message : String(e) }));
+    showContextMenuError(t(errorKey, { message: messageOf(e) }));
   }
 }
 
@@ -320,7 +331,7 @@ async function migrateCardToTheSession(cardId: string, sessionId: number): Promi
       applyTheSessionMigration(existing, tune);
     });
   } catch (e) {
-    showContextMenuError(t('card.contextMenu.migrateError', { message: e instanceof Error ? e.message : String(e) }));
+    showContextMenuError(t('card.contextMenu.migrateError', { message: messageOf(e) }));
   }
 }
 
@@ -495,7 +506,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
   // conditional returns" rule the rest of this component already follows.
   const source = externalSourceLink(card?.externalId);
 
-  const [itiMapping, setItiMapping] = useState<ItiMappingEntry | null | undefined>(undefined);
+  const [itiMapping, setItiMapping] = useState<ItiMappingEntry | null | ItiMappingUnavailable | undefined>(undefined);
   useEffect(() => {
     setItiMapping(undefined);
     if (source?.source !== 'irishtuneinfo' || !card?.externalId) return;
@@ -533,14 +544,28 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
       ]
     : [
         { label: t('card.contextMenu.browse'), onClick: () => window.open(source.url, '_blank', 'noopener') },
+        // Offered when the catalogue could not be checked too (2026-12-06):
+        // unknown is not « no equivalent », and the click asks again.
         ...(itiMapping ? [{
           label: t('card.contextMenu.migrate'),
-          onClick: () => {
+          onClick: () => void (async () => {
+            let mapping: ItiMappingEntry | ItiMappingUnavailable | null = itiMapping;
+            if (mapping instanceof ItiMappingUnavailable) {
+              const itiId = parseInt(card?.externalId?.slice('irishtuneinfo:'.length) ?? '', 10);
+              mapping = isNaN(itiId) ? null : await lookupItiMapping(itiId);
+              setItiMapping(mapping);
+              if (mapping === null) { alertModal(t('card.contextMenu.migrate'), t('card.contextMenu.migrateNone')); return; }
+              if (mapping instanceof ItiMappingUnavailable) {
+                alertModal(t('card.contextMenu.migrate'), t('card.contextMenu.migrateUnchecked', { cause: failureCause(mapping.cause) }));
+                return;
+              }
+            }
+            const entry = mapping;
             // The TheSession version of this tune is already a card here.
             // Migrating would leave two cards claiming the same externalId, so
             // it does not happen — and the same dialog the library's bulk
             // migration ends on says why, and offers the same way out.
-            const twin = findByExternalId(`thesession:${itiMapping.sessionId}`, user.cards);
+            const twin = findByExternalId(`thesession:${entry.sessionId}`, user.cards);
             if (card && twin && twin.id !== cardId) {
               showDuplicateCardsModal([card], {
                 // No `onPick`, so nothing is listed: the only card concerned is
@@ -555,12 +580,12 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
               t('card.contextMenu.migrateConfirmTitle'),
               t('card.contextMenu.migrateConfirmMessage'),
               t('card.contextMenu.migrate'),
-              () => { void migrateCardToTheSession(cardId, itiMapping.sessionId); },
+              () => { void migrateCardToTheSession(cardId, entry.sessionId); },
               // Replaces the content, but keeps the card, its decks and its
               // history: an accent answer, not the red of a deletion.
               { destructive: false },
             );
-          },
+          })(),
         }] : []),
       ];
   const { menu: pinContextMenu, triggerProps: pinTriggerProps } = useContextMenu(menuItems);

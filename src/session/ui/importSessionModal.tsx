@@ -5,6 +5,7 @@ import { focusIfDesktop, ownFormatAccept } from '../../services/device';
 import { showModal, closeModal, renderModalBody, alertModal, MODAL_W } from '../../components/modal';
 import { ChoiceCard as UiChoiceCard, InlineStatus } from '../../components/ui';
 import { importSharedSession, importSessionFile } from '../../services/sessionShareService';
+import { shareFailure } from '../../services/shareService';
 import { type Analysis } from '../model';
 import { keepRecordings } from '../keepRecordings';
 import { ArrowRightIcon } from '../../components/icons';
@@ -57,7 +58,7 @@ function KeyEntryStep({ withAudio, onImported }: { withAudio: boolean; onImporte
       closeModal();
       onImported(session);
     }).catch(e => {
-      setStatus(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }));
+      setStatus(shareFailure(e));
       setFailed(true);
       setImporting(false);
     });
@@ -80,9 +81,10 @@ function KeyEntryStep({ withAudio, onImported }: { withAudio: boolean; onImporte
           {t('newCard.share.importBtn')}
         </button>
       </div>
-      {failed
-        ? <InlineStatus tone="error" class="min-h-[1.25rem]">{status}</InlineStatus>
-        : <p class="text-xs text-muted min-h-[1.25rem]">{status}</p>}
+      {/* No line kept for it while it says nothing (the user, 2026-12-06). */}
+      {status && (failed
+        ? <InlineStatus tone="error">{status}</InlineStatus>
+        : <p class="text-xs text-muted">{status}</p>)}
     </>
   );
 }

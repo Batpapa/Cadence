@@ -223,7 +223,9 @@ async function downloadBehindOverlay(deployed: DeployedBundle, base: string, roo
   });
   const detail = setTimeout(() => overlay.detail(), DETAIL_AFTER_MS);
   try {
-    return await Promise.race([downloadDeployed(deployed, base).catch(() => null), skipped]);
+    // Logged, nothing shown (the user, 2026-12-06): the app starts on the
+    // version it has, and a failure no longer leaves no trace at all.
+    return await Promise.race([downloadDeployed(deployed, base).catch((e: unknown) => { console.warn('[ota] download failed', e); return null; }), skipped]);
   } finally {
     clearTimeout(detail);
     void listener.remove();

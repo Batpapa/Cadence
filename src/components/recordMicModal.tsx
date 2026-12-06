@@ -97,6 +97,10 @@ export class Take {
       // Safari says SecurityError where the others say NotAllowedError.
       this.error.value = name === 'NotAllowedError' || name === 'SecurityError'
         ? t('fileViewer.record.error.denied')
+        // No microphone at all, in words rather than « Requested device not found ».
+        : name === 'NotFoundError' ? t('sessions.micMissing')
+        : name === 'NotReadableError' ? t('sessions.micBusy')
+        : name === 'NotSupportedError' || name === 'OverconstrainedError' ? t('sessions.micUnavailable')
         : t('fileViewer.record.error.mic', { message: err instanceof Error ? err.message || err.name : String(err) });
       this.phase.value = 'idle';
     });

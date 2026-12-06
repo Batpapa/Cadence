@@ -3,8 +3,9 @@ import { generateId } from '../utils';
 import { arrayBufferToBase64 } from './fileTransfer';
 import { normalizeDisplayName } from './tuneDisplayName';
 import { sourceAliases } from './aliasService';
-import { withTuneIdentity } from './tuneFetchError';
-import { SCRAPER_BASE as BASE, markScraperServerWarm } from './scraperServerStatus';
+import { withTuneIdentity, skippableTune, TuneUnavailableError, type SkippedTune } from './tuneFetchError';
+import { SCRAPER_BASE as BASE, SCRAPER_WAKE_MS, markScraperServerWarm } from './scraperServerStatus';
+import { HttpError, NetworkFailure, fetchWithin, readJson } from './networkRequest';
 import { CARD_TYPE_TUNE } from './cardTypeService';
 import { keyTag, typeTag } from './tagGroups';
 export { isScraperServerWarm as isServerWarm } from './scraperServerStatus';
@@ -62,17 +63,17 @@ interface RawPlaylistResponse { username: string; tunes: RawPlaylistTune[] }
 /** Reads the scraper's `{ error, message }` JSON error body, falling back to a generic message + status code. */
 async function errorMessage(res: Response, fallback: string): Promise<string> {
   try {
-    const body = (await res.json()) as { error?: string; message?: string };
+    const body = (await readJson(res)) as { error?: string; message?: string };
     if (body?.message) return body.error ? `${body.error}: ${body.message}` : body.message;
   } catch { /* not JSON or empty body */ }
   return `${fallback}: ${res.status}`;
 }
 
 export async function searchTunes(term: string): Promise<TuneSearchResult[]> {
-  const res = await fetch(`${BASE}/search?term=${encodeURIComponent(term)}`);
-  if (!res.ok) throw new Error(await errorMessage(res, 'IrishTuneInfo search failed'));
+  const res = await fetchWithin(`${BASE}/search?term=${encodeURIComponent(term)}`, SCRAPER_WAKE_MS);
+  if (!res.ok) throw new HttpError(res.status, await errorMessage(res, 'IrishTuneInfo search failed'));
   markScraperServerWarm();
-  const data = (await res.json()) as RawSearchResponse;
+  const data = (await readJson(res)) as RawSearchResponse;
   return (data.results ?? []).map(r => ({ id: r.id, name: r.title, rhythm: r.rhythm, key: r.key }));
 }
 
@@ -100,10 +101,12 @@ function namesOf(data: RawTuneResponse): { name: string; aliases: string[] } {
 }
 
 export async function fetchTuneById(id: number): Promise<TuneDetail> {
-  const res = await fetch(`${BASE}/tune/${id}`);
-  if (!res.ok) throw new Error(await errorMessage(res, 'IrishTuneInfo fetch failed'));
+  const res = await fetchWithin(`${BASE}/tune/${id}`, SCRAPER_WAKE_MS);
+  // Legal unavailability, as TheSession's (the user, 2026-12-06).
+  if (res.status === 451) throw new TuneUnavailableError(`irishtuneinfo:${id}`);
+  if (!res.ok) throw new HttpError(res.status, await errorMessage(res, 'IrishTuneInfo fetch failed'));
   markScraperServerWarm();
-  const data = (await res.json()) as RawTuneResponse;
+  const data = (await readJson(res)) as RawTuneResponse;
   const { name, aliases } = namesOf(data);
   return {
     id: data.id,
@@ -121,17 +124,20 @@ export async function fetchTuneById(id: number): Promise<TuneDetail> {
 }
 
 export async function fetchPlaylist(username: string): Promise<{ username: string; tunes: PlaylistTune[] }> {
-  const res = await fetch(`${BASE}/playlist/${encodeURIComponent(username)}`);
-  if (res.status === 404) throw new Error('PlaylistNotFound');
-  if (!res.ok) throw new Error(await errorMessage(res, 'IrishTuneInfo playlist fetch failed'));
+  const res = await fetchWithin(`${BASE}/playlist/${encodeURIComponent(username)}`, SCRAPER_WAKE_MS);
+  if (res.status === 404) throw new HttpError(404, 'PlaylistNotFound');
+  if (!res.ok) throw new HttpError(res.status, await errorMessage(res, 'IrishTuneInfo playlist fetch failed'));
   markScraperServerWarm();
-  const data = (await res.json()) as RawPlaylistResponse;
+  const data = (await readJson(res)) as RawPlaylistResponse;
   return { username: data.username, tunes: (data.tunes ?? []).map(t => ({ id: t.id, name: t.title })) };
 }
 
 export interface PlaylistTuneResult {
   tune: TuneDetail;
   audioFile: FileEntry | null;
+  /** The audio was asked for, exists, and could not be had (2026-12-06):
+   *  what went wrong, for the summary — the card is made without it. */
+  audioFailed?: unknown;
 }
 
 /** Fetches a user-supplied list of tune IDs (e.g. pasted "1;5;97", or a
@@ -144,21 +150,37 @@ export async function fetchTunesByIds(
   /** Names the caller already knows (a playlist listing), so a failure here can
    *  be reported by name rather than by bare id. */
   names?: Map<number, string>,
-): Promise<{ tunes: PlaylistTuneResult[]; skippedIds: number[] }> {
+): Promise<{ tunes: PlaylistTuneResult[]; skippedIds: number[]; blocked: SkippedTune[] }> {
   const unique = [...new Set(ids)];
   const toFetch = skipId ? unique.filter(id => !skipId(id)) : unique;
   const skippedIds = skipId ? unique.filter(id => skipId(id)) : [];
   const tunes: PlaylistTuneResult[] = [];
+  const blocked: SkippedTune[] = [];
   for (let i = 0; i < toFetch.length; i++) {
     const id = toFetch[i]!;
-    const tune = await withTuneIdentity(`irishtuneinfo:${id}`, names?.get(id), () => fetchTuneById(id));
-    // Audio is optional — fetchAudioFile swallows its own failures and returns
-    // null — so it is deliberately outside the identity wrapper.
-    const audioFile = includeAudio && tune.featuredAudioUrl ? await fetchAudioFile(tune.featuredAudioUrl, `${tune.name}.mp3`) : null;
-    tunes.push({ tune, audioFile });
+    let tune: TuneDetail;
+    try {
+      tune = await withTuneIdentity(`irishtuneinfo:${id}`, names?.get(id), () => fetchTuneById(id));
+    } catch (e) {
+      // Not to be had (404, 451): gone past, as TheSession's batches do
+      // (2026-12-06); the network still ends the batch.
+      const skipped = skippableTune(e, id, names?.get(id));
+      if (!skipped) throw e;
+      blocked.push({ ...skipped, source: 'irishtune.info' });
+      onProgress(i + 1, toFetch.length);
+      continue;
+    }
+    // Audio is optional, so deliberately outside the identity wrapper: one
+    // that could not be had is noted for the summary, never an abort.
+    let audioFile: FileEntry | null = null;
+    let audioFailed: unknown;
+    if (includeAudio && tune.featuredAudioUrl) {
+      try { audioFile = await fetchAudioFile(tune.featuredAudioUrl, `${tune.name}.mp3`); } catch (e) { audioFailed = e; }
+    }
+    tunes.push(audioFailed === undefined ? { tune, audioFile } : { tune, audioFile, audioFailed });
     onProgress(i + 1, toFetch.length);
   }
-  return { tunes, skippedIds };
+  return { tunes, skippedIds, blocked };
 }
 
 // ── Audio ─────────────────────────────────────────────────────────────────────
@@ -171,20 +193,30 @@ function audioPathFromUrl(url: string): string | null {
   return url.slice(ALBUM_PREFIX.length, -'.mp3'.length);
 }
 
-/** Downloads the tune's featured audio via the scraper's /audio/* proxy. Returns null on any failure — audio is optional. */
+/** Downloads the tune's featured audio via the scraper's /audio/* proxy. Null
+ *  when there is none to have (no usable link, or a 404). Any other failure —
+ *  the network, a busy or rate-limited server — THROWS since 2026-12-06: it
+ *  used to read as null too, and the card was made without its audio under a
+ *  success message. Callers note it and go on: audio is optional. */
 export async function fetchAudioFile(featuredAudioUrl: string, fileName: string): Promise<FileEntry | null> {
   const path = audioPathFromUrl(featuredAudioUrl);
   if (!path) return null;
-  try {
-    const res = await fetch(`${BASE}/audio/${path}`);
-    if (!res.ok) return null;
-    markScraperServerWarm();
-    const mimeType = res.headers.get('content-type') ?? 'audio/mpeg';
-    const data = arrayBufferToBase64(await res.arrayBuffer());
-    return { name: fileName, data, mimeType };
-  } catch {
-    return null;
-  }
+  // Twice the budget: the proxy throttles these mp3s, so a slow answer is
+  // still a normal one.
+  const res = await fetchWithin(`${BASE}/audio/${path}`, 2 * SCRAPER_WAKE_MS);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new HttpError(res.status, `IrishTuneInfo audio failed: ${res.status}`);
+  const mimeType = res.headers.get('content-type') ?? 'audio/mpeg';
+  // Anything but sound is not the extract: a Wi-Fi login page answering for
+  // the proxy became the card's « .mp3 » (the tester, 2026-12-06).
+  if (/^(text|application\/json)/.test(mimeType)) throw new NetworkFailure('not_audio');
+  const bytes = await res.arrayBuffer();
+  // A page that says it is audio: its first character gives it away (an mp3
+  // starts « ID3 » or with a frame sync byte, never « < »).
+  if (/^\s*</.test(new TextDecoder().decode(bytes.slice(0, 64)))) throw new NetworkFailure('not_audio');
+  markScraperServerWarm();
+  const data = arrayBufferToBase64(bytes);
+  return { name: fileName, data, mimeType };
 }
 
 // ── Card builder ──────────────────────────────────────────────────────────────

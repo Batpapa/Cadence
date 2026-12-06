@@ -1,5 +1,6 @@
 import type { EmbedEntry, LinkMode } from '../types';
-import { probeRemoteFile, checkLinkTarget, statusRefusal, RemoteFileError, type RemoteRefusal } from './remoteFile';
+import { probeRemoteFile, checkLinkTarget, statusRefusal, RemoteFileError, REACH_TIMEOUT_MS, type RemoteRefusal } from './remoteFile';
+import { fetchWithin, isOffline } from './networkRequest';
 
 export type EmbedPlatform = 'youtube' | 'spotify' | 'deezer' | 'soundcloud';
 
@@ -84,7 +85,10 @@ export const IFRAME_DIMS: Record<EmbedPlatform, { width: string; height: string 
 async function fetchOEmbed(platform: EmbedPlatform, url: string): Promise<{ title: string; embedUrl: string } | RemoteRefusal> {
   try {
     const endpoint = OEMBED_ENDPOINTS[platform];
-    const res = await fetch(`${endpoint}?format=json&url=${encodeURIComponent(url)}`);
+    // Bounded, and offline said as such (2026-12-06): it used to wait for
+    // ever, then blame the address.
+    const res = await fetchWithin(`${endpoint}?format=json&url=${encodeURIComponent(url)}`, REACH_TIMEOUT_MS);
+    if (res.status >= 500 || res.status === 429) return { why: 'unreachable' };
     if (!res.ok) return statusRefusal(res.status);
     const data = await res.json() as { title?: string; html?: string; thumbnail_url?: string };
     const title = data.title ?? '';
@@ -92,7 +96,10 @@ async function fetchOEmbed(platform: EmbedPlatform, url: string): Promise<{ titl
     const embedUrl = match?.[1] ?? null;
     if (!embedUrl) return { why: 'unsupported' };
     return { title, embedUrl };
-  } catch { return { why: 'nowhere' }; }
+  } catch {
+    // The platform's own endpoint, not the user's address, failed to answer.
+    return isOffline() ? { why: 'offline' } : { why: 'unreachable' };
+  }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -121,7 +128,7 @@ export async function checkEmbed(url: string): Promise<LinkCheck> {
     // LEGACY until 2027-03-29 — bundles that only know iframes, not shipped since 2026-09-29 (50a419d): `embedUrl: url` for a file.
     return { ok: true, title: head.name, embedUrl: url };
   } catch (e) {
-    return { ok: false, refusal: e instanceof RemoteFileError ? e.refusal : { why: 'nowhere' } };
+    return { ok: false, refusal: e instanceof RemoteFileError ? e.refusal : isOffline() ? { why: 'offline' } : { why: 'nowhere' } };
   }
 }
 

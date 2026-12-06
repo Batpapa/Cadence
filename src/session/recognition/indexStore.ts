@@ -1,6 +1,7 @@
 import { kvGet, kvSet } from '../db';
 import { TUNE_INDEX_URL, TUNE_INDEX_META_URL, INDEX_MAX_AGE_DAYS } from '../sessionConfig';
 import { cardVersionHashOf, isCardId } from './cardIndex';
+import { HttpError, NetworkFailure, RequestTimeoutError } from '../../services/networkErrors';
 
 // ── FolkFriend tune index: fetch + IndexedDB cache + ABC strip ────────────────
 // Mirrors the official app's strategy: cache in IndexedDB, load cached copy
@@ -54,19 +55,54 @@ export type IndexProgress =
    *  contours (ffWorker.ts's mergeCardIndex). */
   | { phase: 'contours'; done: number; total: number };
 
+/** How long the index may go without a byte — the first one included —
+ *  before the download is given up (2026-12-06: a GitHub that never answered
+ *  left « Index TheSession : chargement… » for good, and a live recording
+ *  waiting on it). A pause, not a total: the file is ~8 MB on a slow line. */
+const INDEX_STALL_MS = 30_000;
+
+/** A fetch given up after `ms` without progress; `touch` pushes it back. */
+function stallGuard(ms: number): { signal: AbortSignal; touch: () => void; stop: () => void } {
+  const ctrl = new AbortController();
+  let timer = setTimeout(() => ctrl.abort(), ms);
+  return {
+    signal: ctrl.signal,
+    touch: () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort(), ms); },
+    stop: () => clearTimeout(timer),
+  };
+}
+
 async function fetchMeta(): Promise<IndexMeta | null> {
+  const guard = stallGuard(INDEX_STALL_MS);
   try {
-    const res = await fetch(TUNE_INDEX_META_URL);
+    const res = await fetch(TUNE_INDEX_META_URL, { signal: guard.signal });
     if (!res.ok) return null;
     return await res.json() as IndexMeta;
   } catch {
     return null;
+  } finally {
+    guard.stop();
   }
 }
 
 async function fetchIndex(onProgress?: (p: IndexProgress) => void): Promise<TuneIndexData> {
-  const res = await fetch(TUNE_INDEX_URL);
-  if (!res.ok || !res.body) throw new Error(`Tune index download failed: ${res.status}`);
+  const guard = stallGuard(INDEX_STALL_MS);
+  try {
+    return await readIndex(guard, onProgress);
+  } catch (e) {
+    // Given up for silence: a timeout, said as such — not the AbortError a
+    // cancel would be.
+    if (guard.signal.aborted) throw new RequestTimeoutError();
+    throw e;
+  } finally {
+    guard.stop();
+  }
+}
+
+async function readIndex(guard: ReturnType<typeof stallGuard>, onProgress?: (p: IndexProgress) => void): Promise<TuneIndexData> {
+  const res = await fetch(TUNE_INDEX_URL, { signal: guard.signal });
+  if (!res.ok) throw new HttpError(res.status, `Tune index download failed: ${res.status}`);
+  if (!res.body) throw new NetworkFailure('Tune index download failed: no body');
 
   // No total shown: `Content-Length` here is the gzip-COMPRESSED transfer
   // size (raw.githubusercontent.com compresses this response), while
@@ -81,6 +117,7 @@ async function fetchIndex(onProgress?: (p: IndexProgress) => void): Promise<Tune
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    guard.touch();
     chunks.push(value);
     loadedBytes += value.length;
     onProgress?.({ phase: 'downloading', loadedBytes });
@@ -90,7 +127,10 @@ async function fetchIndex(onProgress?: (p: IndexProgress) => void): Promise<Tune
   const buf = new Uint8Array(loadedBytes);
   let off = 0;
   for (const c of chunks) { buf.set(c, off); off += c.length; }
-  const indexData = JSON.parse(new TextDecoder().decode(buf)) as TuneIndexData['indexData'];
+  // No JSON: a Wi-Fi login page answered in GitHub's place — the network.
+  let indexData: TuneIndexData['indexData'];
+  try { indexData = JSON.parse(new TextDecoder().decode(buf)) as TuneIndexData['indexData']; }
+  catch { throw new NetworkFailure('not_json'); }
 
   // Strip ABC out of the payload destined for WASM; keep a JS-side map.
   const abcStrings: Record<string, string> = {};

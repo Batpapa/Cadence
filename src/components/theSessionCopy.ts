@@ -1,6 +1,7 @@
 import { appState } from '../store';
 import type { FileEntry } from '../types';
 import { hydratedEntry } from '../services/attachmentStore';
+import { showResolveFailure } from './resolveFailure';
 import { copyCardFile } from '../services/cardFiles';
 import { showModal, closeModal, dismissTopModal } from './modal';
 import type { AudioSyncCarry } from './viewerShared';
@@ -31,7 +32,8 @@ export async function theSessionEditGate(
   const att = appState.value.cards[cardId]?.content.attachments[index];
   if (!att || att.type !== 'file') return;
   let original: FileEntry;
-  try { original = await hydratedEntry(att, true); } catch { return; }
+  // Said when it cannot be had (2026-12-06): the pencil did nothing, offline.
+  try { original = await hydratedEntry(att, true); } catch (e) { showResolveFailure(e, att.name); return; }
 
   const body = document.createElement('p');
   body.className = 'text-sm text-muted leading-relaxed';

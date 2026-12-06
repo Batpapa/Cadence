@@ -1,6 +1,7 @@
 import type { ComponentChild } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
+import { describeFailure } from '../../services/networkRequest';
 import type { AppContext } from '../../types';
 import { isTouchPrimaryDevice, isAppleTouchDevice } from '../../services/device';
 import { isNative } from '../../native/platform';
@@ -20,7 +21,7 @@ import { notesInAnalysis } from '../detections';
 import { FocusView, useFeedFocus } from './FocusView';
 import { recordOf } from '../tunesets';
 import { useAutoFollowScroll } from './domInterop';
-import { fmtLongTime, indexProgressText, TitleRow } from './sessionUiShared';
+import { fmtLongTime, indexProgressText, TitleRow, CardsUnreachableLine } from './sessionUiShared';
 import { AnalysisFolderPicker } from './AnalysisFolderPicker';
 import { LiveBackupIndicator } from './LiveBackupIndicator';
 import { showDetectionTempo } from './LiveTempo';
@@ -68,6 +69,9 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
   const [stopping, setStopping] = useState(false);
   const [autoPaused, setAutoPaused] = useState(() => live.autoPaused);
   const [micLost, setMicLost] = useState(() => live.micLost);
+  // Apart from the status line, cleared once recording: it holds for the
+  // whole recording.
+  const [cardsUnreachable, setCardsUnreachable] = useState(() => live.cardsUnreachable);
 
 
   // Declared above the callback registration below, which needs it: the
@@ -82,7 +86,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
       ctx.navigate({ view: 'sessions', sessionId: session.id });
     } catch (err) {
       setActiveLive(null);
-      setInitStatus(String(err), true);
+      setInitStatus(describeFailure(err, words => words), true);
     }
   };
 
@@ -96,6 +100,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         }
       },
       onIndexProgress: (p) => setInitStatus(indexProgressText(p)),
+      onCardsUnreachable: setCardsUnreachable,
       onWindow: (result, abc) => {
         const hasOpen = live.getDetections().some(a => a.end === null);
         if (hasOpen) setStateZoneText('');
@@ -123,6 +128,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
     });
     setAutoPaused(live.autoPaused);
     setMicLost(live.micLost);
+    setCardsUnreachable(live.cardsUnreachable);
     // Re-entry (modal closed and reopened, or navigated away and back) while
     // a phase-changing event happened between the lazy useState initializers
     // above and this effect committing.
@@ -130,6 +136,9 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
     setPhase(p);
     if (p === 'recording' || p === 'paused') setDetections(live.getDetections());
     else if (p === 'initializing') setInitStatus(t('sessions.initializing'));
+    // Failed before this screen listened (a microphone refused at once): the
+    // reason was kept, not lost with the callback that had no listener.
+    else if (p === 'error' && live.lastError) setInitStatus(live.lastError, true);
     // eslint-disable-next-line
   }, []);
 
@@ -280,9 +289,24 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         {/* Above the recording's own row, as above the finished analysis's
             player. */}
         <AnalysisViewBar />
+        {/* Failed to start (the tester, 2026-12-06: the index could not be
+            downloaded): nothing records, so no REC, no clock and no Stop that
+            would save nothing — the reason is said below, and Fermer leaves. */}
+        {phase === 'error' ? (
+          <div class="flex items-center gap-3 p-3 mt-3 rounded-lg border border-border bg-bg">
+            <span class="flex-1 text-sm text-muted">{t('sessions.liveNotRecording')}</span>
+            <button class="btn-primary shrink-0" onClick={() => { void live.cancel().catch(() => { /* nothing was recorded */ }).finally(() => setActiveLive(null)); }}>
+              {t('common.close')}
+            </button>
+          </div>
+        ) : (
         <div class="flex items-center gap-3 p-3 mt-3 rounded-lg border border-border bg-bg">
-          <span class={`w-2.5 h-2.5 rounded-full shrink-0 ${paused ? 'bg-dim' : 'bg-danger animate-pulse'}`} />
-          <span class="text-xs font-mono font-bold text-danger">{paused ? t('sessions.paused') : t('sessions.rec')}</span>
+          {/* Not REC before anything records (the index still downloading):
+              the tester read « REC 0:00 » over a recording that had not begun. */}
+          <span class={`w-2.5 h-2.5 rounded-full shrink-0 ${paused || phase === 'initializing' ? 'bg-dim' : 'bg-danger animate-pulse'}`} />
+          <span class={`text-xs font-mono font-bold ${phase === 'initializing' ? 'text-dim' : 'text-danger'}`}>
+            {phase === 'initializing' ? t('sessions.starting') : paused ? t('sessions.paused') : t('sessions.rec')}
+          </span>
           <span ref={chronoRef} class="text-sm font-mono text-primary tabular-nums">0:00</span>
           <div class="flex-1 h-1.5 rounded-full bg-elevated overflow-hidden">
             <div ref={vuFillRef} class="h-full bg-accent transition-[width] duration-75" style={{ width: '0%' }} />
@@ -304,6 +328,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
             {t('sessions.stop')}
           </button>
         </div>
+        )}
         {/* iPhone: the pause gave the microphone back, for another app to use
             (the camera, to film). Said, because nothing else on screen shows it. */}
         {paused && live.micReleased && <p class="text-xs text-dim mt-2">{t('sessions.pausedMicReleased')}</p>}
@@ -319,9 +344,10 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         {(phase === 'recording' || phase === 'paused') && live.keepAudio && <LiveBackupIndicator live={live} />}
       </div>
 
-      {initStatus.error
+      {initStatus.text && (initStatus.error
         ? <InlineStatus tone="error" class="justify-center">{initStatus.text}</InlineStatus>
-        : <p class="text-xs text-dim text-center whitespace-pre-line">{initStatus.text}</p>}
+        : <p class="text-xs text-dim text-center whitespace-pre-line">{initStatus.text}</p>)}
+      <CardsUnreachableLine count={cardsUnreachable} />
 
       {/* Not in the Android app: there the recording carries on with the screen
           off or another app on top (foreground service + LiveRenderer — 47 min
@@ -395,8 +421,9 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         })()}
       </div>
 
-      <p class="text-xs text-dim mt-3 text-center min-h-[1rem]">{stateZoneText}</p>
-      <p class="text-2xs font-mono text-dim/60 text-center truncate mt-1">{abcTickerText}</p>
+      {/* No room kept for them while they say nothing (the user, 2026-12-06). */}
+      {stateZoneText && <p class="text-xs text-dim mt-3 text-center">{stateZoneText}</p>}
+      {abcTickerText && <p class="text-2xs font-mono text-dim/60 text-center truncate mt-1">{abcTickerText}</p>}
     </>
   );
 }

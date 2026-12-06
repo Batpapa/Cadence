@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { showModal, renderModalBody, closeModalOf, alertModal, MODAL_W } from '../../components/modal';
+import { tuneFailureCause } from '../../services/tuneFetchError';
 
 // ── Running a bulk action over a selection, and saying what happened ─────────
 // Same shape as the card library's batch refresh (components/batchEdit.tsx's
@@ -79,8 +80,13 @@ function BatchProgress({ steps, commit, cancelled, onFinished }: {
         try {
           outcome = await step.run(r => setWithin(r));
         } catch (err) {
-          outcome = { status: 'skipped', reason: String(err) };
-          found.push({ label: step.label, reason: String(err), failed: true });
+          // The network in its own words (« hors connexion »), not the raw
+          // « TypeError: Failed to fetch » a browser hands over (2026-12-06).
+          // And TheSession's own verdicts (404, 451) in words, never the class
+          // name and message « HttpError: TheSession fetch failed: 404 ».
+          const reason = tuneFailureCause(err);
+          outcome = { status: 'skipped', reason };
+          found.push({ label: step.label, reason, failed: true });
           setIssues([...found]);
           setDone(i + 1);
           continue;

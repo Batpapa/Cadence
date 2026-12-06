@@ -8,7 +8,9 @@
 
 import type { AppState, Card, EmbedEntry, FileAttachment } from '../../types';
 import { cardScoreIndex, decodeAbc, isAbcFile, isAbcLink, parseAbcBlock, splitAbcTunes } from '../../services/abcService';
-import { attachmentBlob } from '../../services/attachmentStore';
+import { attachmentBlob, AttachmentNotHere } from '../../services/attachmentStore';
+import { isNetworkError } from '../../services/networkRequest';
+import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import { fetchAbcLink, peekAbcLink } from '../../services/abcLink';
 import { kvGet, kvSet } from '../db';
 import { isTune } from '../../services/cardTypeService';
@@ -87,12 +89,21 @@ async function eachLimited<T, R>(items: readonly T[], limit: number, fn: (item: 
 }
 
 /** An ABC file's text: in the state, or wherever attachmentStore keeps it
- *  (this device, then Drive — never asking for a token). Null if neither. */
-async function fileText(f: FileAttachment): Promise<string | null> {
+ *  (this device, then Drive — never asking for a token). Null if neither;
+ *  `unreachable` is told when it is because Drive could not be reached. */
+async function fileText(f: FileAttachment, unreachable?: () => void): Promise<string | null> {
   if (!f.external) {
     try { return decodeAbc(f); } catch { return null; }
   }
-  try { return await (await attachmentBlob(f, false)).text(); } catch { return null; }
+  try { return await (await attachmentBlob(f, false)).text(); } catch (e) {
+    // Only the network (2026-12-06): a file not yet sent up by another device
+    // or deleted from Drive will not come back by reconnecting, and saying
+    // "Drive cannot be reached" of it would be a lie.
+    // Nor a token not held (the read asks for none): nothing is unreachable.
+    const noToken = e instanceof AttachmentNotHere && isDriveAuthFailure(e.cause);
+    if (!noToken && ((e instanceof AttachmentNotHere && e.reason === 'offline') || isNetworkError(e))) unreachable?.();
+    return null;
+  }
 }
 
 /** A link's text, fetched now (within LINK_TIMEOUT_MS), else the last one it
@@ -115,8 +126,8 @@ async function linkText(link: EmbedEntry, kept: Record<string, string>, seen: Re
   }
 }
 
-const sourceText = (s: AbcSource, kept: Record<string, string>, seen: Record<string, string>) =>
-  (s.kind === 'file' ? fileText(s.file) : linkText(s.link, kept, seen));
+const sourceText = (s: AbcSource, kept: Record<string, string>, seen: Record<string, string>, unreachable?: () => void) =>
+  (s.kind === 'file' ? fileText(s.file, unreachable) : linkText(s.link, kept, seen));
 
 /** Synchronously: a file in the state, or a link this visit has already
  *  fetched. Null where only a fetch would tell. */
@@ -149,15 +160,23 @@ function theSessionTuneOf(card: Card): string | null {
 
 /** Every tune card's versions, for a recognition about to start. The reads go
  *  together (READS_AT_ONCE at a time), so the slowest — a Drive download, a
- *  link out of time — sets the wait, not their sum. */
-export async function cardIndexTunes(cards: Record<string, Card>, onRead?: (done: number, total: number) => void): Promise<CardIndexTune[]> {
+ *  link out of time — sets the wait, not their sum.
+ *  `onUnreachable`, once at the end: how many cards dropped out because their
+ *  ABC on Drive could not be reached (2026-12-06: they used to drop out of the
+ *  recognition without a word). The links are not counted: their last text on
+ *  this device stands in for them. */
+export async function cardIndexTunes(
+  cards: Record<string, Card>, onRead?: (done: number, total: number) => void,
+  onUnreachable?: (count: number) => void,
+): Promise<CardIndexTune[]> {
   const kept = await keptLinks();
   const seen: Record<string, string> = {};
   const reads = Object.values(cards).filter(isTune).flatMap(card => abcSources(card).map(source => ({ card, source })));
+  const unreachable = new Set<Card>();
   let done = 0;
   onRead?.(0, reads.length);
   const texts = await eachLimited(reads, READS_AT_ONCE, async r => {
-    const text = await sourceText(r.source, kept, seen);
+    const text = await sourceText(r.source, kept, seen, () => unreachable.add(r.card));
     onRead?.(++done, reads.length);
     return text;
   });
@@ -170,6 +189,9 @@ export async function cardIndexTunes(cards: Record<string, Card>, onRead?: (done
     byCard.set(r.card, list);
   });
   if (JSON.stringify(seen) !== JSON.stringify(kept)) await kvSet(KV_LINK_ABC, seen).catch(() => { /* a cache: the link is asked again */ });
+  // Left out = nothing at all came back: a card that still has another file
+  // or a link is still recognised, with fewer versions.
+  onUnreachable?.([...unreachable].filter(card => !byCard.get(card)?.length).length);
   return [...byCard].filter(([, versions]) => versions.length > 0)
     .map(([card, versions]) => ({ guid: card.guid, theSessionTuneId: theSessionTuneOf(card), name: card.name, versions }));
 }
@@ -291,7 +313,7 @@ export function installCardRecognition(state: () => AppState): void {
   const cards = () => state().cards;
   setRecognitionSources(() => ({
     ...recognitionPlan(recognitionIndexesOf(state())),
-    gatherCards: (onRead) => cardIndexTunes(cards(), onRead),
+    gatherCards: (onRead, onUnreachable) => cardIndexTunes(cards(), onRead, onUnreachable),
   }));
   setCardSettingResolver({
     now: (settingId) => cardSettingMetaNow(settingId, state()),

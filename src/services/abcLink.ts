@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import type { EmbedEntry, FileAttachment } from '../types';
-import { fetchRemoteFile, remoteDisplayName } from './remoteFile';
+import { fetchRemoteFile, remoteDisplayName, RemoteFileError } from './remoteFile';
+import { isNetworkError } from './networkRequest';
 import { arrayBufferToBase64 } from './fileTransfer';
 
 // ── A score that is a link ───────────────────────────────────────────────────
@@ -45,8 +46,36 @@ export function abcLinkFile(entry: EmbedEntry): FileAttachment | null | undefine
   if (!_fetching.has(entry.url)) {
     _fetching.add(entry.url);
     void fetchAbcLink(entry)
-      .catch(() => { _byUrl.set(entry.url, null); })
+      .catch(e => {
+        _byUrl.set(entry.url, null);
+        if (couldComeBack(e)) watchForReturn(entry.url);
+      })
       .finally(() => { _fetching.delete(entry.url); abcLinkArrived.value++; });
   }
   return undefined;
+}
+
+/** A failure the connection coming back may undo — offline, no answer, a
+ *  dropped download — as opposed to a refusal (forbidden, not a score…),
+ *  which stays remembered for the session. */
+function couldComeBack(e: unknown): boolean {
+  return e instanceof RemoteFileError
+    ? e.refusal.why === 'offline' || e.refusal.why === 'nowhere' || e.refusal.why === 'unreachable'
+    : isNetworkError(e);
+}
+
+/** Links whose failure is worth asking again once the browser is back online
+ *  (2026-12-06): the « null » used to stand for the whole session, so an
+ *  incipit seen offline stayed « unavailable » after the network returned. */
+const _retryWhenOnline = new Set<string>();
+let _listening = false;
+function watchForReturn(url: string): void {
+  _retryWhenOnline.add(url);
+  if (_listening || typeof window === 'undefined') return;
+  _listening = true;
+  window.addEventListener('online', () => {
+    for (const u of _retryWhenOnline) _byUrl.delete(u);
+    _retryWhenOnline.clear();
+    abcLinkArrived.value++;   // the rows redraw, and ask again
+  });
 }

@@ -10,3 +10,7 @@ export const SCRAPER_BASE = 'https://irishtuneinfo-scraper-api.onrender.com';
 let serverWarm = false;
 export function isScraperServerWarm(): boolean { return serverWarm; }
 export function markScraperServerWarm(): void { serverWarm = true; }
+
+/** How long a request to this server may take before it counts as not
+ *  answering (2026-12-06): past the ~1 min it can take to wake, with room. */
+export const SCRAPER_WAKE_MS = 90_000;

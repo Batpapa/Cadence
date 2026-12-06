@@ -73,6 +73,7 @@ const response = (status: number, body: unknown) => ({
   ok: status >= 200 && status < 300,
   status,
   json: async () => body,
+  text: async () => JSON.stringify(body),
 });
 
 function installFetch(drive: FakeDrive): void {
@@ -103,10 +104,18 @@ function installFetch(drive: FakeDrive): void {
     }
     if (u.includes('/drive/v3/files?q=')) return response(200, { files: [{ id: FILE }] });
     if (u.includes('fields=version')) return response(200, { version: String(drive.version) });
-    if (u.includes('alt=media')) return { ok: true, status: 200, json: async () => JSON.parse(drive.body ?? 'null') as unknown };
+    if (u.includes('alt=media')) return media(drive);
     throw new Error('unexpected request: ' + u);
   });
 }
+
+/** The data file's content, as Drive serves it: read as text, then parsed. */
+const media = (d: FakeDrive) => ({
+  ok: true, status: 200,
+  headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+  text: async () => d.body ?? '',
+  json: async () => JSON.parse(d.body ?? 'null') as unknown,
+});
 
 function installOAuth(): void {
   const google = {
@@ -459,7 +468,7 @@ describe('what cannot produce it', () => {
         return response(200, {});                 // no `version` field
       }
       if (u.includes('fields=version')) return response(200, { version: String(drive.version) });
-      if (u.includes('alt=media')) return { ok: true, status: 200, json: async () => JSON.parse(drive.body ?? 'null') as unknown };
+      if (u.includes('alt=media')) return media(drive);
       throw new Error('unexpected request: ' + u);
     });
     await s.mod.manualSync();
@@ -808,5 +817,165 @@ describe('the cloud during a flush (2026-10-19)', () => {
     await s.mod.manualSync();
     expect(s.duringFlush.at(-1)).toMatchObject({ screen: 'conflict' });
     expect(s.mod.getDriveStatus()).toBe('pending');
+  });
+});
+
+// ── Connecting reads before it binds (2026-12-06) ────────────────────────────
+// A search for the data file that Drive answered with an error used to read as
+// "no file": a SECOND cadence-data.json was created and this device synced it
+// alone, never having read the user's data. Unknown is not empty — the connect
+// must abort, bind nothing, and say so.
+
+describe('connecting reads before it binds (2026-12-06)', () => {
+  /** A Drive with no data file yet, whose search, create and about.get answer
+   *  as told. Records whether anything was created. */
+  function connectDrive(answers: { search?: number; create?: number; about?: number; aboutBody?: unknown }) {
+    const seen = { created: 0 };
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/drive/v3/about')) {
+        return response(answers.about ?? 200, answers.aboutBody ?? { user: { permissionId: 'google-1', emailAddress: 'anne@example.com' } });
+      }
+      if (u.includes('/drive/v3/files?q=')) return response(answers.search ?? 200, answers.search && answers.search >= 400 ? { error: {} } : { files: [] });
+      if (u === 'https://www.googleapis.com/drive/v3/files' && init?.method === 'POST') {
+        seen.created++;
+        return response(answers.create ?? 200, (answers.create ?? 200) >= 400 ? { error: {} } : { id: 'new-file' });
+      }
+      throw new Error('unexpected request: ' + u);
+    });
+    return seen;
+  }
+
+  const bound = () => storage.getItem('cadence_drive_file_id_' + USER);
+
+  for (const status of [403, 429, 500]) {
+    it(`a search answered ${status} aborts the connect, creates nothing and binds nothing`, async () => {
+      const s = await openTab(state());
+      const seen = connectDrive({ search: status });
+      await expect(s.mod.connectDrive()).rejects.toThrow(/drive_unreadable/);
+      expect(seen.created).toBe(0);
+      expect(bound()).toBeNull();
+      expect(s.mod.getDriveStatus()).toBe('disconnected');
+      // Nor the account: a retry with another one is no « mauvais compte ».
+      expect(storage.getItem('cadence_drive_owner_' + USER)).toBeNull();
+      expect(storage.getItem('cadence_drive_hint_' + USER)).toBeNull();
+    });
+  }
+
+  it('a failed create binds nothing, never the string "undefined"', async () => {
+    const s = await openTab(state());
+    connectDrive({ create: 500 });
+    await expect(s.mod.connectDrive()).rejects.toThrow(/drive_create_failed/);
+    expect(bound()).toBeNull();
+    expect(storage.getItem('cadence_drive_owner_' + USER)).toBeNull();
+  });
+
+  it('a failed connect keeps the owner recorded before it', async () => {
+    const s = await openTab(state());
+    storage.setItem('cadence_drive_owner_' + USER, 'google-1');
+    storage.setItem('cadence_drive_hint_' + USER, 'anne@example.com');
+    connectDrive({ search: 500 });
+    await expect(s.mod.connectDrive()).rejects.toThrow(/drive_unreadable/);
+    expect(storage.getItem('cadence_drive_owner_' + USER)).toBe('google-1');
+    expect(storage.getItem('cadence_drive_hint_' + USER)).toBe('anne@example.com');
+  });
+
+  it('an account that cannot be identified aborts the connect instead of skipping its guards', async () => {
+    const s = await openTab(state());
+    const seen = connectDrive({ about: 500 });
+    await expect(s.mod.connectDrive()).rejects.toThrow(/drive_identity/);
+    expect(seen.created).toBe(0);
+    expect(bound()).toBeNull();
+  });
+
+  it('an identity without the account id aborts too', async () => {
+    const s = await openTab(state());
+    connectDrive({ aboutBody: { user: { emailAddress: 'anne@example.com' } } });
+    await expect(s.mod.connectDrive()).rejects.toThrow(/no account id/);
+    expect(bound()).toBeNull();
+  });
+
+  it('offline, it says so at once, before touching anything', async () => {
+    const s = await openTab(state());
+    storage.setItem('cadence_drive_synced_ts_' + USER, '123');
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('navigator', { onLine: false });
+    await expect(s.mod.connectDrive()).rejects.toMatchObject({ name: 'NetworkFailure' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(storage.getItem('cadence_drive_synced_ts_' + USER)).toBe('123');
+  });
+
+  it('a Drive with no file yet still gets one, the one time it is truly empty', async () => {
+    const s = await openTab(state());
+    const seen = connectDrive({});
+    expect((await s.mod.connectDrive()).action).toBe('none');
+    expect(seen.created).toBe(1);
+    expect(bound()).toBe('new-file');
+  });
+});
+
+describe('a click on the red cloud is answered (2026-12-06)', () => {
+  it("after the boot's read of Drive failed, it reads again and turns green", async () => {
+    const s = await connectedAndInSync();
+    s.mod.markReconcileFailed();
+    expect(s.mod.getDriveStatus()).toBe('error');
+    await s.mod.manualSync();
+    expect(s.mod.getDriveStatus()).toBe('connected');
+  });
+
+  it('a read that fails again stays red, said as a read, and the next click reads again', async () => {
+    const s = await connectedAndInSync();
+    s.mod.markReconcileFailed();
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (String(url).includes('fields=version') || String(url).includes('alt=media')) throw new TypeError('Failed to fetch');
+      return real(url, init);
+    });
+    await s.mod.manualSync();
+    expect(s.mod.getDriveStatus()).toBe('error');
+    expect(s.mod.lastDriveSyncError()).toBeInstanceOf(TypeError);
+    expect(s.mod.lastDriveFailureWasRead()).toBe(true);
+    vi.stubGlobal('fetch', real);
+    await s.mod.manualSync();
+    expect(s.mod.getDriveStatus()).toBe('connected');
+    expect(s.mod.lastDriveSyncError()).toBeNull();
+  });
+
+  // A download cut halfway is a failed read, never an empty Drive that local
+  // could be pushed over (2026-12-06).
+  it('a body cut while downloading throws, and nothing is pushed over Drive', async () => {
+    const s = await connectedAndInSync();
+    advance(60_000);
+    drive.writeAs(state({ note: 'from the computer' }), 'computer', Date.now());
+    edit(s, u => { u.note = 'made here'; });
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (String(url).includes('alt=media')) {
+        return { ...media(drive), text: () => Promise.reject(new TypeError('Failed to fetch')) };
+      }
+      return real(url, init);
+    });
+    await expect(s.mod.readDriveFile()).rejects.toThrow(/Failed to fetch/);
+    const commits = drive.commits;
+    await s.mod.manualSync();
+    expect(drive.commits).toBe(commits);
+    expect(driveNote()).toBe('from the computer');
+    vi.stubGlobal('fetch', real);
+  });
+
+  it('a push that failed keeps its reason for the click, and counts as unpushed', async () => {
+    const s = await connectedAndInSync();
+    advance(60_000);
+    edit(s, u => { u.note = 'second'; });
+    drive.nextUpload = 'error-before-commit';
+    await s.mod.manualSync();
+    expect(s.mod.getDriveStatus()).toBe('error');
+    expect(s.mod.lastDriveSyncError()).toBeInstanceOf(TypeError);
+    expect(s.mod.hasUnpushedChanges()).toBe(true);
+    await s.mod.manualSync();
+    expect(s.mod.getDriveStatus()).toBe('connected');
+    expect(s.mod.lastDriveSyncError()).toBeNull();
+    expect(s.mod.hasUnpushedChanges()).toBe(false);
   });
 });

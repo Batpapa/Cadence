@@ -1,12 +1,18 @@
 import type { Card, FileEntry, Attachment } from '../types';
 import { generateId } from '../utils';
-import { TuneUnavailableError, withTuneIdentity, type SkippedTune } from './tuneFetchError';
+import { TuneUnavailableError, withTuneIdentity, skippableTune, type SkippedTune } from './tuneFetchError';
+import { HttpError, fetchWithin, readJson } from './networkRequest';
 import { CARD_TYPE_TUNE, CARD_TYPE_TUNESET } from './cardTypeService';
 import { tunesetAbcPlaceholder, isAbcFile, decodeAbc, splitAbcTunes } from './abcService';
 import { sourceAliases, refreshedAliases, setCardAliases } from './aliasService';
 import { keyTag, typeTag } from './tagGroups';
 
 const BASE = 'https://thesession.org';
+
+/** Past this, TheSession counts as not answering (2026-12-06): a request that
+ *  stalled used to leave its spinner up for good. Generous — a busy hour or a
+ *  big tunebook page — but an end. */
+const THESESSION_TIMEOUT_MS = 30_000;
 
 // ── API shapes ────────────────────────────────────────────────────────────────
 
@@ -69,9 +75,9 @@ interface MemberTunesResponse {
 // ── API calls ─────────────────────────────────────────────────────────────────
 
 export async function searchTunes(query: string): Promise<TuneSearchResult[]> {
-  const res = await fetch(`${BASE}/tunes/search?q=${encodeURIComponent(query)}&format=json`);
-  if (!res.ok) throw new Error(`TheSession search failed: ${res.status}`);
-  const data = (await res.json()) as RawSearchResponse;
+  const res = await fetchWithin(`${BASE}/tunes/search?q=${encodeURIComponent(query)}&format=json`, THESESSION_TIMEOUT_MS);
+  if (!res.ok) throw new HttpError(res.status, `TheSession search failed: ${res.status}`);
+  const data = (await readJson(res)) as RawSearchResponse;
   return data.tunes ?? [];
 }
 
@@ -83,10 +89,10 @@ export async function fetchTuneById(id: number): Promise<TuneResult> {
   // directly against the live API (2026-08-24): `order=popular` produces the
   // exact same ordering as no param at all; `orderby=popular` produces a
   // genuinely different one.
-  const res = await fetch(`${BASE}/tunes/${id}?format=json&orderby=popular`);
+  const res = await fetchWithin(`${BASE}/tunes/${id}?format=json&orderby=popular`, THESESSION_TIMEOUT_MS);
   if (res.status === 451) throw new TuneUnavailableError(`thesession:${id}`);
-  if (!res.ok) throw new Error(`TheSession fetch failed: ${res.status}`);
-  const data = (await res.json()) as RawTuneResponse;
+  if (!res.ok) throw new HttpError(res.status, `TheSession fetch failed: ${res.status}`);
+  const data = (await readJson(res)) as RawTuneResponse;
   return {
     id: data.id,
     name: data.name,
@@ -121,11 +127,11 @@ export class MemberUnavailableError extends Error {
  *  at all — member 1 has 539 sets across 54 pages, and 54 requests fired on a
  *  mere selection would be indefensible. */
 export async function fetchMemberInfo(memberId: number): Promise<{ name: string; tunebook: number; sets: number }> {
-  const res = await fetch(`${BASE}/members/${memberId}?format=json`);
+  const res = await fetchWithin(`${BASE}/members/${memberId}?format=json`, THESESSION_TIMEOUT_MS);
   if (res.status === 410) throw new MemberUnavailableError('gone');
   if (res.status === 404) throw new MemberUnavailableError('notFound');
-  if (!res.ok) throw new Error(`TheSession member fetch failed: ${res.status}`);
-  const data = (await res.json()) as { name?: string; tunebook?: number; sets?: number };
+  if (!res.ok) throw new HttpError(res.status, `TheSession member fetch failed: ${res.status}`);
+  const data = (await readJson(res)) as { name?: string; tunebook?: number; sets?: number };
   return {
     name: data.name ?? `Member ${memberId}`,
     tunebook: data.tunebook ?? 0,
@@ -139,9 +145,9 @@ export async function fetchMemberTunes(
   skipId?: (id: number) => boolean
 ): Promise<{ tunes: TuneResult[]; skippedIds: number[]; blocked: SkippedTune[] }> {
   // Phase 1 — collect unique tune IDs by paginating tunebook
-  const first = await fetch(`${BASE}/members/${memberId}/tunebook?format=json`);
-  if (!first.ok) throw new Error(`TheSession member fetch failed: ${first.status}`);
-  const firstData = (await first.json()) as MemberTunesResponse;
+  const first = await fetchWithin(`${BASE}/members/${memberId}/tunebook?format=json`, THESESSION_TIMEOUT_MS);
+  if (!first.ok) throw new HttpError(first.status, `TheSession member fetch failed: ${first.status}`);
+  const firstData = (await readJson(first)) as MemberTunesResponse;
   const pages = firstData.pages ?? 1;
 
   // id → name from the listing, so a phase-2 failure can be named, not just numbered.
@@ -153,9 +159,9 @@ export async function fetchMemberTunes(
   onProgress(1, pages, 'pages');
 
   for (let page = 2; page <= pages; page++) {
-    const res = await fetch(`${BASE}/members/${memberId}/tunebook?format=json&page=${page}`);
-    if (!res.ok) throw new Error(`TheSession page ${page} failed: ${res.status}`);
-    addIds((await res.json()) as MemberTunesResponse);
+    const res = await fetchWithin(`${BASE}/members/${memberId}/tunebook?format=json&page=${page}`, THESESSION_TIMEOUT_MS);
+    if (!res.ok) throw new HttpError(res.status, `TheSession page ${page} failed: ${res.status}`);
+    addIds((await readJson(res)) as MemberTunesResponse);
     onProgress(page, pages, 'pages');
   }
 
@@ -170,8 +176,9 @@ export async function fetchMemberTunes(
     try {
       tunes.push(await fetchTuneForBatch(id, seen.get(id)));
     } catch (e) {
-      if (!(e instanceof TuneUnavailableError)) throw e;
-      blocked.push({ id, name: seen.get(id) });
+      const skipped = skippableTune(e, id, seen.get(id));
+      if (!skipped) throw e;
+      blocked.push(skipped);
     }
     onProgress(i + 1, ids.length, 'tunes');
   }
@@ -198,8 +205,9 @@ export async function fetchTunesByIds(
     try {
       tunes.push(await fetchTuneForBatch(id, names?.get(id)));
     } catch (e) {
-      if (!(e instanceof TuneUnavailableError)) throw e;
-      blocked.push({ id, name: names?.get(id) });
+      const skipped = skippableTune(e, id, names?.get(id));
+      if (!skipped) throw e;
+      blocked.push(skipped);
     }
     onProgress(i + 1, toFetch.length);
   }
@@ -433,9 +441,9 @@ export interface MemberSearchResult {
 }
 
 export async function searchMembers(query: string): Promise<MemberSearchResult[]> {
-  const res = await fetch(`${BASE}/members/search?q=${encodeURIComponent(query)}&format=json`);
-  if (!res.ok) throw new Error(`Member search failed: ${res.status}`);
-  const data = (await res.json()) as { members?: MemberSearchResult[] };
+  const res = await fetchWithin(`${BASE}/members/search?q=${encodeURIComponent(query)}&format=json`, THESESSION_TIMEOUT_MS);
+  if (!res.ok) throw new HttpError(res.status, `Member search failed: ${res.status}`);
+  const data = (await readJson(res)) as { members?: MemberSearchResult[] };
   return data.members ?? [];
 }
 
@@ -503,17 +511,17 @@ export async function fetchMemberSets(
   memberId: number,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<SetResult[]> {
-  const first = await fetch(`${BASE}/members/${memberId}/sets?format=json`);
-  if (!first.ok) throw new Error(`TheSession sets fetch failed: ${first.status}`);
-  const firstData = (await first.json()) as RawMemberSetsResponse;
+  const first = await fetchWithin(`${BASE}/members/${memberId}/sets?format=json`, THESESSION_TIMEOUT_MS);
+  if (!first.ok) throw new HttpError(first.status, `TheSession sets fetch failed: ${first.status}`);
+  const firstData = (await readJson(first)) as RawMemberSetsResponse;
   const pages = firstData.pages ?? 1;
   const out = (firstData.sets ?? []).map(s => toSetResult(s, memberId));
   onProgress?.(1, pages);
 
   for (let page = 2; page <= pages; page++) {
-    const res = await fetch(`${BASE}/members/${memberId}/sets?format=json&page=${page}`);
-    if (!res.ok) throw new Error(`TheSession sets page ${page} failed: ${res.status}`);
-    const data = (await res.json()) as RawMemberSetsResponse;
+    const res = await fetchWithin(`${BASE}/members/${memberId}/sets?format=json&page=${page}`, THESESSION_TIMEOUT_MS);
+    if (!res.ok) throw new HttpError(res.status, `TheSession sets page ${page} failed: ${res.status}`);
+    const data = (await readJson(res)) as RawMemberSetsResponse;
     out.push(...(data.sets ?? []).map(s => toSetResult(s, memberId)));
     onProgress?.(page, pages);
   }
@@ -686,9 +694,9 @@ export async function buildSetCards(
  *  plus each setting's ABC — which Cadence does not use, taking each tune's own
  *  card as the source of notation instead. */
 export async function fetchSet(memberId: number, setId: number): Promise<SetResult> {
-  const res = await fetch(`${BASE}/members/${memberId}/sets/${setId}?format=json`);
-  if (!res.ok) throw new Error(`TheSession set fetch failed: ${res.status}`);
-  return toSetResult((await res.json()) as RawSet, memberId);
+  const res = await fetchWithin(`${BASE}/members/${memberId}/sets/${setId}?format=json`, THESESSION_TIMEOUT_MS);
+  if (!res.ok) throw new HttpError(res.status, `TheSession set fetch failed: ${res.status}`);
+  return toSetResult((await readJson(res)) as RawSet, memberId);
 }
 
 /** "thesession-set:1-147730" → { memberId: 1, setId: 147730 }, or null. */
@@ -750,11 +758,11 @@ function toBookmarkedSetting(raw: RawBookmarkedSetting): BookmarkedSetting | nul
 const BOOKMARKS_PER_PAGE = 50;
 
 async function fetchBookmarksPage(memberId: number, perPage: number, page: number): Promise<RawBookmarksResponse> {
-  const res = await fetch(`${BASE}/members/${memberId}/bookmarks/settings?format=json&perpage=${perPage}&page=${page}`);
+  const res = await fetchWithin(`${BASE}/members/${memberId}/bookmarks/settings?format=json&perpage=${perPage}&page=${page}`, THESESSION_TIMEOUT_MS);
   if (res.status === 410) throw new MemberUnavailableError('gone');
   if (res.status === 404) throw new MemberUnavailableError('notFound');
-  if (!res.ok) throw new Error(`TheSession bookmarks fetch failed: ${res.status}`);
-  return (await res.json()) as RawBookmarksResponse;
+  if (!res.ok) throw new HttpError(res.status, `TheSession bookmarks fetch failed: ${res.status}`);
+  return (await readJson(res)) as RawBookmarksResponse;
 }
 
 /** How many settings this member has bookmarked — one request cheap enough to

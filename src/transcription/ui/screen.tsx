@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
+import { failureCause } from '../../services/networkRequest';
 import { appState, mutate, navigate } from '../../store';
 import { GearIcon, ExternalLinkIcon, ResetIcon, UploadIcon, CloudUpIcon, TrashIcon, AlignBarIcon } from '../../components/icons';
 import { downloadIcon } from '../../components/playbackIcons';
@@ -15,6 +16,7 @@ import { confirmDownload } from '../../session/ui/PassRow';
 import { followFrom, followTo, type FollowAudio } from '../../session/scoreFollowClient';
 import { fetchRemotePassage } from '../../session/audio/remotePassage';
 import { COMPANION_GONE, isDriveConnected, readCompanionRange } from '../../services/driveService';
+import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import { downloadBlob } from '../../services/fileTransfer';
 import { audioExtension } from '../../services/zip';
 import { detectAudioFile } from '../../session/audio/clipExtract';
@@ -50,7 +52,16 @@ function alertTransfer(e: unknown): void {
   if (e instanceof Error && e.message === COMPANION_GONE) { alertGone(); return; }
   alertModal(
     t('sessions.syncAudio.failed.title'),
-    t('sessions.syncAudio.failed.message', { error: e instanceof Error ? e.message : String(e) }),
+    t('sessions.syncAudio.failed.message', { error: failureCause(e) }),
+  );
+}
+
+/** A removal from Drive that did not go through: the file is still there. */
+function alertRemove(e: unknown): void {
+  if (isDriveAuthFailure(e)) return;          // a Google window closed: the user's own answer
+  alertModal(
+    t('sessions.syncAudio.removeFailed.title'),
+    t('sessions.syncAudio.removeFailed.message', { error: failureCause(e) }),
   );
 }
 
@@ -320,7 +331,7 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
       t('sessions.syncAudio.remove.ok'),
       () => {
         setBusySync(true);
-        void transcriptionAudio.unsync(id).catch(alertTransfer).finally(() => setBusySync(false));
+        void transcriptionAudio.unsync(id).catch(alertRemove).finally(() => setBusySync(false));
       },
     );
   };

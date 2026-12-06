@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'preact/hooks';
 import { signal, type Signal } from '@preact/signals';
-import type { ComponentChild } from 'preact';
+import { Fragment, type ComponentChild } from 'preact';
 import { appState, mutate } from '../store';
 import { showModal, closeModal, renderModalBody, MODAL_W } from './modal';
 import { TagPicker } from './tagModal';
@@ -14,6 +14,8 @@ import { focusIfDesktop } from '../services/device';
 import { t } from '../services/i18nService';
 import type { AppState, Card } from '../types';
 import { mutateWithRule } from '../services/attachmentStore';
+import { InlineStatus } from './ui';
+import { describeFailure, isOffline, networkCause } from '../services/networkRequest';
 
 // ── Bulk edits on a library selection ────────────────────────────────────────
 // The modal shell takes an HTMLElement and renders its footer buttons outside
@@ -490,21 +492,35 @@ function RefreshPicker<T>({ spec, draft }: { spec: RefreshSpec<T>; draft: Draft 
   // Per-field, and only for fields that declare an `eligible` count: undefined
   // means "not answered yet", which is as good a reason not to tick the box as
   // a zero is.
-  const [counts, setCounts] = useState<Record<string, number>>({});
+  // 'failed': the lookup could not be made (2026-12-06) — said, rather than
+  // an endless « … ».
+  const [counts, setCounts] = useState<Record<string, number | 'failed'>>({});
+  const [countFailure, setCountFailure] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let live = true;
     for (const f of spec.fields) {
       if (!f.eligible) continue;
-      // A lookup that fails leaves the count unknown, and the box stays
-      // untickable — better than claiming a number nothing verified.
-      void f.eligible(spec.cardIds).then(n => { if (live) setCounts(c => ({ ...c, [f.key]: n })); }).catch(() => {});
+      // A lookup that fails leaves the box untickable — better than claiming
+      // a number nothing verified — and says it failed, and why, instead of
+      // waiting for ever.
+      void f.eligible(spec.cardIds)
+        .then(n => { if (live) setCounts(c => ({ ...c, [f.key]: n })); })
+        .catch(e => {
+          if (!live) return;
+          setCounts(c => ({ ...c, [f.key]: 'failed' }));
+          setCountFailure(c => ({ ...c, [f.key]: describeFailure(e, m => m) }));
+        });
     }
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const countOf = (f: RefreshField<T>) => f.eligible ? counts[f.key] : spec.cardIds.length;
+  const countOf = (f: RefreshField<T>): number | undefined => {
+    if (!f.eligible) return spec.cardIds.length;
+    const c = counts[f.key];
+    return c === 'failed' ? 0 : c;
+  };
   const toggle = (key: string) => {
     const next = new Set(chosen);
     next.has(key) ? next.delete(key) : next.add(key);
@@ -528,19 +544,26 @@ function RefreshPicker<T>({ spec, draft }: { spec: RefreshSpec<T>; draft: Draft 
           // An action that can reach nothing is shown, greyed: hiding it would
           // just raise the question of where it went.
           const off = f.eligible !== undefined && !count;
+          const failedWhy = counts[f.key] === 'failed' ? countFailure[f.key] : undefined;
           return (
-            <label
-              key={f.key}
-              class={`flex items-center gap-2 px-2 py-1.5 rounded ${off ? 'opacity-40 cursor-not-allowed' : 'hover:bg-elevated cursor-pointer'}`}
-            >
-              <input type="checkbox" class="card-checkbox" disabled={off} checked={chosen.has(f.key)} onChange={() => toggle(f.key)} />
-              <span class="text-sm text-primary flex-1">{t(f.labelKey)}</span>
-              {f.eligible !== undefined && (
-                <span class="text-xs text-dim shrink-0">
-                  {count === undefined ? '…' : t('library.batch.eligible', { n: count })}
-                </span>
-              )}
-            </label>
+            <Fragment key={f.key}>
+              <label
+                class={`flex items-center gap-2 px-2 py-1.5 rounded ${off ? 'opacity-40 cursor-not-allowed' : 'hover:bg-elevated cursor-pointer'}`}
+              >
+                <input type="checkbox" class="card-checkbox" disabled={off} checked={chosen.has(f.key)} onChange={() => toggle(f.key)} />
+                <span class="text-sm text-primary flex-1">{t(f.labelKey)}</span>
+                {f.eligible !== undefined && (counts[f.key] === 'failed'
+                  ? <span class="text-xs text-danger shrink-0">{t('library.batch.eligibleFailed')}</span>
+                  : (
+                    <span class="text-xs text-dim shrink-0">
+                      {count === undefined ? '…' : t('library.batch.eligible', { n: count })}
+                    </span>
+                  ))}
+              </label>
+              {/* Why, written out (the user, 2026-12-06): a title tooltip is
+                  never seen on a touch screen. Not greyed with the row. */}
+              {failedWhy && <p class="text-xs text-danger px-2 -mt-1 pl-8">{failedWhy}</p>}
+            </Fragment>
           );
         })}
       </div>
@@ -563,6 +586,11 @@ function RefreshProgress<T>({ spec, fields, cancelled }: {
   // Names, not just a count: a card that fails on its own has almost always
   // been deleted upstream, and knowing which one lets you go fix it.
   const [skipped, setSkipped] = useState<string[]>([]);
+  // Cards that could not be REACHED (2026-12-06): the network, not the card.
+  // Listed apart, under the cause — they used to land in `skipped`, worded as
+  // « peut-être retirée de TheSession ».
+  const [unreachable, setUnreachable] = useState<string[]>([]);
+  const [unreachableCause, setUnreachableCause] = useState('');
   // Held back rather than failed. Counted, so the tally of updated cards stays
   // honest, but not listed: `onSetAside` opens on top of this and names them.
   const [asideCount, setAsideCount] = useState(0);
@@ -574,6 +602,7 @@ function RefreshProgress<T>({ spec, fields, cancelled }: {
     void (async () => {
       let ok = 0;
       const ko: string[] = [];
+      const away: string[] = [];
       const held: Card[] = [];
       // Everything fetched, written ONCE at the end (2026-11-06): one write per
       // card copied the whole library each time, analyses included — the
@@ -586,7 +615,7 @@ function RefreshProgress<T>({ spec, fields, cancelled }: {
         if (cancelled.now) return;
         const card = appState.value.cards[cardId];
         const fail = () => { ko.push(card?.name ?? cardId); setSkipped([...ko]); };
-        const tally = () => setDone(ok + ko.length + held.length);
+        const tally = () => setDone(ok + ko.length + away.length + held.length);
         if (!card) { fail(); tally(); continue; }
         try {
           // Asked before the fetch, so a card that must not be touched costs no
@@ -595,7 +624,24 @@ function RefreshProgress<T>({ spec, fields, cancelled }: {
           // One fetch, every ticked field written from it.
           results.push({ cardId, name: card.name, fetched: await spec.fetch(card) });
           ok++;
-        } catch { fail(); }
+        } catch (e) {
+          // The network, or a server that could not serve (429 in a bulk run,
+          // 5xx): not reached — never « peut-être supprimée de TheSession ».
+          if (networkCause(e) === null) { fail(); tally(); continue; }
+          away.push(card.name);
+          setUnreachable([...away]);
+          setUnreachableCause(networkCause(e) ?? '');
+          // Known offline: every other card would fail the same way — stop
+          // asking, and count them as not reached.
+          if (isOffline()) {
+            for (const rest of spec.cardIds.slice(spec.cardIds.indexOf(cardId) + 1)) {
+              away.push(appState.value.cards[rest]?.name ?? rest);
+            }
+            setUnreachable([...away]);
+            tally();
+            break;
+          }
+        }
         tally();
       }
       if (cancelled.now) return;
@@ -636,14 +682,14 @@ function RefreshProgress<T>({ spec, fields, cancelled }: {
   }, []);
 
   const pct = total > 0 ? Math.round((done / total) * 100) : 100;
-  const ok = done - skipped.length - asideCount;
+  const ok = done - skipped.length - unreachable.length - asideCount;
   // Every single one failing is a different story from a few failing: one tune
   // 404s because it was removed upstream, all of them 404 because the network
   // is down. Naming cards in that case would blame them for something that
   // isn't about them, so only the partial case lists them. A run that updated
   // nothing because everything was deliberately held back is not that story:
   // it needs at least one real failure to be one.
-  const allFailed = finished && ok === 0 && skipped.length > 0 && asideCount === 0;
+  const allFailed = finished && ok === 0 && skipped.length + unreachable.length > 0 && asideCount === 0;
 
   return (
     <div class="space-y-3">
@@ -655,6 +701,16 @@ function RefreshProgress<T>({ spec, fields, cancelled }: {
       </p>
       {saving && <p class="text-xs text-dim">{t('sessions.batch.saving')}</p>}
       {allFailed && <p class="text-xs text-danger">{t('library.batch.refresh.allFailed')}</p>}
+      {finished && !allFailed && unreachable.length > 0 && (
+        <div class="space-y-1">
+          <InlineStatus tone="error">
+            {t(unreachable.length === 1 ? 'library.batch.refresh.unreachable' : 'library.batch.refresh.unreachablePlural', { n: unreachable.length, cause: unreachableCause })}
+          </InlineStatus>
+          <ul class="text-xs text-muted list-disc pl-4 max-h-32 overflow-y-auto">
+            {unreachable.map(name => <li key={name}>{name}</li>)}
+          </ul>
+        </div>
+      )}
       {finished && !allFailed && skipped.length > 0 && (
         <div class="space-y-1">
           <p class="text-xs text-warn">

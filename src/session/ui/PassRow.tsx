@@ -9,6 +9,8 @@ import { formatBytes } from '../../utils';
 import { appState } from '../../store';
 import { fromAttrs } from '../../components/navOrigin';
 import { COMPANION_GONE, readCompanionRange } from '../../services/driveService';
+import { isDriveAuthFailure } from '../../services/driveAuthFailure';
+import { failureCause } from '../../services/networkRequest';
 import { loadSessionAudio, fetchSyncedAudio, audioDownloadProgress, audioArrivals } from '../db';
 import { audioDownloadMode } from '../audioDownloads';
 import { fetchRemotePassage } from '../audio/remotePassage';
@@ -102,9 +104,13 @@ function alertFailed(e: unknown): void {
     alertModal(t('sessions.syncAudio.gone.title'), t('sessions.syncAudio.gone.message'));
     return;
   }
+  // A Google window closed: the user's own answer, nothing to report.
+  if (isDriveAuthFailure(e)) return;
+  // The cause in words (2026-12-06), not « Failed to fetch » or
+  // « companion_range_failed: 500 ».
   alertModal(
     t('sessions.syncAudio.failed.title'),
-    t('sessions.syncAudio.failed.message', { error: e instanceof Error ? e.message : String(e) }),
+    t('sessions.syncAudio.failed.message', { error: failureCause(e) }),
   );
 }
 

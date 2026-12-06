@@ -1,4 +1,5 @@
 import { t } from './i18nService';
+import { describeFailure, failureCause, networkCause, HttpError } from './networkRequest';
 
 /** A batch fetch that aborted on one specific tune. Every batch import commits
  *  all-or-nothing — it fetches everything first and writes only once every
@@ -16,7 +17,9 @@ import { t } from './i18nService';
  *  list of IDs has nothing but the numbers. */
 export class TuneFetchError extends Error {
   constructor(readonly ref: string, readonly tuneName: string | undefined, cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause));
+    // `cause` kept (2026-12-06): what failed on that tune — the network, or a
+    // server's answer — decides how it is told (networkRequest.ts).
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = 'TuneFetchError';
   }
 }
@@ -34,15 +37,49 @@ export class TuneUnavailableError extends Error {
   }
 }
 
-/** A tune a batch went past without importing. */
+/** A tune a batch went past without importing. `notFound`: the source has no
+ *  such tune (a 404) — gone past like a 451 since 2026-12-06 (the user), where
+ *  it used to throw the whole batch away; absent, it is the 451. */
 export interface SkippedTune {
   id: number;
   name?: string;
+  notFound?: true;
+  /** Named when it is not TheSession, so that two catalogues' bare ids in one
+   *  summary are not mistaken for each other. */
+  source?: string;
+}
+
+/** Whether a batch goes past this failure (the tune is not to be had: 451 or
+ *  404) rather than abandon the lot — anything else (the network) still does.
+ *  Null when it does not; the entry to record otherwise. */
+export function skippableTune(e: unknown, id: number, name: string | undefined): SkippedTune | null {
+  const inner = e instanceof TuneFetchError ? (e.cause ?? e) : e;
+  if (e instanceof TuneUnavailableError || inner instanceof TuneUnavailableError) return { id, name };
+  if (inner instanceof HttpError && inner.status === 404) return { id, name, notFound: true };
+  return null;
+}
+
+/** The clauses a batch summary appends for the tunes it went past: those not
+ *  publicly available (451), then those the source does not have (404). */
+export function skippedClauses(skipped: SkippedTune[]): string[] {
+  const out: string[] = [];
+  const legal = skipped.filter(s => !s.notFound);
+  const missing = skipped.filter(s => s.notFound);
+  if (legal.length > 0) {
+    out.push(t(legal.length === 1 ? 'theSession.status.batchBlocked' : 'theSession.status.batchBlockedPlural',
+      { count: legal.length, tunes: legal.map(describeTune).join(', ') }));
+  }
+  if (missing.length > 0) {
+    out.push(t(missing.length === 1 ? 'theSession.status.batchNotFound' : 'theSession.status.batchNotFoundPlural',
+      { count: missing.length, tunes: missing.map(describeTune).join(', ') }));
+  }
+  return out;
 }
 
 /** "Cooley's (1)", or just "1" when the batch never learned the name. */
 export function describeTune(tune: SkippedTune): string {
-  return tune.name ? `${tune.name} (${tune.id})` : String(tune.id);
+  const id = tune.source ? `${tune.source} ${tune.id}` : String(tune.id);
+  return tune.name ? `${tune.name} (${id})` : id;
 }
 
 /** Runs `fetch`, labelling any failure with the tune it happened on. An
@@ -63,13 +100,34 @@ export async function withTuneIdentity<T>(ref: string, name: string | undefined,
  *  specific tune, otherwise the plain message under `fallbackKey` — a tunebook
  *  pagination error, a cold scraper, a network drop before the first fetch. */
 export function tuneFetchStatus(e: unknown, fallbackKey: string): string {
-  if (e instanceof TuneUnavailableError) return t('common.tuneUnavailable', { ref: e.ref });
+  if (e instanceof TuneUnavailableError) return t('common.tuneUnavailable', { ref: refLabel(e.ref) });
   if (e instanceof TuneFetchError) {
+    // The network said as the network ("hors connexion"), not as the raw
+    // "Failed to fetch" a browser hands over (2026-12-06).
     return t(e.tuneName ? 'common.tuneFetchErrorNamed' : 'common.tuneFetchError', {
       name: e.tuneName ?? '',
-      ref: e.ref,
-      message: e.message,
+      ref: refLabel(e.ref),
+      message: tuneFailureCause(e),
     });
   }
-  return t(fallbackKey, { message: e instanceof Error ? e.message : String(e) });
+  return describeFailure(e, message => t(fallbackKey, { message }));
+}
+
+/** A reference as the summaries write it (2026-12-06): « 78 » for TheSession,
+ *  « irishtune.info 5 » — never the internal « thesession:78 ». */
+function refLabel(ref: string): string {
+  const [source, id] = ref.split(':');
+  if (id === undefined) return ref;
+  return source === 'thesession' ? id : source === 'irishtuneinfo' ? `irishtune.info ${id}` : ref;
+}
+
+/** Why one tune could not be had, as a short cause: the source's own two
+ *  verdicts in words (a 404, a 451), else the network's or the server's — never
+ *  « TheSession fetch failed: 404 » (the tester, 2026-12-06). Looks inside a
+ *  TuneFetchError, where a batch keeps what really happened. */
+export function tuneFailureCause(e: unknown): string {
+  const inner = e instanceof TuneFetchError ? (e.cause ?? e) : e;
+  if (inner instanceof TuneUnavailableError) return t('common.tuneCause.unavailable');
+  if (inner instanceof HttpError && inner.status === 404) return t('common.tuneCause.notFound');
+  return networkCause(inner) ?? failureCause(inner);
 }

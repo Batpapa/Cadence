@@ -8,6 +8,7 @@ import { PlusIcon, CloudIcon, CloudUpIcon, TrashIcon, ResetIcon, UploadIcon, Pla
 import { downloadIcon } from '../../components/playbackIcons';
 import { IconButton, TARGET_RING } from '../../components/ui';
 import { deckPins } from '../../components/deckPins';
+import { failureCause } from '../../services/networkRequest';
 import { fromAttrs } from '../../components/navOrigin';
 import type { ContextMenuEntry } from '../../components/contextMenu';
 import { confirmModal, alertModal, showModal, closeModalOf, renderModalBody } from '../../components/modal';
@@ -18,6 +19,7 @@ import {
   audioDownloadProgress, audioArrivals, downloadSyncedAudioOnce, keepSyncedAudioHere,
 } from '../db';
 import { isDriveConnected } from '../../services/driveService';
+import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import type { Analysis, Detection, SyncedAudio } from '../model';
 import { analyserModuleOf } from '../model';
 import { alternatePickFields, withManualAlternate, manualAlternateRemovalFields, insertionIndex } from '../model';
@@ -440,7 +442,14 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
 
   const failedTransfer = (e: unknown) => alertModal(
     t('sessions.syncAudio.failed.title'),
-    t('sessions.syncAudio.failed.message', { error: e instanceof Error ? e.message : String(e) }),
+    t('sessions.syncAudio.failed.message', { error: failureCause(e) }),
+  );
+  // Removing is not transferring: its own words (2026-12-06), and the file is
+  // said to be still there — the record is kept when the trash failed.
+  // A Google window closed: the user's own answer, nothing to report.
+  const failedRemove = (e: unknown) => isDriveAuthFailure(e) || alertModal(
+    t('sessions.syncAudio.removeFailed.title'),
+    t('sessions.syncAudio.removeFailed.message', { error: failureCause(e) }),
   );
 
   /** Removes the Drive copy. Confirmed, because it destroys something: the copy
@@ -457,7 +466,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       t('sessions.syncAudio.remove.ok'),
       () => {
         setBusySync(true);
-        void unsyncSessionAudio(session.id).catch(failedTransfer).finally(() => setBusySync(false));
+        void unsyncSessionAudio(session.id).catch(failedRemove).finally(() => setBusySync(false));
       },
     );
   };

@@ -199,8 +199,10 @@ function LinkBody({ draft, initial, state, known, saved, lookup, disabled, busy,
     : trimmed !== initial.url.trim() || mode !== initial.mode
       || savedName(mode, name, auto) !== savedName(initial.mode, initial.name, auto);
   // Refusals that typing again will not change. NOT 'nowhere', which is also
-  // what a dropped connection reads as: there, Save is the way to try again.
-  const refused = current?.state === 'bad' && current.why !== 'nowhere';
+  // what a dropped connection reads as, nor 'offline' or 'unreachable'
+  // (2026-12-06): there, Save is the way to try again.
+  const refused = current?.state === 'bad' && current.why !== 'nowhere' && current.why !== 'offline'
+    && current.why !== 'unreachable';
   // A link with no name is the row's label missing: an external one shows
   // the name and nothing else, and the URL it would fall back to is exactly
   // what the name exists to replace.

@@ -8,7 +8,7 @@ import { sortByRelevance } from '../services/nameSearch';
 import { readCardPackage } from '../services/importExport';
 import { addCardsToDecks } from '../services/deckService';
 import { externaliseIncoming, uploadAttachmentSoon, mutateWithRule } from '../services/attachmentStore';
-import { downloadShareBlob } from '../services/shareService';
+import { downloadShareBlob, shareFailure } from '../services/shareService';
 import { mutate, appState } from '../store';
 import {
   searchTunes, fetchTuneById, fetchMemberTunes, fetchMemberInfo, searchMembers, fetchTunesByIds,
@@ -17,8 +17,9 @@ import {
   type MemberSearchResult,
 } from '../services/theSessionService';
 import { defaultTuneRepeat } from '../services/abcService';
-import { describeTune, tuneFetchStatus, TuneUnavailableError, type SkippedTune } from '../services/tuneFetchError';
-import { ensureTuneSearchIndex, searchLocalTuneIndex } from '../services/tuneNameIndexService';
+import { skippedClauses, skippableTune, tuneFetchStatus, TuneUnavailableError, type SkippedTune } from '../services/tuneFetchError';
+import { ensureTuneSearchIndex, searchLocalTuneIndex, aliasesUnavailable } from '../services/tuneNameIndexService';
+import { HttpError, describeFailure } from '../services/networkRequest';
 import { t } from '../services/i18nService';
 import { theSessionOffered, irishTuneInfoOffered } from '../services/extensions';
 import { modalMaxH, modalMaxW } from '../services/zoomService';
@@ -81,11 +82,17 @@ function offerDependencies(deps: Card[], setStatus: (c: ComponentChild) => void)
     () => showDeckChoiceModal({
       onConfirm: (deckIds) => { void (async () => {
         try { setStatus(successLine(await importCardPackage(missing, deckIds))); }
-        catch (e) { setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }))); }
+        catch (e) { setStatus(errorLine(tsFailure(e))); }
       })(); },
     }),
     { destructive: false },
   );
+}
+
+/** A TheSession failure where nothing else says what happened: the network
+ *  in its own words, anything else as before (2026-12-06). */
+function tsFailure(e: unknown): string {
+  return describeFailure(e, message => t('theSession.error', { message }));
 }
 
 /** A failed member lookup, told apart: removed, never existed, or the network.
@@ -94,7 +101,7 @@ function memberErrorStatus(e: unknown): string {
   if (e instanceof MemberUnavailableError) {
     return t(e.reason === 'gone' ? 'theSession.member.gone' : 'theSession.member.notFound');
   }
-  return t('theSession.error', { message: e instanceof Error ? e.message : String(e) });
+  return tsFailure(e);
 }
 
 /** "✓ 3 imported, 2 already in library skipped, 1 removed from TheSession: …"
@@ -105,10 +112,7 @@ function batchSummary(imported: number, skipped: number, blocked: SkippedTune[])
   const base = t('theSession.status.batchDone', { count: imported });
   const extras: string[] = [];
   if (skipped > 0) extras.push(t('theSession.status.batchSkipped', { count: skipped }));
-  if (blocked.length > 0) {
-    extras.push(t(blocked.length === 1 ? 'theSession.status.batchBlocked' : 'theSession.status.batchBlockedPlural',
-      { count: blocked.length, tunes: blocked.map(describeTune).join(', ') }));
-  }
+  extras.push(...skippedClauses(blocked));
   return extras.length > 0 ? base.replace('.', '') + extras.join('') + '.' : base;
 }
 
@@ -174,7 +178,7 @@ export function TheSessionBody({ ctx, getTargetDeckIds, onNavigateToCard, withDe
     try {
       tune = await fetchTuneById(tuneId);
     } catch (e) {
-      setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) })));
+      setStatus(errorLine(tsFailure(e)));
       setBusy(false);
       return;
     }
@@ -238,7 +242,9 @@ export function TheSessionBody({ ctx, getTargetDeckIds, onNavigateToCard, withDe
       <div data-tour="ts-tabs">
         <Segmented
           value={tab}
-          onChange={setTab}
+          // Another tab, another question: the last one's answer (« Morceau
+          // introuvable. ») must not stand under it (the tester, 2026-12-06).
+          onChange={next => { setTab(next); setStatus(''); }}
           options={[
             { value: 'tune', label: t('theSession.tabTune') },
             { value: 'member', label: t('theSession.tabMember') },
@@ -263,7 +269,7 @@ export function TheSessionBody({ ctx, getTargetDeckIds, onNavigateToCard, withDe
         )}
       </div>
 
-      <div class="text-xs text-muted min-h-[1.25rem]">{status}</div>
+      {status && <div class="text-xs text-muted">{status}</div>}
     </div>
   );
 }
@@ -353,7 +359,11 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
           if (!fresh()) return;
           // 451 is not "no such tune": it exists and was taken down. Calling
           // that "not found" sends the user hunting for a typo they didn't make.
-          setStatus(errorLine(e instanceof TuneUnavailableError ? t('theSession.id.unavailable') : t('theSession.id.notFound')));
+          // Not found only on the server's own 404: offline, or a server
+          // error, used to read as a typo too (2026-12-06).
+          setStatus(errorLine(e instanceof TuneUnavailableError ? t('theSession.id.unavailable')
+            : e instanceof HttpError && e.status === 404 ? t('theSession.id.notFound')
+            : tsFailure(e)));
         }
       }, 150);
     } else if (trimmed.length >= 2) {
@@ -381,8 +391,13 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
             tunes = sortByRelevance(remote, trimmed).map(r => ({ ...r, via: r.alias }));
           }
           suggestions.show(tunes);
-          setStatus(tunes.length ? '' : t('theSession.noResults'));
-        } catch (e) { setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }))); }
+          // Nothing found while the aliases could not load: said, since the
+          // name searched for may well be one (2026-12-06). With results, the
+          // fallback stays silent, as decided.
+          setStatus(tunes.length ? '' : aliasesUnavailable()
+            ? <InlineStatus tone="warn">{t('theSession.noResultsNoAliases')}</InlineStatus>
+            : t('theSession.noResults'));
+        } catch (e) { setStatus(errorLine(tsFailure(e))); }
       }, 300);
     }
   };
@@ -532,7 +547,7 @@ function useMemberLookup(setStatus: (c: ComponentChild) => void, preview: (membe
           const sorted = sortByRelevance(members, trimmed);
           suggestions.show(sorted);
           setStatus(sorted.length ? '' : t('theSession.noResults'));
-        } catch (e) { setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }))); }
+        } catch (e) { setStatus(errorLine(tsFailure(e))); }
       }, 300);
     }
   };
@@ -713,8 +728,10 @@ function BookmarksTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTab
         try {
           newCards.push(await buildTuneCardWithSetting(bookmark));
         } catch (e) {
-          if (!(e instanceof TuneUnavailableError)) throw e;
-          blocked.push({ id: bookmark.tuneId, name: bookmark.name || undefined });
+          // Not to be had (451, 404): gone past; the network ends the batch.
+          const skippedTune = skippableTune(e, bookmark.tuneId, bookmark.name || undefined);
+          if (!skippedTune) throw e;
+          blocked.push(skippedTune);
         }
       }
 
@@ -982,7 +999,7 @@ function CreateStep({ withDeckChoice, getChosenDeckIds, onOpenCard }: {
         {t('newCard.createBtn')}
       </button>
       </div>
-      <div class="text-xs text-muted min-h-[1.25rem]">{status}</div>
+      {status && <div class="text-xs text-muted">{status}</div>}
     </>
   );
 }
@@ -1029,7 +1046,7 @@ function JsonFileStep({ getChosenDeckIds, withDeckChoice }: {
     try {
       ({ cards, dependencies } = await readCardPackage(file));
     } catch (e) {
-      setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) })));
+      setStatus(errorLine(tsFailure(e)));
       setBusy(false);
       return;
     }
@@ -1040,7 +1057,7 @@ function JsonFileStep({ getChosenDeckIds, withDeckChoice }: {
           setStatus(successLine(await importCardPackage(cards, getChosenDeckIds())));
           offerDependencies(dependencies, setStatus);
         }
-        catch (e) { setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }))); }
+        catch (e) { setStatus(errorLine(tsFailure(e))); }
         finally { setBusy(false); }
       })(); },
       () => { setStatus(''); setBusy(false); },
@@ -1065,7 +1082,7 @@ function JsonFileStep({ getChosenDeckIds, withDeckChoice }: {
       >
         {t('newCard.import.pick')}
       </button>
-      <div class="text-xs text-muted min-h-[1.25rem]">{status}</div>
+      {status && <div class="text-xs text-muted">{status}</div>}
     </>
   );
 }
@@ -1091,7 +1108,7 @@ function ShareStep({ getChosenDeckIds, withDeckChoice }: {
       const file = new File([await downloadShareBlob(trimmed)], `share-${trimmed}.cdc`, { type: 'application/octet-stream' });
       ({ cards, dependencies } = await readCardPackage(file));
     } catch (e) {
-      setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) })));
+      setStatus(errorLine(shareFailure(e)));
       setBusy(false);
       return;
     }
@@ -1102,7 +1119,7 @@ function ShareStep({ getChosenDeckIds, withDeckChoice }: {
           setStatus(successLine(await importCardPackage(cards, getChosenDeckIds())));
           offerDependencies(dependencies, setStatus);
         }
-        catch (e) { setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }))); }
+        catch (e) { setStatus(errorLine(tsFailure(e))); }
         finally { setBusy(false); }
       })(); },
       () => { setStatus(''); setBusy(false); },
@@ -1126,7 +1143,7 @@ function ShareStep({ getChosenDeckIds, withDeckChoice }: {
           {t('newCard.share.importBtn')}
         </button>
       </div>
-      <div class="text-xs text-muted min-h-[1.25rem]">{status}</div>
+      {status && <div class="text-xs text-muted">{status}</div>}
     </>
   );
 }

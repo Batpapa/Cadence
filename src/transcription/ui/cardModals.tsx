@@ -142,7 +142,7 @@ function CreateStep({ record, onOpenCard }: { record: TranscriptionRecord; onOpe
       <button type="button" class="btn-primary w-full mt-1" disabled={busy || !name.trim()} onClick={create}>
         {t('newCard.createBtn')}
       </button>
-      <div class="text-xs text-muted min-h-[1.25rem]">{status}</div>
+      {status && <div class="text-xs text-muted">{status}</div>}
     </div>
   );
 }
@@ -166,7 +166,7 @@ function ExistingStep({ record, onOpenCard }: { record: TranscriptionRecord; onO
             });
         }}
       />
-      <div class="text-xs text-muted min-h-[1.25rem]">{status}</div>
+      {status && <div class="text-xs text-muted">{status}</div>}
     </div>
   );
 }

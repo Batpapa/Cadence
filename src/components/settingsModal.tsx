@@ -13,7 +13,7 @@ import { transcriptionAudio } from '../transcription/audioSync';
 import { TrashIcon, ResetIcon, HelpIcon, ExpandIcon, CollapseIcon, CrossIcon, PlusIcon, MinusIcon, UploadIcon, ImportTrayIcon, studyIconSvg } from './icons';
 import { IconButton, Switch } from './ui';
 import { initialsOf } from './initials';
-import { confirmModal, closeModal, closeAllModals, showModal, renderModalBody, alertModal, useBackdropClose, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
+import { confirmModal, closeModal, closeModalOf, closeAllModals, showModal, renderModalBody, alertModal, useBackdropClose, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
 import { getZoom, zoomIn, zoomOut, canZoomIn, canZoomOut, modalMaxH, modalMaxW, zoomWorks } from '../services/zoomService';
 import { playbackVolumePercent, setPlaybackVolumePercent, DEFAULT_VOLUME_PERCENT } from '../services/playbackVolume';
 import { getTheme, setTheme, type Theme } from '../services/themeService';
@@ -22,7 +22,7 @@ import { applyExternalData } from '../services/migration';
 import { exportBackup, exportSnapshotBackup } from '../services/importExport';
 import { exportFullBackup, fullBackupSize, parseBackup, restoreFullBackupAudio, BackupTooLarge, MAX_FULL_BACKUP_BYTES } from '../services/fullBackup';
 import {
-  restoreExternalAttachments, uploadPendingAttachments, externalAttachmentBytes,
+  restoreExternalAttachments, uploadPendingAttachments, externalAttachmentBytes, attachmentBacklog, refreshAttachmentBacklog,
   conversionPlan, applyConversion, freeableAttachments, freeUploadedAttachments, sweepLocalAttachments,
   purgeCondemnedFiles, DEFAULT_THRESHOLD_KB, type ConversionPlan,
 } from '../services/attachmentStore';
@@ -30,8 +30,12 @@ import { askIncompleteExport } from './incompleteExportModal';
 import { findDriveOrphans, trashDriveOrphans, driveStorageUsage, OrphanScanUnavailable, type DriveOrphan } from '../services/driveOrphans';
 import { listSnapshots, getSnapshotState, deleteSnapshot, type SnapshotMeta } from '../services/snapshotService';
 import { t, setLanguage } from '../services/i18nService';
-import { initDriveClient, isDriveFeatureEnabled, isDriveConnected, getDriveStatus, onStatusChange, connectDrive, disconnectDrive, clearDriveOwner, syncToCloud, manualSync, isLikelyInAppBrowser, type DriveStatus } from '../services/driveService';
+import { initDriveClient, isDriveFeatureEnabled, isDriveConnected, getDriveStatus, onStatusChange, connectDrive, disconnectDrive, clearDriveOwner, syncToCloud, manualSync, isLikelyInAppBrowser, hasUnpushedChanges, isConflictPending, lastDriveSyncError, type DriveStatus } from '../services/driveService';
+import { isDriveAuthFailure } from '../services/driveAuthFailure';
 import { applyDriveState, showDriveConflictModal } from './driveConflictModal';
+import { connectFailureMessage } from './driveFailure';
+import { syncFromClick } from './syncFromClick';
+import { describeFailure, isOffline, networkCause, NetworkFailure } from '../services/networkRequest';
 import type { Lang } from '../services/i18nService';
 import { appState, getContext } from '../store';
 import { CustomSelect } from './customSelect';
@@ -335,6 +339,19 @@ function DriveRow() {
   // and Safari only allows that for about a second after it — less than the
   // script can take to arrive. Same as the welcome screen (userSelector.tsx).
   useEffect(() => { void initDriveClient().catch(() => { /* retried by the press itself */ }); }, []);
+  const backlog = attachmentBacklog.value;
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+  useEffect(() => { void refreshAttachmentBacklog(); }, []);
+  // The backlog line's colour reads the network (gold offline): redrawn when
+  // it drops or comes back, as the header's cloud is.
+  const [, redrawOnNetwork] = useState(0);
+  useEffect(() => {
+    const again = () => redrawOnNetwork(n => n + 1);
+    window.addEventListener('online', again);
+    window.addEventListener('offline', again);
+    return () => { window.removeEventListener('online', again); window.removeEventListener('offline', again); };
+  }, []);
 
   const handleConnect = async (allowSharedAccount = false) => {
     try {
@@ -376,24 +393,22 @@ function DriveRow() {
           },
         ], { dismissable: false });
       }
-    } catch {
-      // Known cause: the OAuth consent screen renders blank inside chat
-      // apps' in-app browsers (WhatsApp, Instagram…) — worth a specific
-      // pointer since the status indicator alone ("Error") doesn't
-      // explain why. Expected cancellations (popup closed / consent
-      // denied) don't reach here as an error worth surfacing further.
-      if (isLikelyInAppBrowser()) {
-        const body = document.createElement('p');
-        body.className = 'text-sm text-muted leading-relaxed';
-        body.textContent = t('settings.sync.inAppBrowserError');
-        showModal(t('settings.sync.inAppBrowserTitle'), body, [{ label: t('common.close'), primary: true, onClick: closeModal }]);
-      }
+    } catch (e) {
+      // Said every time (2026-12-06): a first connect that fails binds
+      // nothing and leaves the row on « Connecter », so the row alone cannot
+      // tell a failure from nothing having happened. Cancelling Google's
+      // window is the one silence. The press asked: a dialog is fine.
+      const message = connectFailureMessage(e);
+      if (message === null) return;
+      // The chat-browser title only over the chat-browser explanation: not
+      // over Drive or the network having answered.
+      alertModal(t(message === t('settings.sync.inAppBrowserError') ? 'settings.sync.inAppBrowserTitle' : 'settings.sync.connectFailed.title'), message);
     }
   };
 
   // `dot`: the status as a small disc in its colour, where the line used to
   // start with a ● ○ ✕ glyph (UI charter, 2026-11-11).
-  const STATUS_UI: Record<DriveStatus, { text: string; cls: string; dot?: string; btnText: string; btnCls: string; btnDisabled: boolean; onClick?: () => void }> = {
+  const STATUS_UI: Record<DriveStatus, { text: string; cls: string; dot?: string; btnText: string; btnCls: string; btnDisabled: boolean; onClick?: () => void; also?: { text: string; onClick: () => void } }> = {
     disconnected: { text: '', cls: 'text-xs', btnText: t('settings.sync.connect'), btnCls: 'btn-primary text-xs shrink-0', btnDisabled: false, onClick: () => { void handleConnect(); } },
     connecting:   { text: t('settings.sync.connecting'), cls: 'text-xs text-muted', btnText: '', btnCls: 'btn-ghost text-xs shrink-0', btnDisabled: true },
     connected:    { text: t('settings.sync.connected'), cls: 'text-xs text-success', dot: 'bg-success', btnText: t('settings.sync.disconnect'), btnCls: 'btn-ghost text-xs shrink-0', btnDisabled: false, onClick: () => disconnectDrive() },
@@ -405,7 +420,12 @@ function DriveRow() {
     // rather than inventing new user-facing copy.
     pending:      { text: t('settings.sync.syncing'), cls: 'text-xs text-muted', dot: 'bg-dim', btnText: '', btnCls: 'btn-ghost text-xs shrink-0', btnDisabled: true },
     syncing:      { text: t('settings.sync.syncing'), cls: 'text-xs text-muted', dot: 'bg-dim', btnText: '', btnCls: 'btn-ghost text-xs shrink-0', btnDisabled: true },
-    error:        { text: t('settings.sync.error'), cls: 'text-xs text-danger', dot: 'bg-danger', btnText: t('settings.sync.reconnect'), btnCls: 'btn-ghost text-xs shrink-0', btnDisabled: false, onClick: () => { void handleConnect(); } },
+    // Red: the cloud's own press (2026-12-06), not a reconnect — a whole new
+    // connect wiped the merge base and ended a token that only needed a click
+    // on the conflict modal (the reviewer). Disconnecting stays beside it: the
+    // way to a fresh connect, chosen, when Drive's side is truly broken.
+    error:        { text: t('settings.sync.error'), cls: 'text-xs text-danger', dot: 'bg-danger', btnText: t('settings.sync.syncNow'), btnCls: 'btn-ghost text-xs shrink-0', btnDisabled: false, onClick: () => { void syncFromClick(); },
+                    also: { text: t('settings.sync.disconnect'), onClick: () => disconnectDrive() } },
   };
   const ui = STATUS_UI[status];
 
@@ -420,6 +440,7 @@ function DriveRow() {
             {ui.text}
           </span>
           <button class={ui.btnCls} disabled={ui.btnDisabled} onClick={ui.onClick}>{ui.btnText}</button>
+          {ui.also && <button class="btn-ghost text-xs shrink-0" onClick={ui.also.onClick}>{ui.also.text}</button>}
         </div>
       </Row>
       </div>
@@ -436,6 +457,27 @@ function DriveRow() {
           the choice is made. */}
       {status === 'disconnected' && (
         <p class="text-xs text-muted leading-relaxed -mt-1 mb-1">{t('settings.sync.localOnlyNote')}</p>
+      )}
+      {/* The attachments waiting for Drive (2026-12-06): counted, and a way
+          to send them now — which, asked by a press, may open Google's
+          window where the background passes never do. */}
+      {status !== 'disconnected' && !!backlog?.count && (
+        <div class="flex items-center gap-2 -mt-1 mb-1">
+          <p class={`text-xs leading-relaxed flex-1 ${backlog.needsToken || (backlog.failed && !isOffline()) ? 'text-danger' : 'text-warn'}`}>
+            {t(backlog.count === 1 ? 'settings.sync.attachments' : 'settings.sync.attachmentsPlural', { n: backlog.count, size: formatBytes(backlog.bytes) })}
+            {sendError && <> — {sendError}</>}
+          </p>
+          <button class="btn-ghost text-xs shrink-0" disabled={sending} onClick={() => {
+            if (isOffline()) { setSendError(t('common.network.offline')); return; }
+            setSending(true); setSendError('');
+            void uploadPendingAttachments(true).then(r => {
+              // A Google window closed: the user's own answer, nothing to report.
+              if (r.failed > 0 && !isDriveAuthFailure(r.error)) {
+                setSendError(describeFailure(r.error, message => t('sidebar.sync.attachmentsFailedMessage', { message })));
+              }
+            }).finally(() => setSending(false));
+          }}>{t('settings.sync.attachmentsSend')}</button>
+        </div>
       )}
     </>
   );
@@ -546,7 +588,7 @@ async function runImport(file: File, setBusy: (b: boolean) => void): Promise<voi
       // buildBackup), which IS the upload backlog — but nothing would
       // look at it again until the next launch, and a restore is exactly the
       // moment someone wants their library whole on their own Drive.
-      void uploadPendingAttachments();
+      void uploadPendingAttachments();   // counts the backlog shown on the cloud as it goes
     }
     // An import replaces the whole library, so everything in it has just
     // arrived from outside — which makes this the one moment the rule applies
@@ -1070,10 +1112,19 @@ function DriveOrphansRow() {
 
   const purge = (orphans: DriveOrphan[]) => {
     setBusy(true);
+    // The files that could not be trashed are said too (2026-12-06): offline,
+    // this used to announce « 0 fichiers mis à la corbeille » and nothing else.
     void trashDriveOrphans(orphans)
-      .then(r => alertModal(t('settings.orphans.done.title'),
-        t('settings.orphans.done.message', { count: r.count, size: formatBytes(r.bytes) })))
-      .catch(e => alertModal(t('settings.orphans.failed.title'), String(e)))
+      .then(r => {
+        if (r.failed > 0 && r.count === 0) {
+          alertModal(t('settings.orphans.trashFailed.title'), t(r.failed === 1 ? 'settings.orphans.trashFailedOne' : 'settings.orphans.trashFailed', { failed: r.failed }));
+          return;
+        }
+        const done = t(r.count === 1 ? 'settings.orphans.done.messageOne' : 'settings.orphans.done.message', { count: r.count, size: formatBytes(r.bytes) });
+        const failed = r.failed ? ' ' + t(r.failed === 1 ? 'settings.orphans.trashFailedOne' : 'settings.orphans.trashFailed', { failed: r.failed }) : '';
+        alertModal(t('settings.orphans.done.title'), done + failed);
+      })
+      .catch(e => alertModal(t('settings.orphans.failed.title'), describeFailure(e, message => t('theSession.error', { message }))))
       .finally(() => setBusy(false));
   };
 
@@ -1115,7 +1166,7 @@ function DriveOrphansRow() {
           ? t('settings.orphans.failed.unreadable')
           : e instanceof OrphanScanUnavailable && e.reason === 'snapshots'
             ? t('settings.orphans.failed.snapshots')
-            : String(e)))
+            : describeFailure(e, message => t('theSession.error', { message }))))
       .finally(() => setBusy(false));
   };
 
@@ -1665,8 +1716,43 @@ export function confirmLogout(): void {
   // open again.
   confirmModal(t('settings.logout'), t('settings.logout.message'), t('settings.logout.confirm'), () => {
     closeModal(); closeSettingsModal?.();
-    void manualSync().finally(() => { clearLastUserId(); location.reload(); });
+    void logoutOnceSent();
   }, { destructive: false });
+}
+
+/** Sends what is not on Drive yet, then leaves — or says it could not
+ *  (2026-12-06). It used to reload whatever the push did: a failed one turned
+ *  the cloud red for a split second before the page went, and whoever left
+ *  believed the changes had gone. They stay on the device either way, and are
+ *  sent the next time this user is opened here (resumePendingSync), so leaving
+ *  anyway loses nothing — but the user must know it, and choose. */
+async function logoutOnceSent(): Promise<void> {
+  const leave = () => { clearLastUserId(); location.reload(); };
+  if (!hasUnpushedChanges()) { leave(); return; }
+  let cause: unknown = new NetworkFailure('offline');
+  if (!isOffline()) {
+    const sending = document.createElement('p');
+    sending.className = 'text-sm text-muted leading-relaxed';
+    sending.textContent = t('settings.logout.sending');
+    showModal(t('settings.logout'), sending, [], { dismissable: false });
+    await manualSync();
+    closeModalOf(sending);
+    // The push found Drive moved on: the conflict modal is up and holds the
+    // decision; the user logs out again once it is made.
+    if (isConflictPending()) return;
+    if (!hasUnpushedChanges()) { leave(); return; }
+    cause = lastDriveSyncError();
+  }
+  const body = document.createElement('p');
+  body.className = 'text-sm text-muted leading-relaxed';
+  const why = cause ? networkCause(cause) : null;
+  body.textContent = t('settings.logout.unsent.message', { cause: why ? ` (${why})` : '' });
+  // Not red (UI charter): nothing is lost. Annuler keeps the user here, with
+  // the cloud to retry.
+  showModal(t('settings.logout.unsent.title'), body, [
+    { label: t('common.cancel'), onClick: closeModal },
+    { label: t('settings.logout.anyway'), primary: true, onClick: () => { closeModal(); leave(); } },
+  ]);
 }
 
 /** Set while the settings modal is open. It renders into its own host

@@ -7,12 +7,13 @@ import { appState, commitState, applyFromDrive, routeSignal, loadSavedRoute, ini
 import { ensureCurrentUser, ensureCurrentProfile, welcomeLanguage } from './services/userService';
 import { newUserExtensions } from './services/extensions';
 import { registerCommandPalette } from './components/commandPalette';
-import { setLanguage, lastShownLanguage } from './services/i18nService';
+import { setLanguage, lastShownLanguage, t } from './services/i18nService';
+import { connectFailureMessage } from './components/driveFailure';
 import { initPWA } from './services/pwaService';
 import { initUpdateCheck } from './services/updateService';
 import { swallowReportedSaveRejections } from './services/saveHealth';
 import { ensurePersistentStorage } from './services/storageService';
-import { initDriveClient, isDriveConnected, readDriveFile, reconcileDriveData, initDriveVisibilitySync, initDriveTokenRenewal, initDriveForUser, resumePendingSync, setReconcileHook, markReconcileFailed, connectDrive, clearDriveStateForUser, getDriveAccountEmail, isDriveFeatureEnabled, isLikelyInAppBrowser, markSyncedAfterApply, syncToCloud, manualSync, localUsersOnSameDrive, adoptDriveConnection, refreshFromDrive, type ConnectResult } from './services/driveService';
+import { initDriveClient, isDriveConnected, readDriveFile, reconcileDriveData, initDriveVisibilitySync, initDriveTokenRenewal, initDriveForUser, resumePendingSync, setReconcileHook, markReconcileFailed, connectDrive, clearDriveStateForUser, getDriveAccountEmail, isDriveFeatureEnabled, markSyncedAfterApply, syncToCloud, manualSync, localUsersOnSameDrive, adoptDriveConnection, refreshFromDrive, type ConnectResult } from './services/driveService';
 import { isTextField } from './services/softKeyboard';
 import { sessionRecordingSignal } from './session/ui/sessionStore';
 import { initSessionDbForUser, initAudioUploadRetry } from './session/db';
@@ -162,9 +163,10 @@ async function recoverUserFromDrive(root: HTMLElement): Promise<DriveRecovery> {
     result = await connectDrive();
   } catch (e) {
     discard();
-    const msg = e instanceof Error ? e.message : String(e);
-    if (msg.includes('popup_closed') || msg.includes('access_denied')) return { kind: 'cancelled' };
-    return { kind: 'failed', inAppBrowser: isLikelyInAppBrowser() };
+    // Why, in the same words as Settings' Drive row (2026-12-06) — a Drive
+    // that answered with an error used to read as an empty account here.
+    return connectFailureMessage(e) === null ? { kind: 'cancelled' }
+      : { kind: 'failed', message: () => connectFailureMessage(e) ?? '' };
   }
 
   // Once the file is found, it identifies the data beyond doubt. A user of this
@@ -193,7 +195,7 @@ async function recoverUserFromDrive(root: HTMLElement): Promise<DriveRecovery> {
     case 'wrong_account':
       // Needs a recorded owner, which a user created a moment ago cannot have.
       discard();
-      return { kind: 'failed', inAppBrowser: false };
+      return { kind: 'failed', message: () => t('userSelector.recover.failed') };
 
     case 'apply':
     case 'conflict': {

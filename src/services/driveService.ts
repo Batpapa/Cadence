@@ -5,6 +5,8 @@ import { getAllUserIds } from '../db';
 import { userKey, userKeyPrefix, forgetUserKeys } from '../userLocalKeys';
 import { isNative } from '../native/platform';
 import { decideReconcile } from './reconcilePolicy';
+import { HttpError, NetworkFailure, RequestTimeoutError, isOffline, readJson, timedFetch } from './networkRequest';
+import { NEEDS_AUTH, AUTH_FAILED, isDriveAuthFailure } from './driveAuthFailure';
 
 export type DriveStatus = 'disconnected' | 'connecting' | 'pending' | 'syncing' | 'connected' | 'error';
 
@@ -56,14 +58,6 @@ const LS_EXPIRES_AT = 'cadence_token_expires_at';
  *  users on two Google accounts must not reuse one's token for the other. */
 const LS_TOKEN_OWNER = 'cadence_token_owner';
 
-/** Thrown when a token is needed but this particular path may not raise a
- *  window (the tab is being hidden, or an automatic prompt was already
- *  declined). Not an error to report — the cloud button turns yellow. */
-const NEEDS_AUTH = 'needs_auth';
-/** Thrown when a token *was* asked for and the attempt failed — window blocked,
- *  closed, denied, timed out. Distinct from a network error, because it is the
- *  one that must stop the automatic paths from asking on a loop. */
-const AUTH_FAILED = 'auth_failed';
 
 /** An automatic (non-clicked) token request has already failed once. Until
  *  something changes — a granted token, a click, a fresh boot — the timers stop
@@ -395,6 +389,8 @@ function recordSyncPoint(driveTs: number, version: string | null, syncedSeq: num
   if (version !== null) localStorage.setItem(lsSyncedVersion(), version);
   else localStorage.removeItem(lsSyncedVersion());
   localStorage.removeItem(lsFailed());
+  lastFlushError = null;
+  lastFailureWasRead = false;
   // Whatever upload was waiting for its answer is now either this sync point or
   // behind it.
   localStorage.removeItem(lsInflight());
@@ -587,6 +583,10 @@ async function requestNativeToken(interactive: boolean, selectAccount = false): 
     return token;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    // Play services' own network failure (CommonStatusCodes.NETWORK_ERROR, 7,
+    // in the ApiException's "7: …"): the network, not a declined window — the
+    // click that asked is owed a reason (the third reviewer, 2026-12-06).
+    if (/^7:|network/i.test(msg)) throw new NetworkFailure(msg);
     throw new Error(msg === NEEDS_AUTH ? NEEDS_AUTH : `${AUTH_FAILED}: ${msg}`);
   }
 }
@@ -672,13 +672,22 @@ async function getToken(interactive: boolean): Promise<string> {
     autoPromptFailed = false;     // it worked — automatic paths may ask again
     return tok;
   } catch (e) {
-    // Distinguishable from a network failure so the caller can decide whether
-    // to keep prompting; a declined or blocked window must not become a loop.
-    const msg = e instanceof Error ? e.message : String(e);
-    // The native path has already classified its own failure.
-    if (msg.startsWith(AUTH_FAILED)) throw e;
-    throw new Error(`${AUTH_FAILED}: ${msg}`);
+    throw asAuthFailure(e);
   }
+}
+
+/** A token window that failed, as AUTH_FAILED: distinguishable from a network
+ *  failure so the caller can decide whether to keep prompting (a declined or
+ *  blocked window must not become a loop) and keep quiet about a window the
+ *  user closed. */
+function asAuthFailure(e: unknown): unknown {
+  // The network failing under the token request (Play services' error 7,
+  // requestNativeToken) stays the network: said to the click, not taken for a
+  // closed window (the fourth reviewer, 2026-12-06).
+  if (e instanceof NetworkFailure) return e;
+  const msg = e instanceof Error ? e.message : String(e);
+  // The native path has already classified its own failure.
+  return msg.startsWith(AUTH_FAILED) ? e : new Error(`${AUTH_FAILED}: ${msg}`);
 }
 
 /** What a Drive request that never answers is turned into: a failure like any
@@ -724,7 +733,9 @@ async function driveRequest(url: string, options: RequestInit = {}, interactive 
         signal: abort.signal,
       });
     } catch (e) {
-      if (abort.signal.aborted) throw new Error(DRIVE_TIMEOUT);
+      // A timeout, not an AbortError: nothing cancelled it, and it must be told
+      // as the network it is (networkRequest.ts).
+      if (abort.signal.aborted) throw new RequestTimeoutError(DRIVE_TIMEOUT);
       throw e;
     } finally {
       // The answer has started: reading it is not timed (see the budget).
@@ -740,13 +751,28 @@ async function driveRequest(url: string, options: RequestInit = {}, interactive 
       // first, then ask again — silently, a grant needs no gesture here.
       const { GoogleDriveAuth } = await import('../native/googleDriveAuth');
       await GoogleDriveAuth.clearToken({ token }).catch(() => { /* asking again is still worth it */ });
-      return doFetch(await getToken(interactive));
+      return asRateLimit(await doFetch(await getToken(interactive)));
     }
     // A token rejected mid-flight needs a fresh one, which needs a gesture.
     if (!interactive) throw new Error(NEEDS_AUTH);
-    return doFetch(await requestTokenOnce());
+    // Classified like getToken's (2026-12-06): a window closed here used to
+    // come back as a bare « popup_closed », reported as a Drive failure.
+    return asRateLimit(await doFetch(await requestTokenOnce().catch((e: unknown) => { throw asAuthFailure(e); })));
   }
-  return resp;
+  return asRateLimit(resp);
+}
+
+/** Drive says « too many requests » with a 403 whose reason is a rate limit
+ *  (userRateLimitExceeded, rateLimitExceeded) — Google's own advice is to treat
+ *  it as a 429. Answered as one, so that it reads « momentanément
+ *  indisponible » and retries like one (the user, 2026-12-06); any other 403
+ *  (rights, storage quota) is left as it is. */
+async function asRateLimit(resp: Response): Promise<Response> {
+  if (resp.status !== 403 || typeof resp.clone !== 'function') return resp;
+  // Bounded like any body read here (bodyWithin): a stalled 403 must not hold.
+  const body = await withinMs(resp.clone().text(), DRIVE_ANSWER_MS).catch(() => '');
+  if (!/"(user)?RateLimitExceeded"/i.test(body)) return resp;
+  return new Response(body, { status: 429, statusText: 'Rate limit (403)', headers: resp.headers });
 }
 
 /** Only ever runs from connectDrive(), i.e. behind a button — interactive.
@@ -759,28 +785,64 @@ async function findOrCreateFile(): Promise<{ id: string; created: boolean }> {
   const search = await driveRequest(
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`, {}, true
   );
-  const data = await search.json() as { files?: Array<{ id: string }> };
-  if (data.files?.length) return { id: data.files[0]!.id, created: false };
+  // Only an answered, well-formed search may say "there is no file". Until
+  // 2026-12-06 any answer was read for its list: a 403, a 429 or a 500 has
+  // none, so it read as "no file" and a SECOND cadence-data.json was created
+  // beside the real one — which this device then synced on its own, never
+  // having read the user's data. Unknown is not empty: the connect aborts.
+  if (!search.ok) throw new HttpError(search.status, `drive_unreadable: search ${search.status}`);
+  // An answered search with no `files` key is read as empty, like every other
+  // listing here (files ?? []): Google's own samples read it that way, and
+  // refusing it could fail every first connect. Anything else is not a list.
+  const files = (await readJson(search) as { files?: unknown }).files ?? [];
+  if (!Array.isArray(files)) throw new Error('drive_unreadable: search without a list');
+  if (files.length) {
+    const id = (files[0] as { id?: unknown }).id;
+    if (typeof id !== 'string' || !id) throw new Error('drive_unreadable: a file without an id');
+    return { id, created: false };
+  }
   const create = await driveRequest('https://www.googleapis.com/drive/v3/files', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: FILE_NAME, mimeType: 'application/json' }),
   }, true);
-  return { id: ((await create.json()) as { id: string }).id, created: true };
+  // A failed create used to bind the string "undefined" as the file id.
+  if (!create.ok) throw new HttpError(create.status, `drive_create_failed: ${create.status}`);
+  const id = ((await readJson(create)) as { id?: string }).id;
+  if (!id) throw new Error('drive_create_failed: no id');
+  return { id, created: true };
 }
 
-/** Who the connected account is, from Drive's own about.get. Best-effort: on
- *  any failure the callers simply carry on without an identity, exactly as they
- *  did when this information was never available at all. */
-async function fetchDriveIdentity(token: string): Promise<{ googleId: string; email: string }> {
-  try {
-    const resp = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(permissionId,emailAddress)', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!resp.ok) return { googleId: '', email: '' };
-    const user = ((await resp.json()) as { user?: { permissionId?: string; emailAddress?: string } }).user;
-    return { googleId: user?.permissionId ?? '', email: user?.emailAddress ?? '' };
-  } catch { return { googleId: '', email: '' }; }
+/** Who the connected account is, from Drive's own about.get — strictly: a
+ *  failure throws, and an answer without the account's id throws too. The
+ *  connect needs it (2026-12-06): without it the wrong-account and
+ *  shared-account guards were skipped in silence, and data could be bound to
+ *  the wrong account. Bounded like any Drive request, so a stalled answer no
+ *  longer leaves Connect on « Connexion… » for good.
+ *  `token` null: the connect's own call, made through driveRequest, so that a
+ *  token Google hands back already dead (401 — Play services' cache, see
+ *  driveRequest) is replaced as on every other call, instead of failing the
+ *  connect for the hour. */
+async function readDriveIdentity(token: string | null): Promise<{ googleId: string; email: string }> {
+  const url = 'https://www.googleapis.com/drive/v3/about?fields=user(permissionId,emailAddress)';
+  const read = async (resp: Response) => {
+    if (!resp.ok) throw new HttpError(resp.status, `drive_identity: ${resp.status}`);
+    const user = ((await readJson(resp)) as { user?: { permissionId?: string; emailAddress?: string } }).user;
+    if (!user?.permissionId) throw new Error('drive_identity: no account id');
+    return { googleId: user.permissionId, email: user.emailAddress ?? '' };
+  };
+  if (token === null) return read(await driveRequest(url, {}, true));
+  return timedFetch(url, {
+    timeoutMs: driveAnswerBudgetMs(undefined),
+    init: { headers: { Authorization: `Bearer ${token}` } },
+  }, read);
+}
+
+/** The same, best-effort: on any failure an empty identity, exactly as when
+ *  this information was never available at all — for backfillLoginHint, which
+ *  must stay silent. */
+function fetchDriveIdentity(token: string): Promise<{ googleId: string; email: string }> {
+  return readDriveIdentity(token).catch(() => ({ googleId: '', email: '' }));
 }
 
 /** Records the account for connections that never got one.
@@ -814,6 +876,10 @@ async function backfillLoginHint(): Promise<void> {
 }
 
 export async function connectDrive(allowSharedAccount = false): Promise<ConnectResult> {
+  // Known offline: said at once, before anything is touched — offline, the
+  // sign-in script never arrives, and the failure used to come before any
+  // status was shown, so the button did nothing at all (2026-12-06).
+  if (isOffline()) throw new NetworkFailure('offline');
   await initDriveClient();
   if (!tokenClient && !isNative()) throw new Error('Drive client not ready');
   setStatus('connecting');
@@ -826,8 +892,12 @@ export async function connectDrive(allowSharedAccount = false): Promise<ConnectR
   localStorage.removeItem(lsSyncedVersion());
   localStorage.removeItem(lsFailed());
   localStorage.removeItem(lsInflight());
+  // What this attempt records of the account, so that a failure before
+  // anything is bound takes it back (see the catch).
+  let recordedOwner = false;
+  const hintBefore = localStorage.getItem(lsHint());
   try {
-    const token = await requestToken('consent');
+    await requestToken('consent');
     // Who the account is, from Drive's own about.get — which the drive.file
     // scope authorises. It used to come from oauth2/v3/userinfo, which needs an
     // openid/email/profile scope this app never requests: the call answered 401,
@@ -836,7 +906,9 @@ export async function connectDrive(allowSharedAccount = false): Promise<ConnectR
     // silently disabled the wrong-account and shared-account guards below, the
     // token's cross-account check, and let the welcome screen's recovery create
     // a second copy of a user already on the device.
-    const { googleId, email } = await fetchDriveIdentity(token);
+    // Strict since 2026-12-06: an account that cannot be identified aborts the
+    // connect, rather than skip the two guards below in silence.
+    const { googleId, email } = await readDriveIdentity(null);
 
     const existingOwner = localStorage.getItem(lsOwner());
     if (existingOwner && googleId && existingOwner !== googleId) {
@@ -877,6 +949,7 @@ export async function connectDrive(allowSharedAccount = false): Promise<ConnectR
 
     if (email)    localStorage.setItem(lsHint(), email);
     if (googleId) {
+      recordedOwner = !existingOwner;
       localStorage.setItem(lsOwner(), googleId);
       // The token was obtained before the owner was known (first connect), so
       // stamp it here too — otherwise the cross-account guard in
@@ -917,7 +990,24 @@ export async function connectDrive(allowSharedAccount = false): Promise<ConnectR
 
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    setStatus(msg.includes('popup_closed') || msg.includes('access_denied') ? 'disconnected' : 'error');
+    // A first connect that failed binds nothing: 'disconnected', not a red
+    // cloud with no file behind it (2026-12-06) — the caller says why.
+    const cancelled = msg.includes('popup_closed') || msg.includes('access_denied');
+    // Nor does it keep the account it named (the tester, 2026-12-06): Drive's
+    // file could not be looked for or made, nothing is bound, and an owner left
+    // behind would turn a retry with another account into « mauvais compte ».
+    // Only what this attempt wrote: an owner from before stays.
+    if (!isDriveConnected() && recordedOwner) {
+      localStorage.removeItem(lsOwner());
+      if (hintBefore === null) localStorage.removeItem(lsHint());
+      else localStorage.setItem(lsHint(), hintBefore);
+      // And the token with its owner label (LS_TOKEN_OWNER): left behind, a
+      // retry with another account could store that one's token under this
+      // label, and another user bound to this account would use it (the third
+      // reviewer). A connect asks consent anyway.
+      clearStoredToken();
+    }
+    setStatus(cancelled || !isDriveConnected() ? 'disconnected' : 'error');
     throw e;
   }
 }
@@ -955,6 +1045,8 @@ async function flushSync(interactive = false): Promise<void> {
   if (!_state.fileId || !_state.pendingState || _state.flushInProgress) return;
   if (_state.retryTimer) { clearTimeout(_state.retryTimer); _state.retryTimer = null; }
   _state.flushInProgress = true;
+  let settled!: () => void;
+  flushSettled = new Promise(resolve => { settled = resolve; });
   // Blue from the start, not from the upload (2026-10-19): the precondition
   // below is a round trip to Drive, and a full read of the file when the
   // version has moved — the cloud stayed yellow through all of it, and a click
@@ -985,6 +1077,10 @@ async function flushSync(interactive = false): Promise<void> {
       // 'apply' replaced what the buffer holds; 'conflict' means the user is
       // mid-decision (conflictPending now blocks re-entry) — either way the
       // buffered state must not be pushed.
+      // Drive answered: an older failure is no longer the reason for anything
+      // (a click would have shown it over the conflict modal — the fourth
+      // reviewer, 2026-12-06).
+      lastFlushError = null;
       if (!localWins) return;
       if (!_state.pendingState) return;  // the reconciliation may have cleared it
     }
@@ -1009,37 +1105,52 @@ async function flushSync(interactive = false): Promise<void> {
       { method: 'PATCH', body: payload, headers: { 'Content-Type': 'application/json' } },
       interactive,
     );
-    if (!resp.ok) throw new Error(`upload failed: ${resp.status}`);
+    if (!resp.ok) throw new HttpError(resp.status, `upload failed: ${resp.status}`);
     // The response carries the file's post-write version — the next flush's
     // precondition. If it can't be parsed, record no base: the next flush then
     // re-reads before pushing (safe), instead of trusting a stale one.
     let version: string | null = null;
     try {
-      const v = ((await resp.json()) as { version?: string | number }).version;
+      // Bounded (bodyWithin): a stalled answer must not hold the flush.
+      const v = (JSON.parse(await bodyWithin(resp)) as { version?: string | number }).version;
       version = v != null ? String(v) : null;
     } catch { /* keep null */ }
     recordSyncPoint(ts, version, seq);
     _state.firstPendingAt = _state.pendingState ? Date.now() : null;
+    // Edits made during the upload: their own timer may have fired into this
+    // flush and been turned away (flushInProgress), leaving them gold with
+    // nothing scheduled (the reviewer, 2026-12-06). Gold means a send is on
+    // its way: one is.
+    if (_state.pendingState && !_state.syncTimer) {
+      _state.syncTimer = setTimeout(() => { _state.syncTimer = null; void flushSync(autoMayPrompt()); }, SYNC_DEBOUNCE_MS);
+    }
     setStatus(_state.pendingState ? 'pending' : 'connected');
   } catch (e) {
     if (consumed && !_state.pendingState) _state.pendingState = consumed;
-    const msg = e instanceof Error ? e.message : String(e);
-    if (msg === NEEDS_AUTH || msg.startsWith(AUTH_FAILED)) {
+    if (isDriveAuthFailure(e)) {
       // Authorisation, not a sync failure: the data is safe locally, we just
-      // don't have a usable token. Stay yellow — the cloud button reads as
-      // "click to sync" — and don't persist a failure flag.
-      if (msg.startsWith(AUTH_FAILED)) autoPromptFailed = true;
-      setStatus('pending');
+      // don't have a usable token — no failure flag persisted, no reason to
+      // show. But RED, not yellow (the user, 2026-12-06: gold means « the sync
+      // timer is running », and nothing is scheduled here — it waits for a
+      // click, which asks for the token).
+      if ((e as Error).message.startsWith(AUTH_FAILED)) autoPromptFailed = true;
+      // Nor is an older failure the reason any more (a logout would give it).
+      lastFlushError = null;
+      setStatus('error');
       return;                            // no timer retry: it would only re-ask
     }
     // Persisted so the failure outlives the tab — otherwise a reload would
     // downgrade a known-failed sync to a merely-pending one (or, before the
     // status was derived from the bookkeeping at all, to a reassuring green).
     localStorage.setItem(lsFailed(), '1');
+    lastFlushError = e;
+    lastFailureWasRead = false;
     setStatus('error');
     _state.retryTimer = setTimeout(() => { _state.retryTimer = null; void flushSync(autoMayPrompt()); }, 30_000);
   } finally {
     _state.flushInProgress = false;
+    flushSettled = null;
+    settled();
     // Every path that settles says so itself — pushed, failed, Drive applied
     // (markSyncedAfterApply), an edit landing meanwhile (syncToCloud). Still
     // blue here means the flush stopped short and nothing was decided.
@@ -1067,7 +1178,12 @@ export function syncToCloud(state: AppState): void {
   if (!isDriveConnected()) return;
   _state.pendingState = state;
   _state.firstPendingAt ??= now;
-  setStatus('pending');
+  // Gold promises a send. Not when it cannot happen: no token in hand, and the
+  // automatic paths may no longer ask for one (a window already declined) —
+  // the timer below would only fail again; it waits for a click, red (the
+  // tester, 2026-12-06). The Android app renews silently, so it may promise.
+  const cannotSend = !hasValidToken() && autoPromptFailed && !isNative();
+  setStatus(cannotSend ? 'error' : 'pending');
   if (_state.syncTimer) clearTimeout(_state.syncTimer);
   // Debounced — but never past MAX_PENDING_MS after the oldest unpushed edit.
   const delay = Math.max(0, Math.min(SYNC_DEBOUNCE_MS, _state.firstPendingAt + MAX_PENDING_MS - now));
@@ -1080,8 +1196,76 @@ export async function manualSync(): Promise<void> {
   if (_state.syncTimer)  { clearTimeout(_state.syncTimer);  _state.syncTimer  = null; }
   if (_state.retryTimer) { clearTimeout(_state.retryTimer); _state.retryTimer = null; }
   autoPromptFailed = false;
+  // A push or a refresh already under way: its outcome is this click's answer
+  // (a logout reads it), not a flush that returns at once and leaves the old one.
+  if (flushSettled) await flushSettled;
+  if (refreshInFlight) await refreshInFlight;
+  // Red with nothing to push: the boot's read of Drive failed (markReconcileFailed).
+  // flushSync has nothing to send and stopped at once, so the click did
+  // nothing visible (until 2026-12-06), though the cloud is the way to retry
+  // that read. Read again — the very reconciliation flushSync's precondition
+  // runs — and say how it went.
+  if (!_state.pendingState && _state.status === 'error' && isDriveConnected() && reconcileHook && !conflictPending
+    && !_state.flushInProgress) {
+    // Held like a flush, so that neither a refresh nor a timer reconciles
+    // alongside (two conflict modals).
+    _state.flushInProgress = true;
+    setStatus('syncing');
+    let localWins = false;
+    try {
+      localWins = await reconcileHook(true);
+      // Drive applied sets its own status (markSyncedAfterApply); a conflict
+      // raised its modal. Local kept with nothing new to send is settled.
+      if (localWins && getDriveStatus() === 'syncing') setStatus(hasUnsyncedChanges() ? 'pending' : 'connected');
+      lastFlushError = null;
+      lastFailureWasRead = false;
+    } catch (e) {
+      // A Google window closed or refused: the user's own answer, nothing to
+      // report. Anything else is why Drive could not be read.
+      if (!isDriveAuthFailure(e)) { lastFlushError = e; lastFailureWasRead = true; }
+      else lastFlushError = null;   // nor is an older failure the answer to this click
+      setStatus('error');
+    } finally {
+      _state.flushInProgress = false;
+      if (getDriveStatus() === 'syncing') setStatus('error');
+    }
+    // Local kept with edits to send (resumePendingSync armed them, red again if
+    // an older push had failed): the click asked to sync, so push now.
+    if (localWins && _state.pendingState) {
+      if (_state.syncTimer) { clearTimeout(_state.syncTimer); _state.syncTimer = null; }
+      await flushSync(true);
+    }
+    return;
+  }
   await flushSync(true);
 }
+
+/** A push is scheduled to run on its own — the debounce after an edit, or the
+ *  retry after a failure. What the cloud's gold means, and nothing else (the
+ *  user, 2026-12-06). */
+export function driveSyncScheduled(): boolean {
+  return _state.syncTimer !== null || _state.retryTimer !== null;
+}
+
+/** The flush under way settles this (manualSync waits on it). */
+let flushSettled: Promise<void> | null = null;
+
+/** Why the last sync with Drive failed, while it stays failed — for a click on
+ *  the cloud, which asked and is owed an answer (header.tsx). The automatic
+ *  syncs only turn the cloud red. Null once a sync succeeds. */
+let lastFlushError: unknown = null;
+export function lastDriveSyncError(): unknown { return lastFlushError; }
+/** That failure was reading Drive (the cloud's retry of a boot read), not
+ *  sending to it: nothing waits to be sent, and no timer retries it. */
+let lastFailureWasRead = false;
+export function lastDriveFailureWasRead(): boolean { return lastFailureWasRead; }
+
+/** Local edits not on Drive yet, from the durable counters — what a logout
+ *  must not walk away from without saying so. */
+export function hasUnpushedChanges(): boolean { return isDriveConnected() && hasUnsyncedChanges(); }
+
+/** The conflict modal is up: nothing may push until the user has chosen. */
+export function isConflictPending(): boolean { return conflictPending; }
 
 /** How early to renew. Long enough that an ordinary click almost certainly
  *  lands inside the window during normal use, short enough not to throw away
@@ -1186,6 +1370,16 @@ export function initDriveVisibilitySync(): void {
       void flushSync();
     }
   });
+  // Back online with a retry waiting: it runs now rather than at the end of
+  // its 30 s, through which the cloud read red « Erreur de sync » although a
+  // send was on its way (the tester, 2026-12-06). The very flush the timer
+  // would have run, only sooner — nothing it could raise is new.
+  window.addEventListener('online', () => {
+    if (!_state.retryTimer || !_state.pendingState) return;
+    clearTimeout(_state.retryTimer);
+    _state.retryTimer = null;
+    void flushSync(autoMayPrompt());
+  });
 }
 
 let refreshInFlight: Promise<void> | null = null;
@@ -1238,8 +1432,12 @@ async function getDriveVersion(interactive: boolean): Promise<string> {
   const resp = await driveRequest(
     `https://www.googleapis.com/drive/v3/files/${_state.fileId}?fields=version`, {}, interactive
   );
-  if (!resp.ok) throw new Error(`drive_unreadable: version ${resp.status}`);
-  const version = ((await resp.json()) as { version?: string | number }).version;
+  if (!resp.ok) throw new HttpError(resp.status, `drive_unreadable: version ${resp.status}`);
+  // Bounded like the content (bodyWithin): every flush waits on this answer.
+  let version: string | number | undefined;
+  const text = await bodyWithin(resp);
+  // No JSON at all: a Wi-Fi login page answered in Drive's place — the network.
+  try { version = (JSON.parse(text) as { version?: string | number }).version; } catch { throw new NetworkFailure('not_drive'); }
   if (version == null || version === '') throw new Error('drive_unreadable: no version');
   return String(version);
 }
@@ -1252,11 +1450,54 @@ async function getDriveVersion(interactive: boolean): Promise<string> {
  *  the two requests, we hold content NEWER than the recorded version, and the
  *  next precondition check simply re-reads — the safe direction. The reverse
  *  order could pair a new version with old content and mask a write. */
+/** A response's body as text, within a budget for its size: driveRequest
+ *  bounds the answer, not the reading of it, and a body that stalls must not
+ *  hold a sync (or a logout waiting on it) for good. */
+async function bodyWithin(resp: Response): Promise<string> {
+  const reader = resp.body?.getReader();
+  if (!reader) {
+    // No stream to watch (a polyfill, a test double): the whole text within
+    // the budget of its declared size.
+    const declared = Number(resp.headers?.get('content-length') ?? '') || 0;
+    return withinMs(resp.text(), DRIVE_ANSWER_MS + Math.ceil(declared / DRIVE_SLOWEST_BYTES_PER_MS));
+  }
+  // Each part within DRIVE_ANSWER_MS of the last — a pause, not a total: a
+  // data file of a few MB on a slow line still comes, a stalled one does not
+  // hold (the fourth reviewer, 2026-12-06).
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    let step: ReadableStreamReadResult<Uint8Array>;
+    try { step = await withinMs(reader.read(), DRIVE_ANSWER_MS); }
+    catch (e) { void reader.cancel().catch(() => {}); throw e; }
+    if (step.done) break;
+    parts.push(step.value);
+    size += step.value.length;
+  }
+  const whole = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) { whole.set(p, at); at += p.length; }
+  return new TextDecoder().decode(whole);
+}
+
+/** `p`, or a RequestTimeoutError after `ms`. */
+async function withinMs<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new RequestTimeoutError(DRIVE_TIMEOUT)), ms); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function readDriveFile(interactive = false): Promise<DriveFileRead> {
   if (!_state.fileId) throw new Error('drive_unreadable');
   const version = await getDriveVersion(interactive);
   const resp = await driveRequest(`https://www.googleapis.com/drive/v3/files/${_state.fileId}?alt=media`, {}, interactive);
-  if (!resp.ok) throw new Error(`drive_unreadable: content ${resp.status}`);
+  if (!resp.ok) throw new HttpError(resp.status, `drive_unreadable: content ${resp.status}`);
   let data: unknown = null;
   // A truncated/corrupt body is 'empty' (looked, nothing usable), never
   // silently conflated with a FAILED read — those throw above, before the
@@ -1267,7 +1508,15 @@ export async function readDriveFile(interactive = false): Promise<DriveFileRead>
   // reconnection nobody is going to perform. Fire-and-forget: a read must not
   // wait on, or fail because of, a best-effort identity lookup.
   void backfillLoginHint();
-  try { data = await resp.json(); } catch { /* husk or corrupt — 'empty' below */ }
+  // The body is READ first, and a read that fails is a failed read — it throws
+  // (the third reviewer, 2026-12-06). It used to share the parse's catch: a
+  // download cut halfway (the network dropping, Safari suspended) came back
+  // 'empty', and an empty Drive is one local may push over — unread data
+  // overwritten. Only a body read whole that is no JSON is the husk.
+  const text = await bodyWithin(resp);
+  // A page in Drive's place (a Wi-Fi login page): nothing of Drive was read.
+  if ((resp.headers?.get('content-type') ?? '').startsWith('text/html')) throw new NetworkFailure('not_drive');
+  try { data = JSON.parse(text); } catch { /* husk or corrupt — 'empty' below */ }
   if (!data || typeof data !== 'object') return { status: 'empty', version };
   return { status: 'ok', data: data as AppState & { _lastModified?: number; _deviceId?: string }, version };
 }
@@ -1332,6 +1581,11 @@ async function resolveCompanionFolder(interactive: boolean, create: boolean): Pr
     if (check.ok) {
       const info = await check.json() as { trashed?: boolean };
       if (!info.trashed) return cached;
+    } else if (check.status !== 404) {
+      // A busy or failing Drive says nothing about the folder: keep it, and
+      // fail this attempt (2026-12-06). Forgetting it here sent the next step
+      // looking for, and on a failed search creating, another one.
+      throw new HttpError(check.status, `companion_folder_failed: ${check.status}`);
     }
     localStorage.removeItem(lsFolderId());
   }
@@ -1342,26 +1596,25 @@ async function resolveCompanionFolder(interactive: boolean, create: boolean): Pr
   const search = await driveRequest(
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`, {}, interactive,
   );
-  if (search.ok) {
-    const found = (await search.json() as { files?: Array<{ id: string }> }).files;
-    if (found?.length) {
-      localStorage.setItem(lsFolderId(), found[0]!.id);
-      return found[0]!.id;
-    }
+  // A search that failed is not "absent", and must not read so — for creating
+  // above all (2026-12-06): it used to go on and make a second
+  // `cadence-data-ext`, scattering the files between two folders.
+  if (!search.ok) throw new HttpError(search.status, `companion_folder_failed: ${search.status}`);
+  const found = (await search.json() as { files?: Array<{ id: string }> }).files;
+  if (found?.length) {
+    localStorage.setItem(lsFolderId(), found[0]!.id);
+    return found[0]!.id;
   }
-  if (!create) {
-    // Looking only: a search that failed is not "absent", and must not read so.
-    if (!search.ok) throw new Error(`companion_folder_failed: ${search.status}`);
-    return null;
-  }
+  if (!create) return null;
 
   const created = await driveRequest('https://www.googleapis.com/drive/v3/files', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: COMPANION_FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' }),
   }, interactive);
-  if (!created.ok) throw new Error(`companion_folder_failed: ${created.status}`);
-  const id = ((await created.json()) as { id: string }).id;
+  if (!created.ok) throw new HttpError(created.status, `companion_folder_failed: ${created.status}`);
+  const id = ((await created.json()) as { id?: string }).id;
+  if (!id) throw new Error('companion_folder_failed: no id');
   localStorage.setItem(lsFolderId(), id);
   return id;
 }
@@ -1394,7 +1647,7 @@ async function uploadIntoFolder(parent: string, name: string, blob: Blob, intera
     { method: 'POST', body, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` } },
     interactive,
   );
-  if (!resp.ok) throw new Error(`companion_upload_failed: ${resp.status}`);
+  if (!resp.ok) throw new HttpError(resp.status, `companion_upload_failed: ${resp.status}`);
   return ((await resp.json()) as { id: string }).id;
 }
 
@@ -1419,7 +1672,7 @@ export async function downloadCompanionFile(
     throw new DOMException('Aborted', 'AbortError');
   }
   if (resp.status === 404) return null;
-  if (!resp.ok) throw new Error(`companion_download_failed: ${resp.status}`);
+  if (!resp.ok) throw new HttpError(resp.status, `companion_download_failed: ${resp.status}`);
   if ((!onProgress && !signal) || !resp.body) return resp.blob();
   return readWithProgress(resp, onProgress ?? (() => {}), signal);
 }
@@ -1441,7 +1694,7 @@ export async function readCompanionRange(fileId: string, start: number, end: num
   if (resp.status === 404) throw new Error(COMPANION_GONE);
   if (resp.status !== 206) {
     void resp.body?.cancel();
-    throw new Error(`companion_range_failed: ${resp.status}`);
+    throw new HttpError(resp.status, `companion_range_failed: ${resp.status}`);
   }
   return new Uint8Array(await resp.arrayBuffer());
 }
@@ -1597,7 +1850,7 @@ async function childFolder(
 ): Promise<string | null> {
   const q = encodeURIComponent(`name='${qLiteral(name)}' and '${qLiteral(parent)}' in parents and mimeType='${FOLDER_MIME}' and trashed=false`);
   const search = await driveRequest(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`, {}, interactive);
-  if (!search.ok) throw new Error(`companion_folder_failed: ${search.status}`);
+  if (!search.ok) throw new HttpError(search.status, `companion_folder_failed: ${search.status}`);
   const found = ((await search.json()) as { files?: Array<{ id: string }> }).files?.[0]?.id;
   if (found) return found;
   if (!create) return null;
@@ -1606,7 +1859,7 @@ async function childFolder(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [parent] }),
   }, interactive);
-  if (!created.ok) throw new Error(`companion_folder_failed: ${created.status}`);
+  if (!created.ok) throw new HttpError(created.status, `companion_folder_failed: ${created.status}`);
   return ((await created.json()) as { id: string }).id;
 }
 
@@ -1629,7 +1882,7 @@ export async function listCompanionChildren(folderId: string, interactive = fals
     const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=nextPageToken,files(id,name,mimeType,size,createdTime)&pageSize=1000&spaces=drive`
       + (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
     const resp = await driveRequest(url, {}, interactive);
-    if (!resp.ok) throw new Error(`companion_list_failed: ${resp.status}`);
+    if (!resp.ok) throw new HttpError(resp.status, `companion_list_failed: ${resp.status}`);
     const page = await resp.json() as { files?: DriveChild[]; nextPageToken?: string };
     out.push(...(page.files ?? []));
     pageToken = page.nextPageToken;
@@ -1661,7 +1914,7 @@ export async function companionFileSize(fileId: string, interactive = false): Pr
     `https://www.googleapis.com/drive/v3/files/${fileId}?fields=size,trashed`, {}, interactive,
   );
   if (resp.status === 404) return 'gone';
-  if (!resp.ok) throw new Error(`companion_meta_failed: ${resp.status}`);
+  if (!resp.ok) throw new HttpError(resp.status, `companion_meta_failed: ${resp.status}`);
   const meta = (await resp.json()) as { size?: string; trashed?: boolean };
   if (meta.trashed) return 'gone';
   const n = Number(meta.size);
@@ -1688,19 +1941,25 @@ export async function driveBlobSize(): Promise<number | null> {
  *  Trashed, the file sits in the user's bin for thirty days and one click
  *  brings it back. Deleted, it is gone for everyone, for ever. */
 export async function trashCompanionFile(fileId: string, interactive = false): Promise<boolean> {
-  if (!_state.fileId) return false;
   try {
-    const resp = await driveRequest(
-      `https://www.googleapis.com/drive/v3/files/${fileId}`,
-      { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) },
-      interactive,
-    );
-    // Already gone counts as done: the goal is that it no longer be there.
-    return resp.ok || resp.status === 404;
+    await trashCompanionFileOrThrow(fileId, interactive);
+    return true;
   } catch (e) {
     console.warn('[drive] could not trash ' + fileId, e);
     return false;
   }
+}
+
+/** The same, saying why it could not: for a click owed the reason. */
+export async function trashCompanionFileOrThrow(fileId: string, interactive = false): Promise<void> {
+  if (!_state.fileId) throw new Error('drive_not_connected');
+  const resp = await driveRequest(
+    `https://www.googleapis.com/drive/v3/files/${fileId}`,
+    { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) },
+    interactive,
+  );
+  // Already gone counts as done: the goal is that it no longer be there.
+  if (!resp.ok && resp.status !== 404) throw new HttpError(resp.status, `Drive HTTP ${resp.status}`);
 }
 
 /** Takes a companion file back out of the trash. False when it is not there to
@@ -1730,5 +1989,5 @@ export async function replaceCompanionFileContent(fileId: string, blob: Blob, in
     { method: 'PATCH', body: blob, headers: { 'Content-Type': blob.type || 'application/octet-stream' } },
     interactive,
   );
-  if (!resp.ok) throw new Error(`companion_update_failed: ${resp.status}`);
+  if (!resp.ok) throw new HttpError(resp.status, `companion_update_failed: ${resp.status}`);
 }

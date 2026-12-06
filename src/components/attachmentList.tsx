@@ -5,8 +5,8 @@ import { identityOf, type AttachmentIdentity, type AudioPresetsBinding } from '.
 import { generateId, formatBytes } from '../utils';
 import { addTouchDragSupport } from './touchDrag';
 import { downloadBlob, base64ToBlob, fileToEntry } from '../services/fileTransfer';
-import { hydratedEntry, AttachmentNotHere } from '../services/attachmentStore';
-import { alertModal } from './modal';
+import { hydratedEntry } from '../services/attachmentStore';
+import { showResolveFailure } from './resolveFailure';
 import {
   TrashIcon, PlusIcon, GearIcon, WrenchIcon, PencilIcon, ExternalLinkIcon, LinkIcon, PlayIcon,
   MusicNoteIcon, FileAudioIcon, VideoIcon, ImageIcon, NotesIcon, FileIcon,
@@ -75,12 +75,7 @@ export function withResolvedEntry(entry: ResolvableFile, use: (e: FileEntry) => 
 
   return work.then(e => { stop(); use(e); }).catch((e: unknown) => {
     stop();
-    if (e instanceof AttachmentNotHere) {
-      alertModal(t(`attachment.missing.${e.reason}.title`), t(`attachment.missing.${e.reason}.message`, { name: entry.name }));
-      return;
-    }
-    console.warn('[attachments] could not resolve ' + entry.name, e);
-    alertModal(t('attachment.failed.title'), t('attachment.failed.message', { name: entry.name }));
+    showResolveFailure(e, entry.name);
   });
 }
 

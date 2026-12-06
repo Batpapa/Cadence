@@ -64,7 +64,9 @@ function Signature({ class: extra }: { class: string }) {
 export type DriveRecovery =
   | { kind: 'opened' }
   | { kind: 'cancelled' }
-  | { kind: 'failed'; inAppBrowser: boolean }
+  /** `message`: why, in words (components/driveFailure.ts) — asked at each
+   *  render, so a language picked on this screen applies to it too. */
+  | { kind: 'failed'; message: () => string }
   | { kind: 'empty'; email: string; finish: (name: string) => Promise<void>; cancel: () => void };
 
 type EmptyDrive = Extract<DriveRecovery, { kind: 'empty' }>;
@@ -81,7 +83,7 @@ function UserSelector({ users, onSelect, onCreate, onRecover }: {
   const [newName,  setNewName]  = useState('');
   // Set while the name being typed is for a user bound to an empty Drive.
   const [emptyDrive, setEmptyDrive] = useState<EmptyDrive | null>(null);
-  const [recoverError, setRecoverError] = useState<'failed' | 'inAppBrowser' | null>(null);
+  const [recoverError, setRecoverError] = useState<(() => string) | null>(null);
   // t() is not reactive: a language picked on this screen redraws it.
   const [, redraw] = useState(0);
   // Both ways in, side by side under the sign-in (2026-11-08) — it used to be
@@ -119,7 +121,8 @@ function UserSelector({ users, onSelect, onCreate, onRecover }: {
     const outcome = await onRecover();
     if (outcome.kind === 'opened') return;
     setLoading(null);
-    if (outcome.kind === 'failed') setRecoverError(outcome.inAppBrowser ? 'inAppBrowser' : 'failed');
+    // Wrapped: a function given to a state setter is called as an updater.
+    if (outcome.kind === 'failed') setRecoverError(() => outcome.message);
     if (outcome.kind === 'empty') {
       setEmptyDrive(outcome);
       setCreating(true);
@@ -255,7 +258,7 @@ function UserSelector({ users, onSelect, onCreate, onRecover }: {
           {/* An error, said as one (UI charter, 2026-11-11): it was grey. */}
           {recoverError && (
             <InlineStatus tone="error" class="justify-center text-center leading-relaxed text-pretty mt-2.5">
-              {t(recoverError === 'inAppBrowser' ? 'settings.sync.inAppBrowserError' : 'userSelector.recover.failed')}
+              {recoverError()}
             </InlineStatus>
           )}
 

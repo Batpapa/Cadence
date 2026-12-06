@@ -15,6 +15,7 @@ import type { WindowResult, DetectionEvent } from '../model';
 import { TempoTracker, type TempoReading } from '../liveTempo';
 import { FEATURE_PITCHES } from '../scoreFollow';
 import { ANALYSIS_HOP_S, ANALYSIS_WINDOW_S, FF_PCM_WINDOW, DEBUG_LIVE_AUDIO } from '../sessionConfig';
+import { FETCH_FAILURE, HttpError, NetworkFailure, RequestTimeoutError } from '../../services/networkErrors';
 
 // ── Recognition worker ────────────────────────────────────────────────────────
 // Owns the WASM instance and the tune index, the PCM ring buffer and the
@@ -81,7 +82,24 @@ export type FFWorkerResponse =
    *  of the recording on. */
   | { type: 'tempo'; reading: TempoReading; novelty: Float32Array; at: number }
   | { type: 'debug'; line: string }
-  | { type: 'error'; message: string };
+  /** `network`: what kind of network failure it was, when it was one (the
+   *  index download) — an Error does not cross to the page as itself, and
+   *  « TypeError: Failed to fetch » reached the screen (2026-12-06). */
+  | { type: 'error'; message: string; network?: WorkerNetworkFailure };
+
+/** A network failure, as it can cross to the page. */
+export type WorkerNetworkFailure =
+  | { kind: 'timeout' }
+  | { kind: 'unreachable' }
+  | { kind: 'http'; status: number };
+
+function networkKindOf(err: unknown): WorkerNetworkFailure | undefined {
+  if (err instanceof RequestTimeoutError) return { kind: 'timeout' };
+  if (err instanceof HttpError) return { kind: 'http', status: err.status };
+  if (err instanceof NetworkFailure) return { kind: 'unreachable' };
+  if (err instanceof TypeError && (FETCH_FAILURE.test(err.message) || navigator.onLine === false)) return { kind: 'unreachable' };
+  return undefined;
+}
 
 const ctx = self as unknown as {
   postMessage(msg: FFWorkerResponse, transfer?: Transferable[]): void;
@@ -467,7 +485,8 @@ function onRequest(e: MessageEvent<FFWorkerRequest>): void {
     switch (msg.type) {
       case 'init':
         if (!msg.cards) receiveCards([]);
-        void handleInit(msg.sampleRate, msg.hopS, msg.tempo, msg.theSession, msg.sourceOrder).catch(err => post({ type: 'error', message: String(err) }));
+        void handleInit(msg.sampleRate, msg.hopS, msg.tempo, msg.theSession, msg.sourceOrder)
+          .catch(err => post({ type: 'error', message: String(err), network: networkKindOf(err) }));
         break;
       case 'cards':
         receiveCards(msg.tunes);

@@ -16,7 +16,7 @@ import { generateId } from '../utils';
 import { tagsWithTunes, setsMatchTuneTags } from '../services/cardRefService';
 import { CardMap } from '../components/cardMap';
 import { exportCards, exportCardsCSV, exportCardsTXT, cardsTextReport, cardPackageBlob } from '../services/importExport';
-import { uploadShare, isAbortError, ShareTooLargeError } from '../services/shareService';
+import { uploadShare, isAbortError, ShareTooLargeError, shareFailure } from '../services/shareService';
 import { confirmModal, closeAllModals, bindBackdropClose, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from '../components/modal';
 import { modalMaxW, modalMaxH } from '../services/zoomService';
 import { askIncompleteExport } from '../components/incompleteExportModal';
@@ -256,7 +256,7 @@ function showExportModal(cards: Card[], user: AppState): void {
       if (isAbortError(e)) return;   // the window closed: nothing left to show
       status.textContent = e instanceof ShareTooLargeError
         ? t('library.share.tooBig', { max: formatBytes(e.maxBytes) })
-        : t('theSession.error', { message: e instanceof Error ? e.message : String(e) });
+        : shareFailure(e);
       status.classList.replace('text-muted', 'text-danger');
       backBtn.classList.remove('hidden');
       backBtn.onclick = renderCdc;

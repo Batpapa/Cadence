@@ -5,9 +5,10 @@ import { TrendIcon, ResetIcon, MusicNoteIcon, PlusIcon, DeckAddIcon } from '../.
 import { Segmented, Switch, InlineStatus, EmptyState } from '../../components/ui';
 import { showDeckChoiceModal, decksContainingCard, isInEveryDeck } from '../../components/deckSelector';
 import { deckPins } from '../../components/deckPins';
+import { describeFailure, failureCause } from '../../services/networkRequest';
 import { showPreviewModal } from '../../components/fileViewer';
 import { computeRows, sortRows, formatGain, growthIndex, inflationBetween, netGain, deflateFromRoute, type TuneRow, type GainMode } from '../../services/trendingService';
-import { syncPopularityHistory, type SyncProgress } from '../../services/trendingSyncService';
+import { syncPopularityHistory, TrendingUpdateFailed, type SyncProgress } from '../../services/trendingSyncService';
 import {
   fetchTuneById, tuneResultToCard, findByExternalId, settingsToMergedAbcFile, type TuneResult,
 } from '../../services/theSessionService';
@@ -352,7 +353,14 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
       const onProgress = (p: SyncProgress) => {
         setStatus(p.phase === 'checking' ? t('trending.checking', { n: p.found }) : t('trending.syncing', { done: p.done, total: p.total }));
       };
-      const db = await env.load(onProgress);
+      // The update failed but this device holds history: shown, with a warning
+      // instead of « à jour » (the user, 2026-12-06).
+      let stale: unknown = null;
+      const db = await env.load(onProgress).catch((e: unknown) => {
+        if (!(e instanceof TrendingUpdateFailed)) throw e;
+        stale = e.cause ?? e;
+        return e.db;
+      });
       setDbState(db);
 
       if (db.snapshots.length === 0) {
@@ -386,9 +394,12 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
       setEndIdx(ei);
       recompute(db, gainMode, threshValue, si, ei);
       pushRoute(db, gainMode, threshValue, si, ei);
-      setStatus(t('trending.updated', { time: timeAgo(new Date(db.snapshots[db.snapshots.length - 1]!).getTime()) }));
-    } catch {
-      setStatus(<InlineStatus tone="error">{t('trending.loadError')}</InlineStatus>);
+      const time = timeAgo(new Date(db.snapshots[db.snapshots.length - 1]!).getTime());
+      setStatus(stale === null ? t('trending.updated', { time })
+        : <InlineStatus tone="warn">{t('trending.stale', { time, cause: failureCause(stale) })}</InlineStatus>);
+    } catch (e) {
+      // The network said as such (2026-12-06), anything else as before.
+      setStatus(<InlineStatus tone="error">{describeFailure(e, () => t('trending.loadError'))}</InlineStatus>);
     } finally {
       loadingRef.current = false;
       setLoading(false);
@@ -439,7 +450,7 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
         </div>
       </div>
 
-      <div class="text-xs text-dim mb-3">{status}</div>
+      {status && <div class="text-xs text-dim mb-3">{status}</div>}
 
       {dbState && dbState.snapshots.length > 0 && (
         <div class="flex flex-wrap items-center gap-3 mb-3" data-tour="trending-controls">

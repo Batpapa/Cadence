@@ -33,6 +33,13 @@ function syncRecordingSignal(): void {
   sessionRecordingSignal.value = activeLive.value !== null || activeImport.value !== null;
 }
 
+/** The live recording failed to start: its screen stays (it says why, and
+ *  Fermer clears it), but nothing records, so the header's red dot and the
+ *  guards that protect a recording let go (the tester, 2026-12-06). */
+export function liveStartFailed(): void {
+  sessionRecordingSignal.value = activeImport.value !== null;
+}
+
 export function setActiveLive(v: LiveSession | null): void {
   activeLive.value = v;
   syncRecordingSignal();

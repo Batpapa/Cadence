@@ -1,7 +1,9 @@
 import { useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
-import { showModal, closeModal, renderModalBody, confirmModal } from '../../components/modal';
+import { showModal, closeModal, renderModalBody, confirmModal, alertModal } from '../../components/modal';
 import { fmtSessionDateTime } from '../sessionNaming';
+import { describeFailure } from '../../services/networkRequest';
+import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import { fmtLongTime } from './sessionUiShared';
 import {
   restoreLiveBackup, discardLiveBackup, postponeLiveBackup, type LiveBackupOffer,
@@ -35,7 +37,9 @@ function OfferBody({ offer, onClose }: { offer: LiveBackupOffer; onClose: (failu
       const failure = await restoreLiveBackup(offer, (done, total) => setProgress({ done, total }));
       onClose(failure);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      // The network in its own words (2026-12-06), not « Failed to fetch ».
+      // A Google window closed: the user's own answer, nothing to say.
+      setError(isDriveAuthFailure(e) ? null : describeFailure(e, error => t('sessions.liveBackup.offer.failed', { error })));
       setBusy(false);
       setProgress(null);
     }
@@ -48,7 +52,11 @@ function OfferBody({ offer, onClose }: { offer: LiveBackupOffer; onClose: (failu
       t('sessions.liveBackup.offer.abandon'),
       () => {
         setBusy(true);
-        void discardLiveBackup(offer.sessionId, true).finally(() => onClose(null));
+        void discardLiveBackup(offer.sessionId, true).then(outcome => {
+          onClose(null);
+          // The press asked: told when Drive could not take it yet (2026-12-06).
+          if (outcome === 'deferred') alertModal(t('sessions.liveBackup.discardDeferred.title'), t('sessions.liveBackup.discardDeferred.message'));
+        }, () => onClose(null));
       },
     );
   };
@@ -73,7 +81,7 @@ function OfferBody({ offer, onClose }: { offer: LiveBackupOffer; onClose: (failu
         <p class="text-xs text-dim leading-relaxed">{t('sessions.liveBackup.offer.sameDevice')}</p>
       )}
       {progressText && <p class="text-accent">{progressText}</p>}
-      {error && <p class="text-xs font-mono text-danger break-words">{t('sessions.liveBackup.offer.failed', { error })}</p>}
+      {error && <p class="text-xs text-danger break-words">{error}</p>}
 
       <div class="flex items-center justify-end gap-2 pt-3 border-t border-border">
         <button class="btn-ghost mr-auto" disabled={busy} onClick={later}>{t('sessions.liveBackup.offer.later')}</button>

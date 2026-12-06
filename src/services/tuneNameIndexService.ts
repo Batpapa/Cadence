@@ -1,6 +1,7 @@
 import { loadTuneNameIndexDb, saveTuneNameIndexDb, loadTuneAliasIndexDb, saveTuneAliasIndexDb, type LocalTune } from './tuneIndexDb';
 import { rankByRelevance } from './nameSearch';
 import { normalizeDisplayName } from './tuneDisplayName';
+import { fetchWithin, watchdog, isOffline, readJson, effectiveStatus, HttpError, NetworkFailure, RequestTimeoutError } from './networkRequest';
 
 // ── Local TheSession tune-name search ─────────────────────────────────────────
 // Same adactio/TheSession-data repo as trendingSyncService.ts (both
@@ -35,11 +36,16 @@ interface RawSettingEntry {
   mode: string;
 }
 
+/** How long GitHub may stay silent — on the commit check, or between two parts
+ *  of a download — before it is given up (the tester, 2026-12-06: a GitHub
+ *  that never answered left « Recherche… » turning for good). */
+const GITHUB_STALL_MS = 30_000;
+
 async function fetchLatestCommitSha(path: string = FILE_PATH): Promise<string | null> {
   const url = `${API_BASE}/repos/${OWNER}/${REPO}/commits?path=${encodeURIComponent(path)}&per_page=1`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`GitHub commit check failed: ${res.status}`);
-  const data = (await res.json()) as Array<{ sha: string }>;
+  const res = await fetchWithin(url, GITHUB_STALL_MS);
+  if (!res.ok) throw new HttpError(effectiveStatus(res), `GitHub commit check failed: ${res.status}`);
+  const data = (await readJson(res)) as Array<{ sha: string }>;
   return data[0]?.sha ?? null;
 }
 
@@ -51,26 +57,38 @@ export interface IndexSyncProgress {
 
 async function downloadJson<T>(path: string, onProgress?: (p: IndexSyncProgress) => void): Promise<T> {
   const url = `${RAW_BASE}/${OWNER}/${REPO}/main/${path}`;
-  const res = await fetch(url);
-  if (!res.ok || !res.body) throw new Error(`${path} fetch failed: ${res.status}`);
-
-  const totalBytes = parseInt(res.headers.get('content-length') ?? '', 10) || undefined;
-  const reader = res.body.getReader();
+  if (isOffline()) throw new NetworkFailure('offline');
+  const ctrl = new AbortController();
+  const dog = watchdog(GITHUB_STALL_MS, () => ctrl.abort());
   const chunks: Uint8Array[] = [];
   let loadedBytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loadedBytes += value.length;
-    onProgress?.({ phase: 'downloading', loadedBytes, totalBytes });
+  let totalBytes: number | undefined;
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok || !res.body) throw new HttpError(effectiveStatus(res), `${path} fetch failed: ${res.status}`);
+    totalBytes = parseInt(res.headers.get('content-length') ?? '', 10) || undefined;
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      dog.touch();
+      chunks.push(value);
+      loadedBytes += value.length;
+      onProgress?.({ phase: 'downloading', loadedBytes, totalBytes });
+    }
+  } catch (e) {
+    if (dog.fired) throw new RequestTimeoutError();
+    throw e;
+  } finally {
+    dog.stop();
   }
   const merged = new Uint8Array(loadedBytes);
   let off = 0;
   for (const c of chunks) { merged.set(c, off); off += c.length; }
 
   onProgress?.({ phase: 'processing' });
-  return JSON.parse(new TextDecoder().decode(merged)) as T;
+  // No JSON: a Wi-Fi login page answered in GitHub's place — the network.
+  try { return JSON.parse(new TextDecoder().decode(merged)) as T; } catch { throw new NetworkFailure('not_json'); }
 }
 
 /** One row per tune_id — first setting encountered wins (name/type/meter
@@ -269,13 +287,26 @@ export interface SearchableTune extends LocalTune {
 
 let _searchable: { tunes: LocalTune[]; aliases: Map<number, string[]>; list: SearchableTune[] } | null = null;
 
+/** The last search ran on names alone: the aliases could not be had (never
+ *  stored here, and not downloadable now). A stale stored copy does not count
+ *  — it is used in silence, as decided. */
+let _aliasesUnavailable = false;
+
+/** Whether an empty result might be an alias that could not be searched — so
+ *  the search field says so rather than a bare « Aucun résultat » (2026-12-06). */
+export function aliasesUnavailable(): boolean { return _aliasesUnavailable; }
+
 /** The name index with each tune's aliases attached — what the tune search
  *  fields use. Resolves with names alone when the aliases cannot be had. */
 export async function ensureTuneSearchIndex(): Promise<SearchableTune[]> {
+  // Reset first: when the names themselves fail, the caller searches TheSession
+  // instead, and an earlier search's answer must not speak for that one.
+  _aliasesUnavailable = false;
   const [tunes, aliases] = await Promise.all([
     ensureTuneNameIndex(),
     ensureTuneAliasIndex().catch(() => null),
   ]);
+  _aliasesUnavailable = !aliases;
   if (!aliases) return tunes;
   if (_searchable?.tunes !== tunes || _searchable.aliases !== aliases) {
     const list = tunes.map(t => {

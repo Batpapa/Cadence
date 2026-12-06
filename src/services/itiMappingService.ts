@@ -1,4 +1,5 @@
 import { loadItiMappingDb, saveItiMappingDb, type ItiMappingDb, type ItiMappingEntry } from './itiMappingDb';
+import { HttpError, fetchWithin, readJson } from './networkRequest';
 
 // ── IrishTuneInfo⇒TheSession mapping sync ────────────────────────────────────
 // TheSession.org maintains a "collection" (id 4, "Irishtune.info") pairing every
@@ -29,9 +30,11 @@ interface RawCollectionPage {
 }
 
 async function fetchCollectionPage(page: number): Promise<RawCollectionPage> {
-  const res = await fetch(`${COLLECTION_URL}?format=json&perpage=${PER_PAGE}&page=${page}`);
-  if (!res.ok) throw new Error(`TheSession collection fetch failed: ${res.status}`);
-  return (await res.json()) as RawCollectionPage;
+  // Bounded (2026-12-06): a stalled page used to hold every migration and
+  // import check behind it for good.
+  const res = await fetchWithin(`${COLLECTION_URL}?format=json&perpage=${PER_PAGE}&page=${page}`, 30_000);
+  if (!res.ok) throw new HttpError(res.status, `TheSession collection fetch failed: ${res.status}`);
+  return (await readJson(res)) as RawCollectionPage;
 }
 
 function applyPage(byItiId: Record<number, { sessionId: number; name: string }>, page: RawCollectionPage): void {
@@ -79,16 +82,23 @@ export async function ensureItiMapping(onProgress?: (p: MappingSyncProgress) => 
   return result;
 }
 
+/** The catalogue could not be consulted — distinct from "no equivalent": the
+ *  answer is unknown, and must not read as a no (2026-12-06). */
+export class ItiMappingUnavailable {
+  constructor(readonly cause: unknown) {}
+}
+
 /** Single-id convenience wrapper around ensureItiMapping(), for call sites
  *  (like card.tsx's context menu) that only need to check one card rather
  *  than a whole batch — irishTuneInfoImport.ts keeps its own batch-oriented
- *  mapping check. Best-effort: resolves to null on any failure (offline,
- *  etc.) instead of throwing. */
-export async function lookupItiMapping(itiId: number): Promise<ItiMappingEntry | null> {
+ *  mapping check. Never throws: null is "TheSession has no equivalent", and a
+ *  failure (offline, etc.) is an ItiMappingUnavailable — until 2026-12-06 it
+ *  was null too, and the migrate entry vanished as if there were none. */
+export async function lookupItiMapping(itiId: number): Promise<ItiMappingEntry | null | ItiMappingUnavailable> {
   try {
     const db = await ensureItiMapping();
     return db.byItiId[itiId] ?? null;
-  } catch {
-    return null;
+  } catch (e) {
+    return new ItiMappingUnavailable(e);
   }
 }

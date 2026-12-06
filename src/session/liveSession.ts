@@ -4,6 +4,8 @@ import { createLiveSource, type LiveStreamSource, type LiveSourceKind } from './
 import { SessionFileRecorder } from './audio/recorder';
 import { keepRecordings } from './keepRecordings';
 import { RecognitionClient } from './recognitionClient';
+import { describeFailure } from '../services/networkRequest';
+import { t } from '../services/i18nService';
 import { saveSessionMeta, saveSessionAudio, appendSessionWindow, deleteSessionWindows, deleteSession, collectChunks, clearChunks } from './db';
 import { holdAnalysisLock } from './recovery';
 import type { Analysis, Detection, WindowResult, DetectionEvent, DetectionAlternate, TunesetRecord } from './model';
@@ -40,6 +42,8 @@ export type LiveSessionPhase = 'idle' | 'initializing' | 'recording' | 'paused' 
 export interface LiveSessionCallbacks {
   onPhase?: (phase: LiveSessionPhase) => void;
   onIndexProgress?: (steps: IndexProgress[]) => void;
+  /** RecognitionClient's, passed on — also kept in `cardsUnreachable`. */
+  onCardsUnreachable?: (count: number) => void;
   onWindow?: (result: WindowResult, abc: string | null) => void;
   onDetections?: (events: DetectionEvent[], all: Detection[]) => void;
   /** Stopping, past the recorder: the tunes still being put on their
@@ -65,6 +69,20 @@ export interface LiveSessionCallbacks {
   /** The recording was paused because the system cut the sound (true), or
    *  that pause is over (false) — see LiveSession.autoPaused. */
   onAutoPause?: (on: boolean) => void;
+}
+
+/** A failed start in words: the microphone's own refusals (Safari says
+ *  SecurityError where the others say NotAllowedError), the network's, and
+ *  anything else as the browser gives it. */
+function startFailureMessage(err: unknown): string {
+  const name = err instanceof Error ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return t('fileViewer.record.error.denied');
+  if (name === 'NotFoundError') return t('sessions.micMissing');
+  // Held by another app (common on Windows and Android), or not usable here:
+  // the browser's English (« Could not start audio source ») never shown.
+  if (name === 'NotReadableError') return t('sessions.micBusy');
+  if (name === 'NotSupportedError' || name === 'OverconstrainedError') return t('sessions.micUnavailable');
+  return describeFailure(err, message => t('sessions.startFailed', { message }));
 }
 
 export class LiveSession {
@@ -93,6 +111,13 @@ export class LiveSession {
    *  `startedAt` MINUS accumulated paused time, so a pause/resume cycle
    *  doesn't masquerade as clock drift. */
   readonly windows: (WindowResult & { wallMs: number })[] = [];
+  /** Cards this recognition went without, their ABC on Drive out of reach
+   *  (2026-12-06). Kept here for a screen reopened after it was said: the
+   *  callback fires once, when the cards are read. */
+  cardsUnreachable = 0;
+  /** Why start() failed, in words, once it has: for a screen that registers
+   *  its callbacks after the failure (a microphone refused at once). */
+  lastError: string | null = null;
 
   readonly sessionId = crypto.randomUUID();
   startedAt = 0;
@@ -242,6 +267,7 @@ export class LiveSession {
       this.novelty = new NoveltyStore(this.source.sampleRate / FF_PCM_WINDOW);
       this.recognition = new RecognitionClient(this.source.sampleRate, {
         onIndexProgress: p => this.cb.onIndexProgress?.(p),
+        onCardsUnreachable: count => { this.cardsUnreachable = count; this.cb.onCardsUnreachable?.(count); },
         onWindow: (result, abc) => {
           // A window firing implies phase === 'recording' (analysis is fed by
           // the worklet, which pause() suspends) — no "currently paused" branch needed.
@@ -305,8 +331,12 @@ export class LiveSession {
     } catch (err) {
       this.cleanup();
       this.releaseLock();
+      // Kept for the screen: a microphone refused fails before the live screen
+      // has registered its callbacks, so onError alone reached nobody and the
+      // screen said no why (the tester, 2026-12-06).
+      this.lastError = startFailureMessage(err);
       this.setPhase('error');
-      this.cb.onError?.(String(err));
+      this.cb.onError?.(this.lastError);
       throw err;
     }
   }

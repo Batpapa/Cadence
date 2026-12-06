@@ -2,7 +2,7 @@ import type { ComponentChild } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { formatBytes } from '../../utils';
-import { showModal, closeAllModals, renderModalBody, confirmModal, MODAL_W } from '../../components/modal';
+import { showModal, closeAllModals, renderModalBody, confirmModal, alertModal, MODAL_W } from '../../components/modal';
 import { IconButton, Switch } from '../../components/ui';
 import {
   setSyncAudioByDefault, SYNC_AUDIO_BY_DEFAULT,
@@ -11,6 +11,8 @@ import {
 import { analyserDownloads } from '../audioDownloads';
 import { AudioUploadsBlock, AudioDownloadsBlock, BlockTitle, type AudioSettingsBinding } from './audioSettingsBlocks';
 import { isDriveConnected } from '../../services/driveService';
+import { describeFailure } from '../../services/networkRequest';
+import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import { editAnalyserModule, analyserModuleOf } from '../model';
 import { detectionsOnCards, setDetectionOn, notesInAnalysis } from '../detections';
 import { appState, mutate, getContext } from '../../store';
@@ -173,7 +175,9 @@ function DriveBackupsRow() {
     setError(null);
     listLiveBackups(true)
       .then(setEntries)
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      // The network in its own words (2026-12-06), not « Failed to fetch ».
+      // A Google window closed: the user's own answer, nothing to say.
+      .catch((e: unknown) => setError(isDriveAuthFailure(e) ? null : describeFailure(e, error => t('sessions.liveBackup.list.failed', { error }))))
       .finally(() => setLoading(false));
   };
 
@@ -192,7 +196,7 @@ function DriveBackupsRow() {
         getContext().navigate({ view: 'sessions', sessionId: entry.sessionId });
       })
       .catch((e: unknown) => {
-        setError(e instanceof Error ? e.message : String(e));
+        setError(isDriveAuthFailure(e) ? null : describeFailure(e, error => t('sessions.liveBackup.offer.failed', { error })));
         setBusyId(null);
         setProgress(null);
       });
@@ -205,7 +209,10 @@ function DriveBackupsRow() {
       t('sessions.liveBackup.offer.abandon'),
       () => {
         setBusyId(entry.sessionId);
-        void discardLiveBackup(entry.sessionId, true).finally(() => {
+        void discardLiveBackup(entry.sessionId, true).then(outcome => {
+          // The press asked: told when Drive could not take it yet (2026-12-06).
+          if (outcome === 'deferred') alertModal(t('sessions.liveBackup.discardDeferred.title'), t('sessions.liveBackup.discardDeferred.message'));
+        }).finally(() => {
           setBusyId(null);
           setEntries(list => (list ?? []).filter(e => e.sessionId !== entry.sessionId));
         });
@@ -254,7 +261,7 @@ function DriveBackupsRow() {
           ))}
         </div>
       )}
-      {error && <p class="text-xs text-danger break-words">{t('sessions.liveBackup.list.failed', { error })}</p>}
+      {error && <p class="text-xs text-danger break-words">{error}</p>}
     </div>
   );
 }

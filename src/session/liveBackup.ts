@@ -8,6 +8,8 @@ import {
   type DriveChild,
 } from '../services/driveService';
 import { audioExtension } from '../services/zip';
+import { isDriveAuthFailure } from '../services/driveAuthFailure';
+import { failureCause } from '../services/networkRequest';
 import {
   collectChunkRecords, appendChunk, clearChunks, putSessionWindows, deleteSessionWindows,
   listDraftSessions, saveSessionMeta, loadSessionAudio, syncAudioByDefault, autoLiveBackupEnabled,
@@ -188,7 +190,9 @@ async function runBackup(live: LiveSession, interactive: boolean): Promise<void>
       forgetCompanionPath([BACKUPS_DIR, id]);
       _progress.delete(id);
     }
-    setStatus(id, { busy: false, error: message });
+    // Shown in words (2026-12-06: « Failed to fetch », « companion_folder_failed:
+    // 500 »); no token is no failure — the indicator keeps its last success.
+    setStatus(id, { busy: false, error: isDriveAuthFailure(e) ? null : failureCause(e) });
     throw e;
   }
 }
@@ -304,19 +308,28 @@ function setDiscarded(id: string, on: boolean): void {
 
 /** The user threw this recording away: deletes its backup now if Drive can be
  *  reached, and otherwise remembers to, so a later sweep does not offer to
- *  recover a recording the user deleted. */
-export async function discardLiveBackup(sessionId: string, interactive = false): Promise<void> {
+ *  recover a recording the user deleted. 'deferred' when it is still on Drive
+ *  and left to that sweep (2026-12-06): a button that asked is told so — the
+ *  automatic callers simply ignore it. 'declined' when Google's window was
+ *  closed or refused: left to the sweep too, but the user's own answer, so
+ *  nothing is said. */
+export async function discardLiveBackup(sessionId: string, interactive = false): Promise<'deleted' | 'deferred' | 'declined'> {
   setDiscarded(sessionId, true);
   _progress.delete(sessionId);
   _known.delete(sessionId);
-  if (!isDriveConnected() || (!interactive && !hasDriveToken())) return;
+  if (!isDriveConnected() || (!interactive && !hasDriveToken())) return 'deferred';
   try {
     const folderId = await findCompanionPath([BACKUPS_DIR, sessionId], interactive);
     if (!folderId || await deleteCompanionFile(folderId, interactive)) {
       forgetCompanionPath([BACKUPS_DIR, sessionId]);
       setDiscarded(sessionId, false);
+      return 'deleted';
     }
-  } catch { /* remembered above — the next sweep retries */ }
+  } catch (e) {
+    // Remembered above — the next sweep retries.
+    if (isDriveAuthFailure(e)) return 'declined';
+  }
+  return 'deferred';
 }
 
 // ── Finding backups, and cleaning up after them ──────────────────────────────

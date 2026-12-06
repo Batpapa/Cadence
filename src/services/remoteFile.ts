@@ -3,6 +3,7 @@ import { needsAudioSniff, sniffAudioMime, SNIFF_BYTES } from './audioSniff';
 import { sniffHeif } from './heic';
 import { t } from './i18nService';
 import { isNative } from '../native/platform';
+import { isOffline, watchdog } from './networkRequest';
 
 // ── A file behind a link ─────────────────────────────────────────────────────
 // Since 2026-09-29 the "In-app player" side of a link is not only the four
@@ -61,7 +62,14 @@ export type RemoteRefusal =
   | { why: 'forbidden' }
   | { why: 'cors' }
   | { why: 'insecure' }
-  | { why: 'too-big'; bytes: number };
+  | { why: 'too-big'; bytes: number }
+  /** The device is offline (2026-12-06): it used to read as `nowhere`,
+   *  « Rien à cette adresse » — blaming the address for the connection. */
+  | { why: 'offline' }
+  /** A platform's own service (oEmbed) did not answer, or answered that it is
+   *  down (5xx, 429): the network's fault, never the address's — unlike a
+   *  file's host, whose silence may well be a typo (the tester, 2026-12-06). */
+  | { why: 'unreachable' };
 
 export class RemoteFileError extends Error {
   constructor(readonly refusal: RemoteRefusal) {
@@ -81,6 +89,8 @@ export function refusalMessage(r: RemoteRefusal, maxBytes = MAX_REMOTE_FILE_BYTE
     case 'cors':        return t('embed.err.cors');
     case 'insecure':    return t('embed.err.insecure');
     case 'too-big':     return t('embed.file.tooBig', { size: formatBytes(r.bytes), max: formatBytes(maxBytes) });
+    case 'offline':     return t('embed.err.offline');
+    case 'unreachable': return t('embed.err.unreachable');
   }
 }
 
@@ -102,7 +112,10 @@ function isMixedContent(url: string): boolean {
 }
 
 /** How long a mere "is anything there?" may take. */
-const REACH_TIMEOUT_MS = 10_000;
+export const REACH_TIMEOUT_MS = 10_000;
+
+/** No server, or no connection at all: told apart by what the browser knows. */
+const unreachable = (): RemoteRefusal => (isOffline() ? { why: 'offline' } : { why: 'nowhere' });
 
 /** Whether ANYTHING answers at `url`. A `no-cors` request resolves (to an
  *  opaque response whose status cannot be read) as soon as a server replies,
@@ -345,6 +358,7 @@ function isAbort(e: unknown): boolean {
 async function openResponse(url: string, signal: AbortSignal | undefined, ctrl: AbortController, maxBytes: number): Promise<Response> {
   if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
   if (isMixedContent(url)) throw new RemoteFileError({ why: 'insecure' });
+  if (isOffline()) throw new RemoteFileError({ why: 'offline' });
   const forward = () => ctrl.abort();
   signal?.addEventListener('abort', forward);
   let timedOut = false;
@@ -360,7 +374,8 @@ async function openResponse(url: string, signal: AbortSignal | undefined, ctrl: 
     if (isAbort(e) && !timedOut) throw e;
     // A host that has not started answering in 20 s is, for anyone waiting,
     // not there. Otherwise: was it the host, or the CORS read? Ask again.
-    if (timedOut) throw new RemoteFileError({ why: 'nowhere' });
+    if (timedOut) throw new RemoteFileError(unreachable());
+    if (isOffline()) throw new RemoteFileError({ why: 'offline' });
     throw new RemoteFileError((await reachable(url)) ? { why: 'cors' } : { why: 'nowhere' });
   } finally {
     clearTimeout(timer);
@@ -383,7 +398,7 @@ async function readHead(res: Response, ctrl: AbortController, n: number): Promis
     }
   } catch (e) {
     if (isAbort(e)) throw e;
-    throw new RemoteFileError({ why: 'nowhere' });
+    throw new RemoteFileError(unreachable());
   } finally {
     ctrl.abort();
   }
@@ -417,10 +432,14 @@ function blobBuilder() {
   };
 }
 
-/** The whole body, with progress along the way. */
+/** The whole body, with progress along the way. `ctrl` aborts it when the
+ *  data stops coming for HEADERS_TIMEOUT_MS (2026-12-06): a connection that
+ *  stalls without dropping used to hold the download — and its dialog — for
+ *  ever. */
 async function readBlob(
   res: Response, maxBytes: number,
-  onProgress?: (received: number, total: number | null) => void,
+  onProgress: ((received: number, total: number | null) => void) | undefined,
+  ctrl: AbortController,
 ): Promise<Blob> {
   const total = Number(res.headers.get('content-length')) || null;
   const reader = res.body?.getReader();
@@ -431,10 +450,12 @@ async function readBlob(
   }
   const builder = blobBuilder();
   let received = 0;
+  const dog = watchdog(HEADERS_TIMEOUT_MS, () => ctrl.abort());
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      dog.touch();
       builder.add(value);
       received += value.length;
       // A server that sends no length can still send too much.
@@ -443,9 +464,13 @@ async function readBlob(
     }
   } catch (e) {
     if (e instanceof RemoteFileError) { void reader.cancel().catch(() => {}); throw e; }
+    // Stalled: ours, not the caller's cancel — said, not swallowed.
+    if (dog.fired) throw new RemoteFileError(unreachable());
     if (isAbort(e)) throw e;
     // The connection dropped mid-file: for this file, the same as no server.
-    throw new RemoteFileError({ why: 'nowhere' });
+    throw new RemoteFileError(unreachable());
+  } finally {
+    dog.stop();
   }
   return builder.done('');
 }
@@ -513,7 +538,7 @@ export async function fetchRemoteFile(url: string, opts: {
   opts.signal?.addEventListener('abort', forward);
   let blob: Blob;
   try {
-    blob = await readBlob(res, maxBytes, opts.onProgress);
+    blob = await readBlob(res, maxBytes, opts.onProgress, ctrl);
   } finally {
     opts.signal?.removeEventListener('abort', forward);
   }
@@ -578,8 +603,8 @@ async function openNative(url: string, signal: AbortSignal | undefined, maxBytes
   } catch (e) {
     if (isAbort(e)) throw e;
     // No server, a dropped connection, a timeout: here they all look alike,
-    // and there is no CORS for it to be instead.
-    throw new RemoteFileError({ why: 'nowhere' });
+    // and there is no CORS for it to be instead — but offline is known.
+    throw new RemoteFileError(unreachable());
   }
   if (res.status < 200 || res.status >= 300) throw new RemoteFileError(statusRefusal(res.status));
   const total = totalSize(res.headers, res.status);

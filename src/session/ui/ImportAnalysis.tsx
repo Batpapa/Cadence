@@ -13,7 +13,7 @@ import { notesInAnalysis } from '../detections';
 import { FocusView, useFeedFocus } from './FocusView';
 import { recordOf } from '../tunesets';
 import { useAutoFollowScroll } from './domInterop';
-import { fmtLongTime, TitleRow, DateRow, indexProgressText, fmtEta } from './sessionUiShared';
+import { fmtLongTime, TitleRow, DateRow, indexProgressText, fmtEta, CardsUnreachableLine } from './sessionUiShared';
 import { repinSessionDate } from './reviewRetarget';
 import { showDetectionTempo } from './LiveTempo';
 import { AnalysisFolderPicker } from './AnalysisFolderPicker';
@@ -62,6 +62,9 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
   const [statusError, setStatusError] = useState(false);
   const [progress, setProgress] = useState<{ analyzedS: number; totalS: number; etaS: number | null }>({ analyzedS: 0, totalS: 0, etaS: null });
   const [annotations, setDetections] = useState<Detection[]>(() => (imp.getPhase() === 'analyzing' ? imp.getDetections() : []));
+  // Apart from the status line, which the next step overwrites: it holds for
+  // the whole analysis.
+  const [cardsUnreachable, setCardsUnreachable] = useState(() => imp.cardsUnreachable);
 
   // There was an <audio> here, playing a detection's slice straight from the
   // file while the analysis ran. It went on 2026-09-20 with the rest of the
@@ -93,6 +96,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
         else if (phase === 'extracting') showStatus(t('sessions.extractingAudio'));
       },
       onIndexProgress: p => showStatus(indexProgressText(p)),
+      onCardsUnreachable: setCardsUnreachable,
       // Runs before the analysis, so this is what the screen shows while
       // nothing else is happening yet. Its cost follows the size of the file,
       // so on a long video it is worth a number.
@@ -111,6 +115,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
     // the lazy useState initializers above, this just covers a genuine
     // re-entry racing with a phase change between mount and this effect.
     if (imp.getPhase() === 'analyzing') setDetections(imp.getDetections());
+    setCardsUnreachable(imp.cardsUnreachable);
     // eslint-disable-next-line
   }, []);
 
@@ -234,9 +239,11 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
         </div>
       </div>
 
-      {statusError
+      {/* Nothing kept for it while it says nothing (the user, 2026-12-06). */}
+      {statusText && (statusError
         ? <InlineStatus tone="error" class="mt-2 justify-center">{statusText}</InlineStatus>
-        : <p class="text-xs text-dim mt-2 text-center whitespace-pre-line">{statusText}</p>}
+        : <p class="text-xs text-dim mt-2 text-center whitespace-pre-line">{statusText}</p>)}
+      <CardsUnreachableLine count={cardsUnreachable} />
       {importPlaybackWarn.value && <p class="text-xs text-warn mt-2 text-center">{t('sessions.playbackUnsupported')}</p>}
 
       {/* `analysis-list`: see the summary's. */}
