@@ -118,7 +118,7 @@ it('tempo of the detections of a file analysis', () => {
       }
       const r = best ? aligned.find(x => x.tuneId === best!.tuneId && Math.abs(x.span - (best!.end - best!.start)) < 0.01 && x.match >= 0.6) : undefined;
       const passTruth = r && best && r.passDurs.length ? (Math.round((best.end - best.start) / pct(r.passDurs, 0.5)) * r.len) / (best.end - best.start) : null;
-      rows.push({ fixture, name: d.displayName, dance: d.dance, seconds: to - d.start, rate: inside?.rate ?? null, approx: inside?.approx ?? false, weak: inside?.weak ?? false, passTruth, aligned: r ? alignedRate(r) : null, matched: !!best });
+      rows.push({ fixture, name: d.title, dance: d.dance, seconds: to - d.start, rate: inside?.rate ?? null, approx: inside?.approx ?? false, weak: inside?.weak ?? false, passTruth, aligned: r ? alignedRate(r) : null, matched: !!best });
     }
     process.stderr.write(`${fixture}: ${detections.length} detections\n`);
   }

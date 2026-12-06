@@ -109,7 +109,7 @@ it('inspects one stretch window by window', () => {
       if (w.tWindowStart < from || w.tWindowEnd > to) continue;
       if (!w.candidates.length) { console.log(`  ${mmss(w.tWindowStart)}  (blanchie)`); continue; }
       const top = w.candidates.slice(0, 3)
-        .map(c => `${c.displayName.slice(0, 22)}=${c.score.toFixed(3)}`).join('  ');
+        .map(c => `${c.title.slice(0, 22)}=${c.score.toFixed(3)}`).join('  ');
       console.log(`  ${mmss(w.tWindowStart)}  ${top}`);
     }
   }

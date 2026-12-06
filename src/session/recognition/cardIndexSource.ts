@@ -16,6 +16,7 @@ import { kvGet, kvSet } from '../db';
 import { isTune } from '../../services/cardTypeService';
 import { abcVersionHash, cardGuidOf, cardTuneId, cardVersionHashOf, type CardIndexTune, type CardIndexVersion } from './cardIndex';
 import { setCardSettingResolver, type SettingAbcMeta } from './indexStore';
+import { theSessionNumberOf } from './indexedId';
 import { setRecognitionSources } from '../recognitionClient';
 import { recognitionIndexesOf, recognitionPlan } from './recognitionIndexes';
 import { sessionsOf } from '../detections';
@@ -150,12 +151,10 @@ function versionsOf(text: string, card: Card): CardIndexVersion[] {
   return out;
 }
 
-/** The TheSession tune a card is ("thesession:N"), else null. */
+/** The TheSession tune a card is, as the merged index names it — its
+ *  `externalId`, "thesession:N" (indexedId.ts) — else null. */
 function theSessionTuneOf(card: Card): string | null {
-  const ext = card.externalId;
-  if (!ext?.startsWith('thesession:')) return null;
-  const id = ext.slice('thesession:'.length);
-  return /^\d+$/.test(id) ? id : null;
+  return theSessionNumberOf(card.externalId) !== null ? card.externalId! : null;
 }
 
 /** Every tune card's versions, for a recognition about to start. The reads go

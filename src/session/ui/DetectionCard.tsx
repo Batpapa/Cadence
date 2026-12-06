@@ -7,7 +7,7 @@ import { HeartIcon, HourglassIcon, ChevronDownIcon, PencilIcon, TrashIcon, Check
 import { RatingLabel } from '../../components/ratingLabel';
 import { showDetectionNotesModal, NotesShown } from './AnalysisNotesModal';
 import { IconButton } from '../../components/ui';
-import { isCardId } from '../recognition/cardIndex';
+import { theSessionNumberOf } from '../recognition/indexedId';
 import { hasLibrary } from '../../services/pageMode';
 import { AbcPreview, TuneFacts } from './abcPreview';
 import { PlayDisc, playFromTitle, detectionAudioSync } from './PassRow';
@@ -469,8 +469,9 @@ export function ReviewRatingGrid({ cardId, reviewId, ts, ctx, onRated }: {
   );
 }
 
-function NavigableName({ label, tuneId, settingId, knownCardId, onOpenCard, layout }: {
-  label: string; tuneId: string; settingId: string; knownCardId: string | undefined; onOpenCard?: (cardId: string) => void;
+function NavigableName({ title, tuneId, settingId, knownCardId, onOpenCard, layout }: {
+  /** The detection's stored title, the last of tuneName's sources. */
+  title: string | undefined; tuneId: string; settingId: string; knownCardId: string | undefined; onOpenCard?: (cardId: string) => void;
   /** On the controls' line, or on a line of its own below them — both are
    *  drawn, and the list's width shows one (styles.css, `.analysis-list`); or
    *  below and large, the Focus view's. */
@@ -489,17 +490,21 @@ function NavigableName({ label, tuneId, settingId, knownCardId, onOpenCard, layo
     : layout === 'below' ? 'detection-name-below w-fit max-w-full break-words text-sm font-semibold leading-snug'
     : 'detection-name-inline text-sm font-semibold leading-snug name-wrap flex-1';
   const cls = `${size} ${knownCardId || !hasLibrary() ? 'text-primary' : 'text-muted'} cursor-pointer hover:text-accent transition-colors`;
-  label = tuneName({ tuneId, displayName: label }).text;
+  const label = tuneName({ tuneId, title }).text;
   if (knownCardId) {
     return <span class={cls} title={t('sessions.openCard')} onClick={() => onOpenCard?.(knownCardId)}>{label}</span>;
   }
-  // A card's own tune (cardIndex.ts) whose card is gone: no page to send it to.
-  if (isCardId(tuneId)) return <span class={`${size} text-muted`}>{label}</span>;
+  // Not TheSession's — a card's own tune (cardIndex.ts) whose card is gone:
+  // no page to send it to.
+  const tune = theSessionNumberOf(tuneId);
+  if (tune === null) return <span class={`${size} text-muted`}>{label}</span>;
+  // A card's version of it has no setting there: the tune's page.
+  const setting = theSessionNumberOf(settingId);
   return (
     <a
       class={cls}
       title={t('sessions.viewOnTheSession')}
-      href={`https://thesession.org/tunes/${tuneId}#setting${settingId}`}
+      href={`https://thesession.org/tunes/${tune}${setting === null ? '' : `#setting${setting}`}`}
       target="_blank"
       rel="noopener"
     >
@@ -608,7 +613,7 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
         })()}
 
         <AbcPreview
-          settingId={ann.settingId} displayName={ann.displayName} cardId={known?.id} ctx={opts.ctx} keyOffset={keyOffsetOf(ann)}
+          settingId={ann.settingId} name={tuneName(ann).text} cardId={known?.id} ctx={opts.ctx} keyOffset={keyOffsetOf(ann)}
           audioSync={opts.follow && detectionAudioSync(opts.sessionId, ann, opts.follow.here, opts.follow.beforeOpen)}
         />
 
@@ -623,7 +628,7 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
             card of the list, so that their lines stay aligned (the user's
             call, 2026-10-30). The spacer holds the line's end when the name
             is not on it. Always below in the Focus view. */}
-        {!focus && <NavigableName layout="inline" label={ann.displayName} tuneId={ann.tuneId} settingId={ann.settingId} knownCardId={known?.id} onOpenCard={opts.onOpenCard} />}
+        {!focus && <NavigableName layout="inline" title={ann.title} tuneId={ann.tuneId} settingId={ann.settingId} knownCardId={known?.id} onOpenCard={opts.onOpenCard} />}
         <span class={focus ? 'flex-1' : 'detection-name-spacer flex-1'} />
 
         {/* Two states in one control. Unconfirmed, it is the confidence badge:
@@ -753,9 +758,8 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
             on={!!ann.notes}
             onClick={(e) => {
               e.stopPropagation();
-              // The name as the card shows it (NavigableName): the detection's
-              // own is the recogniser's, all in lower case.
-              showDetectionNotesModal(tuneName({ tuneId: ann.tuneId, displayName: ann.displayName }).text, ann.notes ?? '', (notes) => opts.onEditNotes!(ann.id, notes));
+              // The name as the card shows it (NavigableName).
+              showDetectionNotesModal(tuneName(ann).text, ann.notes ?? '', (notes) => opts.onEditNotes!(ann.id, notes));
             }}
           >
             <NotesIcon size={focus ? 20 : 14} />
@@ -779,7 +783,7 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
         )}
       </div>
 
-      <NavigableName layout={focus ? 'large' : 'below'} label={ann.displayName} tuneId={ann.tuneId} settingId={ann.settingId} knownCardId={known?.id} onOpenCard={opts.onOpenCard} />
+      <NavigableName layout={focus ? 'large' : 'below'} title={ann.title} tuneId={ann.tuneId} settingId={ann.settingId} knownCardId={known?.id} onOpenCard={opts.onOpenCard} />
       {focus && opts.focusNote && <div class="flex">{opts.focusNote}</div>}
       {opts.seekBar}
 

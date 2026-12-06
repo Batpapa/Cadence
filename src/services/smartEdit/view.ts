@@ -6,6 +6,7 @@ import { folderPathOf, parentFolderOf, sessionTreeOf } from '../../session/sessi
 import { detectionReviewId } from '../../session/reviewLink';
 import { cardOfTuneId } from '../../session/detections';
 import { isCardId } from '../../session/recognition/cardIndex';
+import { titleOrUnnamed } from '../../session/unnamedTune';
 
 // ── Smart edit: the view of the library (2026-10-11) ─────────────────────────
 // What an external tool (a script, an AI) is given: the user's own data as a
@@ -98,8 +99,9 @@ function detectionView(a: Analysis, d: Detection, ratings: Map<string, string>, 
   // TheSession id: it names that card instead, by the id the cards list uses.
   const ownCard = isCardId(d.tuneId) ? cardOfTuneId(d.tuneId, cards) : undefined;
   return {
-    tune: displayed(d.displayName),
-    ...(isCardId(d.tuneId) ? (ownCard ? { card: ownCard.id } : {}) : { externalId: `thesession:${d.tuneId}` }),
+    tune: d.title ? displayed(d.title) : titleOrUnnamed(d),
+    // A TheSession tune's id is already the external id its card carries.
+    ...(isCardId(d.tuneId) ? (ownCard ? { card: ownCard.id } : {}) : { externalId: d.tuneId }),
     ...(d.dance ? { dance: d.dance } : {}),
     start: Math.round(d.start),
     end: d.end === null ? null : Math.round(d.end),

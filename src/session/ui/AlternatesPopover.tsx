@@ -73,7 +73,7 @@ function optionsFor(ann: Detection, viterbiPick: DetectionAlternate): DetectionA
   // silently drop what's actually selected right now.
   if (!options.some(o => o.tuneId === ann.tuneId)) {
     options.push({
-      tuneId: ann.tuneId, settingId: ann.settingId, displayName: ann.displayName,
+      tuneId: ann.tuneId, settingId: ann.settingId, title: ann.title,
       dance: ann.dance, meter: ann.meter, meanScore: ann.meanScore,
     });
   }
@@ -176,7 +176,7 @@ function AlternatesPopover({ initial, getLatest, onSelect, onAdd, onRemove, rate
               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!isSelected || canUntick) onSelect(isSelected ? null : opt); } }}
             >
               <span class="w-4 shrink-0 text-accent flex items-center">{isSelected && <CheckIcon size={14} />}</span>
-              <AbcPreview settingId={opt.settingId} displayName={opt.displayName} keyOffset={opt.transpose} />
+              <AbcPreview settingId={opt.settingId} name={tuneName(opt).text} keyOffset={opt.transpose} />
 
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2">

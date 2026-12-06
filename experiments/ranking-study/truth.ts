@@ -73,7 +73,9 @@ export function parseTruthCsv(file: string): TruthEntry[] {
 
     out.push({
       kind,
-      ids: id ? new Set([id]) : new Set<string>(),
+      // Named as the windows name tunes since 2026-12-06: with their index
+      // (the app's indexedId.ts).
+      ids: id ? new Set([`thesession:${id}`]) : new Set<string>(),
       label: [
         kind === 'unknown' ? '(non reconnu)' : kind === 'offindex' ? '(hors TheSession)' : id ? `tune ${id}` : '(sans id)',
         comment?.trim(),

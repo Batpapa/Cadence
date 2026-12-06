@@ -6,6 +6,7 @@ import { saveSessionMeta, saveSessionAudio } from '../session/db';
 import { keepRecordings } from '../session/keepRecordings';
 import { buildZipBlob, readZipBlob, isZipBlob, zipSize, audioExtension, type ZipBlobEntry } from './zip';
 import { isCardId } from '../session/recognition/cardIndex';
+import { convertAnalysis } from '../session/analysisIds';
 import { getSettingAbcMeta } from '../session/recognition/indexStore';
 
 // ── Session sharing ────────────────────────────────────────────────────────────
@@ -116,6 +117,10 @@ function openLegacyPackage(text: string): OpenedPackage {
  *  window's box (2026-11-04); unticked, the audio it carries is not even
  *  read. */
 async function applyPackage(pkg: OpenedPackage, withAudio: boolean): Promise<Analysis> {
+  // A package written before 2026-12-06: its ids get their index and its names
+  // become titles, as the V10 → V11 step converts a state — at the border, with
+  // no deadline: a .cds is a file kept for the long term.
+  convertAnalysis(pkg.session);
   const audio = withAudio && pkg.audio ? await pkg.audio() : null;
   return importAnalysis(pkg.session, audio, withAudio);
 }

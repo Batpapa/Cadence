@@ -211,13 +211,11 @@ export function primeCachedTuneNames(): Promise<boolean> {
   return _cacheLoad;
 }
 
-/** TheSession's own name for a tune id, or undefined when this device has no
- *  index cached (or the id is not in it — a tune added upstream since the last
- *  sync). Synchronous by design: it is called per rendered row. */
-export function cachedTuneName(tuneId: string | number): string | undefined {
-  const id = typeof tuneId === 'number' ? tuneId : parseInt(tuneId, 10);
-  if (!Number.isFinite(id)) return undefined;
-  return _nameById?.get(id);
+/** TheSession's own name for its tune number, or undefined when this device
+ *  has no index cached (or the id is not in it — a tune added upstream since
+ *  the last sync). Synchronous by design: it is called per rendered row. */
+export function cachedTuneName(tuneId: number): string | undefined {
+  return _nameById?.get(tuneId);
 }
 
 // ── Aliases, for searching ───────────────────────────────────────────────────

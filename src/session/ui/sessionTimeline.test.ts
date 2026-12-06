@@ -3,9 +3,9 @@ import { detectionsAt, withGaps, headPosition, shortGapsOf } from './timelineMod
 import type { Detection } from '../model';
 
 const ann = (id: string, start: number, end: number | null): Detection => ({
-  id, tuneId: id, settingId: id, displayName: id, dance: 'reel', meter: '4/4',
+  id, tuneId: id, settingId: id, title: id, dance: 'reel', meter: '4/4',
   start, end, confidence: 0.9, bucket: 'high', meanScore: 0.5, evidence: [], alternates: [],
-  viterbiPick: { tuneId: id, settingId: id, displayName: id, dance: 'reel', meter: '4/4', meanScore: 0.5 },
+  viterbiPick: { tuneId: id, settingId: id, title: id, dance: 'reel', meter: '4/4', meanScore: 0.5 },
   userConfirmed: false, liked: false, finalized: true,
 });
 

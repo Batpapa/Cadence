@@ -3,12 +3,12 @@ import type { Detection, DetectionAlternate } from './model';
 import { manualDetection, insertionIndex, alternatePickFields, viterbiPickOf } from './model';
 
 const tune: DetectionAlternate = {
-  tuneId: '182', settingId: '400', displayName: 'the kesh',
+  tuneId: '182', settingId: '400', title: 'the kesh',
   dance: 'jig', meter: '6/8', meanScore: 0,
 };
 
 function det(id: string, start: number, end: number | null = start + 60): Detection {
-  const pick = { tuneId: '1', settingId: '1', displayName: 'cooley', dance: 'reel', meter: '4/4', meanScore: .8 };
+  const pick = { tuneId: '1', settingId: '1', title: 'cooley', dance: 'reel', meter: '4/4', meanScore: .8 };
   return {
     id, ...pick, start, end, confidence: .8, bucket: 'high',
     evidence: [], alternates: [], viterbiPick: pick,
@@ -29,7 +29,7 @@ describe('manualDetection', () => {
     const d = manualDetection(tune, 0, 10);
     expect(d.tuneId).toBe('182');
     expect(d.settingId).toBe('400');
-    expect(d.displayName).toBe('the kesh');
+    expect(d.title).toBe('the kesh');
   });
 
   // The card's badge and the timeline strip both read these, and a hand-added
@@ -55,7 +55,7 @@ describe('manualDetection', () => {
   // tune was played, not that a person is the one saying so.
   it('stays manual when its identity is re-picked', () => {
     const d = manualDetection(tune, 0, 10);
-    const other: DetectionAlternate = { ...tune, tuneId: '9', settingId: '90', displayName: 'cooley' };
+    const other: DetectionAlternate = { ...tune, tuneId: '9', settingId: '90', title: 'cooley' };
     const next = { ...d, ...alternatePickFields(d, other) };
     expect(next.manual).toBe(true);
     expect(next.tuneId).toBe('9');

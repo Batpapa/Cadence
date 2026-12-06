@@ -8,7 +8,7 @@ import type { Detection, WindowCandidate, WindowResult } from '../model';
 const CFG = { lambda: 0.6, tolerance: 0.5 };
 
 function cand(tuneId: string, score: number, pitch?: number, otherPitches?: [number, number][]): WindowCandidate {
-  const c: WindowCandidate = { tuneId, settingId: `s${tuneId}`, displayName: `tune ${tuneId}`, dance: 'reel', meter: '4/4', score };
+  const c: WindowCandidate = { tuneId, settingId: `s${tuneId}`, title: `tune ${tuneId}`, dance: 'reel', meter: '4/4', score };
   if (pitch !== undefined) c.pitch = pitch;
   if (otherPitches) c.otherPitches = otherPitches;
   return c;
@@ -67,9 +67,9 @@ describe('pitchCuts', () => {
 
 describe('samePlayedPitch (merge with the previous one: same key only)', () => {
   const det = (settingId: string, pick: Partial<Detection['viterbiPick']>, extra: Partial<Detection> = {}): Detection => ({
-    id: Math.random().toString(36), tuneId: 'A', settingId, displayName: 'tune a', dance: 'reel', meter: '4/4',
+    id: Math.random().toString(36), tuneId: 'A', settingId, title: 'tune a', dance: 'reel', meter: '4/4',
     start: 0, end: 60, confidence: 0.7, bucket: 'high', meanScore: 0.7, evidence: [], alternates: [],
-    viterbiPick: { tuneId: 'A', settingId, displayName: 'tune a', dance: 'reel', meter: '4/4', meanScore: 0.7, ...pick },
+    viterbiPick: { tuneId: 'A', settingId, title: 'tune a', dance: 'reel', meter: '4/4', meanScore: 0.7, ...pick },
     userConfirmed: false, liked: false, finalized: true, ...extra,
   });
 

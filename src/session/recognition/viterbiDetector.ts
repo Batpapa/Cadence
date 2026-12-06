@@ -28,7 +28,8 @@ import { UNKNOWN_STATE, observationAt, rowStartAt, type TemporalTimeline } from 
 export interface DetectedTuneSegment {
   /** UNKNOWN_STATE for a silence/talk/noise segment. */
   tuneId: string;
-  displayName: string;
+  /** Absent for a silence, and for a tune its index has no name for. */
+  title?: string;
   settingId: string;
   dance: string;
   meter: string;
@@ -204,7 +205,7 @@ function extractSegments(
 
     segments.push({
       tuneId: state,
-      displayName: meta?.displayName ?? 'UNKNOWN',
+      title: meta?.title,
       settingId: meta?.settingId ?? '',
       dance: meta?.dance ?? '',
       meter: meta?.meter ?? '',
@@ -228,7 +229,7 @@ function asUnknown(s: DetectedTuneSegment): DetectedTuneSegment {
   return {
     ...s,
     tuneId: UNKNOWN_STATE,
-    displayName: 'UNKNOWN',
+    title: undefined,
     settingId: '',
     dance: '',
     meter: '',

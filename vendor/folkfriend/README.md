@@ -9,9 +9,13 @@ About screen.
 
 **Source: [github.com/Batpapa/folkfriend](https://github.com/Batpapa/folkfriend)**,
 a fork of upstream carrying Cadence's changes. The files here are built from its
-commit **`c5c2482`** (2026-11-16: "Non-numeric ids" and "Source order" below, on top
-of `e09a2fc`; `folkfriend_bg.wasm` MD5 `0309f39ae7bb11b1fc46eaddac7691a4`,
-`folkfriend_bg_simd.wasm` MD5 `e3a583fdf41125bc03c499e596b1717b`). Commit `e09a2fc`
+commit **`120f004`** (2026-12-07: "Prefixed ids, tunes without a name" below, on top of
+`0d1531b`; `folkfriend_bg.wasm` MD5 `5320b886437da75114ece4c9fe7a9205`,
+`folkfriend_bg_simd.wasm` MD5 `93c1e10b8ad4847aaaa762c3a99f7078`). Commit `0d1531b` (2026-11-23: "Transcription with octaves") is the module
+shipped from 2026-11-23 to 2026-12-06 (`fbfdbc8fe7e66f38c00361e0238aaa9b` /
+`403a15213ba0ac9479e0b9f843549485`, rebuilt from it byte for byte on 2026-12-06); commit
+`c5c2482` (2026-11-16: "Non-numeric ids" and "Source order" below, on top of `e09a2fc`;
+`0309f39ae7bb11b1fc46eaddac7691a4` / `e3a583fdf41125bc03c499e596b1717b`) the one before. Commit `e09a2fc`
 (2026-11-09: the two additive changes of "Played pitch" below, on top of the
 pitch-class mode, "any pitch", the cleaned features and the query speed-ups) is the
 module shipped from 2026-11-09 to 2026-11-15 (`d87710c9ded87c7ce957c87fd5196ad7` /
@@ -367,6 +371,24 @@ the committed files predate; and two sessions regenerated with this build and wi
 previous commit are the same files byte for byte.
 New in the glue: `keep_magnitudes()`, `take_magnitude_features(): Float32Array`,
 `transcribe_notes(): Float32Array`.
+
+## Prefixed ids, tunes without a name (2026-12-06)
+
+Cadence now prefixes every id of the merged index with the index it comes from
+(`src/session/recognition/indexedId.ts`): TheSession's tune 55 is `thesession:55`, its setting
+12345 `thesession:12345`. Two changes, in `query/mod.rs`:
+
+- Each tune's setting ids are sorted by the number after the first colon (the whole id when
+  it has none), so TheSession's keep their order — the first is the tune's main setting,
+  which the played pitch and the name search read. Unprefixed numeric ids sort as before.
+- A tune with no entry in `aliases`, or an empty one, is no longer a panic: a result's
+  `display_name` is then empty, and `aliases_from_tune_id` returns no names. An index from
+  elsewhere may have none; Cadence then shows the index and the number.
+
+Checked: 1 200 real windows (the stored contours of 3 annotated sessions) give the same top 10,
+scores, keys, pitches and names against TheSession's index prefixed as unprefixed; the tests of
+`src/session/recognition/windowEngine.test.ts` on a prefixed index with unnamed tunes fail with
+the previous module and pass with this one. Nothing in the glue changed.
 
 ## Tune index
 

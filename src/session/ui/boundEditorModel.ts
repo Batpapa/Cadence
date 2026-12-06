@@ -1,5 +1,6 @@
 import type { Detection } from '../model';
 import type { PassMark } from '../boundSuggest';
+import { titleOrUnnamed } from '../unnamedTune';
 
 // ── The arithmetic behind the bound editor ───────────────────────────────────
 // Pure, and in its own file for the same reason timelineModel.ts is: these
@@ -195,8 +196,8 @@ export function snapMarks(
   const out: SnapMark[] = [];
   for (const a of anns) {
     if (a.id === editedId || linkedIds.has(a.id)) continue;
-    out.push({ t: a.start, name: a.displayName, edge: 'start', id: a.id });
-    out.push({ t: a.end ?? duration, name: a.displayName, edge: 'end', id: a.id });
+    out.push({ t: a.start, name: titleOrUnnamed(a), edge: 'start', id: a.id });
+    out.push({ t: a.end ?? duration, name: titleOrUnnamed(a), edge: 'end', id: a.id });
   }
   // This detection's OTHER bound, so a very short tune can be closed exactly.
   out.push({ t: activeBound === 'start' ? draft.end : draft.start, edge: activeBound === 'start' ? 'end' : 'start' });
@@ -264,7 +265,7 @@ export function findTwin(
   for (const a of anns) {
     if (a.id === editedId) continue;
     const at = edge === 'start' ? a.start : (a.end ?? duration);
-    if (Math.abs(at - t) <= TWIN_EPSILON_S) return { id: a.id, name: a.displayName, edge };
+    if (Math.abs(at - t) <= TWIN_EPSILON_S) return { id: a.id, name: titleOrUnnamed(a), edge };
   }
   return null;
 }
@@ -301,7 +302,7 @@ export function closingSnap(
   if (Math.abs(t - draft[bound]) <= TWIN_EPSILON_S) return null;
   const landed = clampBound(bound, t, draft, [0, duration]);
   if (Math.abs(landed[bound] - t) > TWIN_EPSILON_S) return null;
-  return { id: pick.id, name: pick.displayName, edge: bound === 'start' ? 'end' : 'start', t };
+  return { id: pick.id, name: titleOrUnnamed(pick), edge: bound === 'start' ? 'end' : 'start', t };
 }
 
 /** The mark `t` would click onto, or null. Nearest wins; ties go to the first

@@ -1,4 +1,5 @@
 import { titleCaseTuneName } from '../services/tuneDisplayName';
+import { unnamedTuneLabel } from '../session/unnamedTune';
 import { downloadBlob, downloadTextFile } from '../services/fileTransfer';
 import { analysisTextReport, clipEntryName } from '../services/analysisExport';
 import { exportSessionFile } from '../services/sessionShareService';
@@ -19,8 +20,9 @@ import type { Run } from './tuneFinder';
 /** How far a run reaches: its last detection's end, an open one's last window. */
 export const runDuration = (run: Run) => run.detections.reduce((m, d) => Math.max(m, provisionalEnd(d)), 0);
 
-/** The tune as the widget writes it — the recogniser's lower-case name re-cased. */
-export const nameOf = (d: { displayName: string }) => titleCaseTuneName(d.displayName);
+/** The tune as the widget writes it — the recogniser's lower-case name
+ *  re-cased, or its index and number when it has none (session/unnamedTune.ts). */
+export const nameOf = (d: { tuneId: string; title?: string }) => (d.title ? titleCaseTuneName(d.title) : unnamedTuneLabel(d.tuneId));
 
 /** The run as an analysis of Cadence's: what its report reads, and what its
  *  package carries — a finished one, which Cadence files like any other. */
@@ -91,7 +93,7 @@ export async function downloadSetClip(run: Run, title: string, members: Detectio
   const duration = runDuration(run);
   const first = members[0]!;
   const last = members[members.length - 1]!;
-  const span: Detection = { ...first, displayName: setName, end: last.end ?? duration };
+  const span: Detection = { ...first, title: setName, end: last.end ?? duration };
   const clip = await cutClip(sound, span, duration);
   // The name is already the screen's, re-cased tune by tune: not re-cased again.
   downloadBlob(clip.blob, `${setName} — ${title} (${mmss(first.start)}–${mmss(span.end!)}).${clip.extension}`);

@@ -1,6 +1,7 @@
 import { generateId } from '../utils';
 import type { Detection } from '../session/model';
 import { DetectionTracker, type DetectionConfirmation } from '../session/detectionState';
+import { convertAnalysis } from '../session/analysisIds';
 import type { SourceKind } from './tuneFinder';
 
 // ── The list, kept through a crash (2026-10-31) ───────────────────────────────
@@ -48,6 +49,8 @@ export interface SavedRun {
  *  windows under a draft's. A tune still open when the page died is closed
  *  where the decoder had got to, and nothing in it is settling any more. */
 export function trackerOf(saved: SavedRun): DetectionTracker {
+  // LEGACY until 2027-02-06 — a list kept from before 2026-12-06, ids without their index (uncommitted): this call (session/analysisIds.ts).
+  convertAnalysis({ annotations: saved.decoder, confirmations: saved.confirmations });
   const tracker = new DetectionTracker();
   tracker.restore(saved.confirmations);
   tracker.finish(saved.decoder.map(d => ({

@@ -8,6 +8,7 @@ import { isTune } from '../../services/cardTypeService';
 import { hasLibrary } from '../../services/pageMode';
 import { detectionTuneId } from '../detections';
 import { cardScoreSettingId } from '../recognition/cardIndex';
+import { CARD_INDEX, THESESSION_INDEX, theSessionId, theSessionNumberOf } from '../recognition/indexedId';
 import { recognitionIndexesOf, type RecognitionIndexId } from '../recognition/recognitionIndexes';
 import { tuneName } from './tuneNames';
 import type { Card } from '../../types';
@@ -86,14 +87,14 @@ const MAX_CARD_SUGGESTIONS = 8;
 
 /** Each index's word on a suggestion. */
 const SOURCE_LABEL: Record<RecognitionIndexId, string> = {
-  cards: 'sessions.tunePick.source.cards',
-  thesession: 'sessions.tunePick.source.thesession',
+  [CARD_INDEX]: 'sessions.tunePick.source.cards',
+  [THESESSION_INDEX]: 'sessions.tunePick.source.thesession',
 };
 
 /** The indexes a lookup searches, in the analyser's order: one switched off
  *  there is not offered here either. A page without a library has no cards. */
 function lookupOrder(): RecognitionIndexId[] {
-  if (!hasLibrary()) return ['thesession'];
+  if (!hasLibrary()) return [THESESSION_INDEX];
   return recognitionIndexesOf(getContext().user).filter(c => c.on).map(c => c.id);
 }
 
@@ -112,11 +113,11 @@ function cardSuggestions(query: string): Suggestion[] {
  *  The key is the local index's (one setting's), absent from the remote search's
  *  answer: the resolved line then gives the key of the version picked. */
 function theSessionSuggestion(r: { id: number; name: string; type: string; mode?: string }, via: string | undefined): Suggestion {
-  const tuneId = String(r.id);
-  const name = tuneName({ tuneId, displayName: r.name }).text;
+  const tuneId = theSessionId(r.id);
+  const name = tuneName({ tuneId, title: r.name }).text;
   const shownVia = via ?? (name === r.name ? undefined : r.name);
   return {
-    tuneId, name, type: r.type, ...(r.mode ? { key: r.mode } : {}), source: 'thesession',
+    tuneId, name, type: r.type, ...(r.mode ? { key: r.mode } : {}), source: THESESSION_INDEX,
     ...(shownVia !== undefined ? { via: shownVia } : {}),
   };
 }
@@ -148,7 +149,7 @@ function cardTagValue(card: Card, group: string): string {
  *  writes, and what the card shows). */
 function cardFacts(card: Card): TuneFactsLine {
   const key = cardTagValue(card, 'key');
-  return { type: cardTagValue(card, 'type').toLowerCase(), ...(key ? { key } : {}), source: 'cards' };
+  return { type: cardTagValue(card, 'type').toLowerCase(), ...(key ? { key } : {}), source: CARD_INDEX };
 }
 
 /** Searches the recognition indexes by name or id and reports the tune currently resolved —
@@ -193,15 +194,15 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
     // The key of the version the detection will point at (settings[0]).
     const key = tune?.settings[0]?.key;
     setPending(tune && {
-      name: tuneName({ tuneId: String(tune.id), displayName: tune.name }).text,
-      type: tune.type, ...(key ? { key } : {}), source: 'thesession',
+      name: tuneName({ tuneId: theSessionId(tune.id), title: tune.name }).text,
+      type: tune.type, ...(key ? { key } : {}), source: THESESSION_INDEX,
     });
     onResolved(tune && {
-      tuneId: String(tune.id),
-      settingId: String(tune.settings[0]!.id),
-      // Lower case, as every detection name is (see Detection.displayName):
-      // the views re-case it from the card or the name index anyway.
-      displayName: tune.name.toLowerCase(),
+      tuneId: theSessionId(tune.id),
+      settingId: theSessionId(tune.settings[0]!.id),
+      // TheSession's name as it gives it: a fallback only (Detection.title),
+      // the views name the tune from the card or the name index.
+      title: tune.name,
       dance: tune.type,
       meter: tuneTypeToMeter(tune.type),
       // Never shown — a hand-picked tune has no score, and says "manual" instead.
@@ -220,7 +221,7 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
     onResolved({
       tuneId: detectionTuneId(card),
       settingId: cardScoreSettingId(card.guid),
-      displayName: card.name.toLowerCase(),
+      title: card.name,
       dance,
       meter: tuneTypeToMeter(dance),
       meanScore: 0,
@@ -265,8 +266,8 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
     report(null);
     let failure = t('theSession.id.notFound');
     for (const source of lookupOrder()) {
-      if (source === 'cards') {
-        const card = tuneCards().find(c => detectionTuneId(c) === q);
+      if (source === CARD_INDEX) {
+        const card = tuneCards().find(c => detectionTuneId(c) === theSessionId(q));
         if (card) { reportCard(card); return; }
         continue;
       }
@@ -298,8 +299,8 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
       /** Shown as far as the order has answered: the cards at once when they
        *  come first, after TheSession's results otherwise. */
       const show = () => { const all = mergeSuggestions(order, lists); setSuggestions(all); return all.length; };
-      if (order.includes('cards')) lists.set('cards', cardSuggestions(q));
-      if (!order.includes('thesession')) {
+      if (order.includes(CARD_INDEX)) lists.set(CARD_INDEX, cardSuggestions(q));
+      if (!order.includes(THESESSION_INDEX)) {
         setStatus(show() ? '' : t('theSession.noResults'));
         return;
       }
@@ -315,13 +316,13 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
           tunes = sortByRelevance(await searchTunes(q), q).map(r => theSessionSuggestion(r, r.alias));
         }
         if (!fresh()) return;
-        lists.set('thesession', tunes);
+        lists.set(THESESSION_INDEX, tunes);
         // Nothing, and the aliases could not be searched: said (2026-12-06).
         setStatus(show() ? '' : t(aliasesUnavailable() ? 'theSession.noResultsNoAliases' : 'theSession.noResults'));
       } catch (e) {
         if (!fresh()) return;
         // TheSession unreachable: the cards still stand, wherever they rank.
-        lists.set('thesession', []);
+        lists.set(THESESSION_INDEX, []);
         show();
         setStatus(describeFailure(e, message => t('theSession.error', { message })), true);
       }
@@ -332,7 +333,7 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
     setValue(tune.name);
     setSuggestions([]);
     if (tune.card) reportCard(tune.card);
-    else void resolve(parseInt(tune.tuneId, 10));
+    else void resolve(theSessionNumberOf(tune.tuneId)!);
   };
 
   return (

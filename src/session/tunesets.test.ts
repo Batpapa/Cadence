@@ -10,9 +10,9 @@ import { DetectionTracker } from './detectionState';
 
 function ann(id: string, start: number, end: number | null, tuneId = id, finalized = true): Detection {
   return {
-    id, tuneId, settingId: `${tuneId}0`, displayName: tuneId, dance: 'reel', meter: '4/4',
+    id, tuneId, settingId: `${tuneId}0`, title: tuneId, dance: 'reel', meter: '4/4',
     start, end, confidence: 0.9, bucket: 'high', meanScore: 0.5, evidence: [], alternates: [],
-    viterbiPick: { tuneId, settingId: `${tuneId}0`, displayName: tuneId, dance: 'reel', meter: '4/4', meanScore: 0.5 },
+    viterbiPick: { tuneId, settingId: `${tuneId}0`, title: tuneId, dance: 'reel', meter: '4/4', meanScore: 0.5 },
     userConfirmed: false, liked: false, finalized,
   };
 }
@@ -158,9 +158,9 @@ describe('set cards', () => {
   });
 
   it('matches the same tunes in the same order only', () => {
-    expect(setCardFor(['1', '2'], cards)?.id).toBe('set');
-    expect(setCardFor(['2', '1'], cards)).toBeUndefined();
-    expect(setCardFor(['1', '2', '3'], cards)).toBeUndefined();
+    expect(setCardFor(['thesession:1', 'thesession:2'], cards)?.id).toBe('set');
+    expect(setCardFor(['thesession:2', 'thesession:1'], cards)).toBeUndefined();
+    expect(setCardFor(['thesession:1', 'thesession:2', 'thesession:3'], cards)).toBeUndefined();
   });
 
   // A hand-made tune is recognised from its own ABC since 2026-11-16, under
@@ -169,7 +169,7 @@ describe('set cards', () => {
     const own: Card = { id: 'hm', guid: 'hm', name: 'HM', defaultImportance: 1, tags: [], type: 'tune', content: { notes: '', attachments: [] } };
     const withOwn: Record<string, Card> = { ...cards, hm: own };
     withOwn.mixed = buildTunesetCard([own, cards.tb!], { defaultRepeat: 1, attachments: [], newId: () => 'mixed' });
-    expect(setCardFor(['card:hm', '2'], withOwn)?.id).toBe('mixed');
+    expect(setCardFor(['card:hm', 'thesession:2'], withOwn)?.id).toBe('mixed');
   });
 
   it('gives setCardFor\'s answer from an index, the first set card included', () => {
@@ -178,10 +178,10 @@ describe('set cards', () => {
     const lone = buildTunesetCard([cards.tc!], { defaultRepeat: 1, attachments: [], newId: () => 'lone' });
     withTwin.lone = lone;
     const index = setCardIndex(withTwin);
-    for (const ids of [['1', '2'], ['2', '1'], ['1', '2', '3'], ['3'], [], ['1,2']]) {
+    for (const ids of [['thesession:1', 'thesession:2'], ['thesession:2', 'thesession:1'], ['thesession:1', 'thesession:2', 'thesession:3'], ['thesession:3'], [], ['thesession:1,thesession:2']]) {
       expect(index(ids)?.id).toBe(setCardFor(ids, withTwin)?.id);
     }
-    expect(index(['1', '2'])?.id).toBe('set');
+    expect(index(['thesession:1', 'thesession:2'])?.id).toBe('set');
   });
 
   it('finds where a set was heard, newest analysis first', () => {
@@ -189,9 +189,9 @@ describe('set cards', () => {
       id, name: id, date, duration: 1000, mimeType: 'audio/webm', source: 'import', annotations,
     });
     const sessions = {
-      old: s('old', '2026-01-01T10:00:00Z', [ann('a', 0, 100, '1'), ann('b', 100, 200, '2')]),
-      neu: s('neu', '2026-06-01T10:00:00Z', [ann('c', 0, 100, '1'), ann('d', 100, 200, '2'), ann('e', 400, 500, '1'), ann('f', 505, 600, '2')]),
-      rev: s('rev', '2026-07-01T10:00:00Z', [ann('g', 0, 100, '2'), ann('h', 100, 200, '1')]),
+      old: s('old', '2026-01-01T10:00:00Z', [ann('a', 0, 100, 'thesession:1'), ann('b', 100, 200, 'thesession:2')]),
+      neu: s('neu', '2026-06-01T10:00:00Z', [ann('c', 0, 100, 'thesession:1'), ann('d', 100, 200, 'thesession:2'), ann('e', 400, 500, 'thesession:1'), ann('f', 505, 600, 'thesession:2')]),
+      rev: s('rev', '2026-07-01T10:00:00Z', [ann('g', 0, 100, 'thesession:2'), ann('h', 100, 200, 'thesession:1')]),
     };
     const found = findSetHearings(set, cards, sessions);
     expect(found.map(f => `${f.session.id}:${f.chain.map(d => d.id).join('')}`)).toEqual(['neu:cd', 'neu:ef', 'old:ab']);

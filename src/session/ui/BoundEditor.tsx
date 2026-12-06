@@ -8,6 +8,7 @@ import { boundIcon } from '../../components/playbackIcons';
 import { ResetIcon, ScoreFollowIcon, MagnetIcon, LinkIcon, PlayIcon, PauseIcon, RepeatIcon, iconElement } from '../../components/icons';
 import { IconButton } from '../../components/ui';
 import { hasRecognisedSetting, keyOffsetOf, type Detection } from '../model';
+import { tuneName } from './tuneNames';
 import {
   contextWindow, waveformFitsContext, loupeDecodeWindow, clampBound,
   snapMarks, passMarks, alignmentMarks, findSnap, findTwin, clampLinked, closingSnap, missingRanges,
@@ -123,9 +124,9 @@ const cssVar = (name: string): string =>
 
 /** What `class="capitalize"` does, for text going into a canvas.
  *
- *  A detection's displayName is LOWERCASE — that is how the recognition index
- *  holds it (see Detection.displayName), and every view that shows it adds the
- *  CSS class. A canvas cannot, so the same rule is applied by hand: first
+ *  A detection's stored title is LOWERCASE — that is how the recognition index
+ *  holds TheSession's names (see Detection.title) — and a snap mark is named
+ *  by it (boundEditorModel.ts). A canvas cannot `capitalize`, so the same rule is applied by hand: first
  *  letter of each word, nothing else. Deliberately no cleverer than CSS, for
  *  the reason the model states — re-casing is guesswork the moment a name
  *  contains "McGuire", and failing identically everywhere beats failing
@@ -650,7 +651,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
       g.fillRect(x0, yNb, Math.max(2, x1 - x0), hNb);
       g.globalAlpha = 1;
       g.fillStyle = cssVar('--color-muted');
-      const label = capitalizeWords(d.displayName);
+      const label = tuneName(d).text;
       if (x1 - x0 > g.measureText(label).width + 10) g.fillText(label, Math.max(2, x0) + 4, yNb + hNb - 3);
     }
 
@@ -965,7 +966,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
     <div class="space-y-4">
       {identitySlot ? identitySlot(draft) : (
         <div>
-          <p class="text-sm font-semibold text-primary capitalize truncate">{ann.displayName}</p>
+          <p class="text-sm font-semibold text-primary truncate">{tuneName(ann).text}</p>
           <p class="text-xs text-muted">
             <TuneFacts dance={ann.dance} meter={ann.meter} settingId={hasRecognisedSetting(ann) ? ann.settingId : undefined} keyOffset={keyOffsetOf(ann)} /> · {t('sessions.bounds.length', { d: fmtShort(draft.end - draft.start) })}
           </p>

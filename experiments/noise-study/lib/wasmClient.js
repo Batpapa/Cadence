@@ -7,10 +7,12 @@ const FF_PCM_WINDOW = 1024; // must match Cadence's sessionConfig.ts FF_PCM_WIND
 function mapCandidates(raw) {
   if (!Array.isArray(raw)) return [];
   return raw.map(r => {
+    // Ids with their index, the name as `title` (2026-12-06, the app's
+    // indexedId.ts): the index loaded here is TheSession's, unprefixed.
     const c = {
-      tuneId: r.setting.tune_id,
-      settingId: r.setting_id,
-      displayName: r.display_name,
+      tuneId: `thesession:${r.setting.tune_id}`,
+      settingId: `thesession:${r.setting_id}`,
+      ...(r.display_name ? { title: r.display_name } : {}),
       dance: r.setting.dance,
       meter: r.setting.meter,
       score: r.score,

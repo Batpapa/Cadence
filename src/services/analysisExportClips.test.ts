@@ -27,7 +27,7 @@ vi.mock('./fileTransfer', async (orig) => ({
 const { exportAnalysisClipsZip, clipEntryName } = await import('./analysisExport');
 
 function det(over: Partial<Detection>): Detection {
-  return { id: 'd', displayName: 'tune', dance: 'reel', meter: '4/4', start: 0, end: 10, ...over } as unknown as Detection;
+  return { id: 'd', title: 'tune', dance: 'reel', meter: '4/4', start: 0, end: 10, ...over } as unknown as Detection;
 }
 
 function analysis(dets: Detection[]): Analysis {
@@ -39,12 +39,12 @@ beforeEach(() => { cuts.length = 0; downloads.length = 0; failAt = -1; });
 describe('exportAnalysisClipsZip', () => {
   it('cuts every detection in playing order, numbered, with file-safe names', async () => {
     const session = analysis([
-      det({ id: 'b', displayName: 'second', start: 200, end: 300 }),
-      det({ id: 'a', displayName: 'first', start: 10, end: 100 }),
-      det({ id: 'c', displayName: 'open', start: 500, end: null }),
+      det({ id: 'b', title: 'second', start: 200, end: 300 }),
+      det({ id: 'a', title: 'first', start: 10, end: 100 }),
+      det({ id: 'c', title: 'open', start: 500, end: null }),
     ]);
     const progress: [number, number][] = [];
-    await exportAnalysisClipsZip(session, new Blob(['audio']), d => d.displayName === 'second' ? 'Cooley\'s / The Wise: Maid' : d.displayName,
+    await exportAnalysisClipsZip(session, new Blob(['audio']), d => d.title === 'second' ? 'Cooley\'s / The Wise: Maid' : d.title!,
       (done, total) => progress.push([done, total]));
 
     // An open detection runs to the recording's end, as in the other exports.

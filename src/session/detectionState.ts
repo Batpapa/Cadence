@@ -95,7 +95,7 @@ function confirmedView(base: Detection, c: DetectionConfirmation): Detection {
     id: c.id,
     tuneId: c.pick.tuneId,
     settingId: c.pick.settingId,
-    displayName: c.pick.displayName,
+    title: c.pick.title,
     dance: c.pick.dance,
     meter: c.pick.meter,
     userConfirmed: true,
@@ -113,7 +113,7 @@ function confirmedView(base: Detection, c: DetectionConfirmation): Detection {
 export function currentPick(d: Detection): DetectionAlternate {
   const vp = d.viterbiPick;
   return {
-    tuneId: d.tuneId, settingId: d.settingId, displayName: d.displayName,
+    tuneId: d.tuneId, settingId: d.settingId, title: d.title,
     dance: d.dance, meter: d.meter,
     meanScore: vp && vp.tuneId === d.tuneId ? vp.meanScore : d.meanScore,
   };

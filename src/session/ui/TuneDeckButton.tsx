@@ -6,7 +6,7 @@ import { PlusIcon } from '../../components/icons';
 import { IconButton } from '../../components/ui';
 import { findByExternalId, fetchTuneById, tuneResultToCard } from '../../services/theSessionService';
 import { addCardsToDecks } from '../../services/deckService';
-import { isCardId } from '../recognition/cardIndex';
+import { theSessionNumberOf } from '../recognition/indexedId';
 import { showDeckChoiceModal, decksContainingCard, isInEveryDeck, deckAddIcon } from '../../components/deckSelector';
 import { mutateWithRule } from '../../services/attachmentStore';
 import { getContext } from '../../store';
@@ -81,7 +81,7 @@ export function TuneDeckButton({ tuneId, ctx, getPinnedDeckIds, onCardAdded, car
       setBusy(true);
       let card: Card;
       try {
-        card = tuneResultToCard(await fetchTuneById(Number(tuneId)));
+        card = tuneResultToCard(await fetchTuneById(theSessionNumberOf(tuneId)!));
       } catch (e) {
         setBusy(false);   // nothing was fetched, so nothing is asked and nothing is written
         // Said (2026-12-06): this used to end in silence, the button turning
@@ -117,9 +117,9 @@ export function TuneDeckButton({ tuneId, ctx, getPinnedDeckIds, onCardAdded, car
 
   // The standalone analyser has no library to add to (pageMode.ts).
   if (!hasLibrary()) return null;
-  // A card's own tune (cardIndex.ts) whose card is gone: nothing to fetch it
-  // from, so nothing to add.
-  if (!known && isCardId(tuneId)) return null;
+  // Not TheSession's — a card's own tune (cardIndex.ts) whose card is gone:
+  // nothing to fetch it from, so nothing to add.
+  if (!known && theSessionNumberOf(tuneId) === null) return null;
   if (!known) {
     return (
       <IconButton label={t('sessions.addCard')} class="hover:bg-transparent" disabled={busy} onClick={onAddClick}>

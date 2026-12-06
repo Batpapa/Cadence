@@ -5,8 +5,10 @@ import { migrateAudioMimeTypes } from './audioSniff';
 import { t } from './i18nService';
 import { stripSourceTag } from './cardSourceService';
 import { groupImportTags } from './tagGroups';
+import { convertAnalyserModule } from '../session/analysisIds';
+import { TUNE_ANALYSER_MODULE_KEY } from '../session/model';
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /** A state with nothing in it yet, at the schema version this build writes —
  *  out of utils.ts since 2026-11-26, beside the version it is written at. */
@@ -123,6 +125,15 @@ const migrations: Record<number, (s: Record<string, unknown>) => void> = {
   9: (s) => {
     const cards = s['cards'] as Record<string, Record<string, unknown>>;
     for (const card of Object.values(cards ?? {})) settleImportTags(card);
+  },
+  // V10 → V11: the analyses' tune and setting ids carry their index
+  //            ("55" → "thesession:55"), `displayName` becomes `title`, and
+  //            the cards' index is "card" (2026-12-06, session/analysisIds.ts).
+  //            In one go, the user's call: a device left on an older version
+  //            reloads.
+  10: (s) => {
+    const modules = s['modules'] as Record<string, unknown> | undefined;
+    convertAnalyserModule(modules?.[TUNE_ANALYSER_MODULE_KEY]);
   },
 };
 

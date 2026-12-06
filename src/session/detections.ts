@@ -1,6 +1,7 @@
 import type { Card } from '../types';
 import { analyserModuleOf, type Analysis, type Detection } from './model';
 import { cardGuidOf, cardTuneId } from './recognition/cardIndex';
+import { theSessionNumberOf } from './recognition/indexedId';
 
 // ── "Detected in": the sessions where a card's tune was recognised ────────────
 // The third twin of cardRefService's findBacklinks/findSetsContaining, and for
@@ -26,14 +27,12 @@ export interface CardDetectionGroup {
   detections: Detection[];
 }
 
-/** TheSession's numeric tune id for a card, or null when it is not a
- *  TheSession tune. Since 2026-11-16 a tune card with an ABC is recognised
- *  too, under its own id (detectionTuneId below, cardIndex.ts). */
+/** The tune id a detection of TheSession's tune carries, for a card that is
+ *  one — its `externalId` itself, "thesession:55" (recognition/indexedId.ts) —
+ *  or null when it is not. Since 2026-11-16 a tune card with an ABC is
+ *  recognised too, under its own id (detectionTuneId below, cardIndex.ts). */
 export function theSessionTuneId(card: Card): string | null {
-  const id = card.externalId;
-  if (!id || !id.startsWith('thesession:')) return null;
-  const rest = id.slice('thesession:'.length);
-  return /^\d+$/.test(rest) ? rest : null;
+  return theSessionNumberOf(card.externalId) !== null ? card.externalId! : null;
 }
 
 /** The tune id a detection of this card carries: TheSession's when the card is
@@ -45,12 +44,12 @@ export function detectionTuneId(card: Card): string {
 
 /** The card a detection's tune id names: by its guid for a card's own tune
  *  (`card:<guid>`, whatever the card has become since), else the card with
- *  that TheSession tune as its external id — the first in `cards` order, as
- *  `findByExternalId('thesession:' + tuneId)` answers it. */
+ *  that tune id as its external id ("thesession:55") — the first in `cards`
+ *  order, as `findByExternalId(tuneId)` answers it. */
 export function cardOfTuneId(tuneId: string, cards: Record<string, Card>): Card | undefined {
   const guid = cardGuidOf(tuneId);
   if (guid !== null) return Object.values(cards).find(c => c.guid === guid);
-  return Object.values(cards).find(c => c.externalId === `thesession:${tuneId}`);
+  return Object.values(cards).find(c => c.externalId === tuneId);
 }
 
 /** cardOfTuneId, from a map built in one pass. For a list that names a tune
@@ -61,10 +60,9 @@ export function cardsByExternalTuneId(cards: Record<string, Card>): (tuneId: str
   for (const card of Object.values(cards)) {
     const own = cardTuneId(card.guid);
     if (!byTune.has(own)) byTune.set(own, card);
+    // Its external id as is, as cardOfTuneId compares it.
     const ext = card.externalId;
-    if (!ext?.startsWith('thesession:')) continue;
-    const tuneId = ext.slice('thesession:'.length);
-    if (!byTune.has(tuneId)) byTune.set(tuneId, card);
+    if (ext && !byTune.has(ext)) byTune.set(ext, card);
   }
   return tuneId => byTune.get(tuneId);
 }

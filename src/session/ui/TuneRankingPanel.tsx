@@ -14,7 +14,7 @@ import { useContextMenu } from '../../components/contextMenu';
 import { navigate, getContext } from '../../store';
 import { showDeckPickerModal } from '../../components/batchEdit';
 import { fetchTuneById, tuneResultToCard } from '../../services/theSessionService';
-import { isCardId } from '../recognition/cardIndex';
+import { theSessionNumberOf } from '../recognition/indexedId';
 import type { TuneSort } from '../../types';
 import { matchesSearch } from '../../services/nameSearch';
 import { keyOffsetOf, type Analysis, type Detection } from '../model';
@@ -663,9 +663,11 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
           run: async (): Promise<StepOutcome> => {
             // A set, or a tune that already has its card: nothing to fetch.
             if (tuneIdsOfSetKey(key) || cardOfTuneId(key, getContext().user.cards)) return { status: 'done' };
-            // A card's own tune (cardIndex.ts) whose card is gone: nowhere to fetch it from.
-            if (isCardId(key)) return { status: 'skipped', reason: t('sessions.batch.skip.noCard') };
-            fetched.set(key, tuneResultToCard(await fetchTuneById(Number(key))));
+            // Not TheSession's — a card's own tune (cardIndex.ts) whose card is
+            // gone: nowhere to fetch it from.
+            const number = theSessionNumberOf(key);
+            if (number === null) return { status: 'skipped', reason: t('sessions.batch.skip.noCard') };
+            fetched.set(key, tuneResultToCard(await fetchTuneById(number)));
             return { status: 'done' };
           },
         };
@@ -1204,15 +1206,15 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
                       >
                         {name}
                       </span>
-                    ) : isCardId(row.tuneId) ? (
-                      // A card's own tune (cardIndex.ts) whose card is gone: nowhere to go.
+                    ) : theSessionNumberOf(row.tuneId) === null ? (
+                      // Not TheSession's — a card's own tune (cardIndex.ts) whose card is gone: nowhere to go.
                       <span class="text-sm text-muted name-wrap">{name}</span>
                     ) : (
                       // Muted, as in an analysis: no card yet.
                       <a
                         class={`text-sm ${hasLibrary() ? 'text-muted' : 'text-primary'} name-wrap ${selected.size === 0 ? 'cursor-pointer hover:text-accent transition-colors' : ''}`}
                         title={t('sessions.viewOnTheSession')}
-                        href={`https://thesession.org/tunes/${row.tuneId}`}
+                        href={`https://thesession.org/tunes/${theSessionNumberOf(row.tuneId)}`}
                         target="_blank"
                         rel="noopener"
                         // preventDefault matters here and nowhere else: an <a>

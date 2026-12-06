@@ -58,14 +58,15 @@ function truth(session) {
     const [s, e, rawId, comment] = splitCsvLine(line, delim);
     const raw = (rawId ?? '').trim();
     const kind = raw === '0' ? 'unknown' : raw === '-1' ? 'offindex' : 'tune';
-    return { kind, id: /^[1-9]\d*$/.test(raw) ? raw : '', start: toSeconds(s ?? ''), end: toSeconds(e ?? ''), comment };
+    // Named as the app names tunes since 2026-12-06: with their index (indexedId.ts).
+    return { kind, id: /^[1-9]\d*$/.test(raw) ? `thesession:${raw}` : '', start: toSeconds(s ?? ''), end: toSeconds(e ?? ''), comment };
   }).filter((r) => r.start !== undefined && r.end !== undefined);
 }
 // Tunes TheSession has since merged into another (its page now redirects there), still present
 // under their old number in the recognition index: naming one is naming the tune it redirects to.
 // A property of the index, not of a recording, so it lives here rather than as a second truth in
 // each timings file (every reader of those files expects one number per row).
-const REDIRECTS = { 12353: '759' };   // Crowley's No. 1 -> Crowley's
+const REDIRECTS = { 'thesession:12353': 'thesession:759' };   // Crowley's No. 1 -> Crowley's
 const redirect = (id) => REDIRECTS[id] ?? id;
 function replay(session) {
   const p = path.join(DIR, `cadence-${session}.json`);

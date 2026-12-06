@@ -56,11 +56,13 @@ export class TuneQuery {
       const c: WindowCandidate = {
         tuneId: r.setting.tune_id,
         settingId: r.setting_id,
-        displayName: normalizeDisplayName(r.display_name),
         dance: r.setting.dance,
         meter: r.setting.meter,
         score: r.score,
       };
+      // Empty when the index has no name for the tune (ffWorker.ts gives the
+      // engine one, empty, rather than let it stop dead).
+      if (r.display_name) c.title = normalizeDisplayName(r.display_name);
       // Stored only when off the written key: most windows are not, and every
       // window of an analysis is kept.
       const transpose = signedKeyOffset(r.transpose ?? 0);
@@ -96,7 +98,7 @@ export class TuneQuery {
       if (!Array.isArray(s)) continue;
       for (const [id, setting] of s) settings[id] = setting;
       const names = JSON.parse(this.f.aliases_from_tune_id(t)) as string[] | { error: string };
-      aliases[t] = Array.isArray(names) && names.length ? names : [t];
+      aliases[t] = Array.isArray(names) && names.length ? names : [''];
     }
     if (!Object.keys(settings).length) return [];
     const mini = new FolkFriendWASM();

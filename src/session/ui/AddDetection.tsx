@@ -48,7 +48,7 @@ import type { Detection, DetectionAlternate } from '../model';
  *  built once, so moving a bound or picking a tune never resets the frame the
  *  editor opened on. Also the Transcription module's passage (2026-11-27). */
 export function draftDetection(start: number, end: number): Detection {
-  const nothing = { tuneId: '', settingId: '', displayName: '', dance: '', meter: '', meanScore: 0 };
+  const nothing = { tuneId: '', settingId: '', dance: '', meter: '', meanScore: 0 };
   return {
     id: 'draft', ...nothing, start, end,
     confidence: 1, bucket: 'high', evidence: [], alternates: [],

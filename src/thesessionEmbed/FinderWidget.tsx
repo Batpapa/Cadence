@@ -6,6 +6,7 @@ import { TUNESET_NAME_SEPARATOR } from '../services/stateNormalise';
 import { DETECTION_TEMPORAL_CONFIG } from '../session/recognition/detectionTemporalConfig';
 import { withChains } from '../session/ui/timelineModel';
 import { viterbiPickOf, type Detection, type DetectionAlternate } from '../session/model';
+import { theSessionNumberOf } from '../session/recognition/indexedId';
 import { TuneFinder, canOfferCapture, type FinderStatus, type Run, type SourceKind } from './tuneFinder';
 import { RunStore } from './runStore';
 import { Menu, type MenuEntry } from './Menu';
@@ -72,9 +73,11 @@ const app = (lang: Lang, key: string) => tIn(lang, key);
 
 const mb = (bytes: number) => (bytes / 1e6).toFixed(1);
 
-/** The setting that matched, not just the tune: the index is per setting. */
+/** The setting that matched, not just the tune: the index is per setting.
+ *  The widget searches TheSession's index alone, so every id is one of its
+ *  ("thesession:55", indexedId.ts). */
 function tuneUrl(d: { tuneId: string; settingId: string }): string {
-  return `https://thesession.org/tunes/${d.tuneId}#setting${d.settingId}`;
+  return `https://thesession.org/tunes/${theSessionNumberOf(d.tuneId)}#setting${theSessionNumberOf(d.settingId)}`;
 }
 
 /** viterbiSegmenter.ts's bucketOf, for an alternative's mean score: the
@@ -103,7 +106,7 @@ function runTitle(run: Run, lang: Lang): string {
   return run.label || `${tr(lang, `source.${run.kind}`)} ${startTime(run, lang)}`;
 }
 
-type TuneRef = { tuneId: string; settingId: string; displayName: string };
+type TuneRef = { tuneId: string; settingId: string; title?: string };
 
 function TuneLink({ d, opts, className }: { d: TuneRef; opts: WidgetOptions; className?: string }) {
   return (
@@ -218,7 +221,7 @@ function Alternatives({ d, opts, onPick }: { d: Detection; opts: WidgetOptions; 
   const options = [recommended, ...d.alternates];
   // Never drop what is ticked, should it have left the candidates since.
   if (!options.some(o => o.tuneId === d.tuneId)) {
-    options.push({ tuneId: d.tuneId, settingId: d.settingId, displayName: d.displayName, dance: d.dance, meter: d.meter, meanScore: d.meanScore });
+    options.push({ tuneId: d.tuneId, settingId: d.settingId, title: d.title, dance: d.dance, meter: d.meter, meanScore: d.meanScore });
   }
   return (
     <div class="alternatives" title={app(lang, 'sessions.alternates.howToPick')}>

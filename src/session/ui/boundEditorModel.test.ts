@@ -8,10 +8,10 @@ import {
 
 function det(id: string, start: number, end: number | null, name = id): Detection {
   return {
-    id, tuneId: id, settingId: id, displayName: name, dance: 'jig', meter: '6/8',
+    id, tuneId: id, settingId: id, title: name, dance: 'jig', meter: '6/8',
     start, end, confidence: .8, bucket: 'high', meanScore: .8,
     evidence: [], alternates: [], userConfirmed: false, liked: false, finalized: true,
-    viterbiPick: { tuneId: id, settingId: id, displayName: name, dance: 'jig', meter: '6/8', meanScore: .8 },
+    viterbiPick: { tuneId: id, settingId: id, title: name, dance: 'jig', meter: '6/8', meanScore: .8 },
   };
 }
 

@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { alternatePickFields, viterbiPickOf, withManualAlternate, manualAlternateRemovalFields, hasRecognisedSetting } from './model';
 import type { DetectionAlternate, Detection } from './model';
 
-const alt = (tuneId: string, displayName: string): DetectionAlternate => ({
-  tuneId, settingId: `s${tuneId}`, displayName, dance: 'reel', meter: '4/4', meanScore: 0.5,
+const alt = (tuneId: string, title: string): DetectionAlternate => ({
+  tuneId, settingId: `s${tuneId}`, title, dance: 'reel', meter: '4/4', meanScore: 0.5,
 });
 
 const PICKED = alt('1', 'The Silver Spear');
@@ -12,7 +12,7 @@ const OTHER  = alt('2', 'The Musical Priest');
 function detection(over: Partial<Detection> = {}): Detection {
   return {
     id: 'a1',
-    tuneId: PICKED.tuneId, settingId: PICKED.settingId, displayName: PICKED.displayName,
+    tuneId: PICKED.tuneId, settingId: PICKED.settingId, title: PICKED.title,
     dance: PICKED.dance, meter: PICKED.meter,
     start: 0, end: 30, confidence: 0.8, bucket: 'high', meanScore: 0.5,
     evidence: [], alternates: [OTHER], viterbiPick: PICKED,
@@ -34,7 +34,7 @@ describe('confirming a detection', () => {
     const fields = alternatePickFields(detection(), OTHER);
     expect(fields.userConfirmed).toBe(true);
     expect(fields.tuneId).toBe('2');
-    expect(fields.displayName).toBe('The Musical Priest');
+    expect(fields.title).toBe('The Musical Priest');
   });
 
   it('hands the detection back to the decoder on null', () => {
@@ -45,7 +45,7 @@ describe('confirming a detection', () => {
     const fields = alternatePickFields(overridden, null);
     expect(fields.userConfirmed).toBe(false);
     expect(fields.tuneId).toBe('1');
-    expect(fields.displayName).toBe('The Silver Spear');
+    expect(fields.title).toBe('The Silver Spear');
   });
 
   describe('a tune named by hand', () => {

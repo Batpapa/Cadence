@@ -14,7 +14,7 @@ export const UNKNOWN_STATE = '__UNKNOWN__';
 
 export interface TuneMeta {
   settingId: string;
-  displayName: string;
+  title?: string;
   dance: string;
   meter: string;
 }
@@ -254,7 +254,7 @@ export class IncrementalTimelineBuilder {
       const prevMax = this.maxProbSeen.get(c.tuneId) ?? -Infinity;
       if (c.score > prevMax) {
         this.maxProbSeen.set(c.tuneId, c.score);
-        this.meta.set(c.tuneId, { settingId: c.settingId, displayName: c.displayName, dance: c.dance, meter: c.meter });
+        this.meta.set(c.tuneId, { settingId: c.settingId, title: c.title, dance: c.dance, meter: c.meter });
       }
 
       if (this.cleared.has(c.tuneId)) {
@@ -333,7 +333,7 @@ export function buildTemporalTimeline(windows: WindowResult[], cfg: DetectionTem
     for (const c of w.candidates) {
       if ((maxProbSeen.get(c.tuneId) ?? -Infinity) < c.score) {
         maxProbSeen.set(c.tuneId, c.score);
-        meta.set(c.tuneId, { settingId: c.settingId, displayName: c.displayName, dance: c.dance, meter: c.meter });
+        meta.set(c.tuneId, { settingId: c.settingId, title: c.title, dance: c.dance, meter: c.meter });
       }
     }
   }

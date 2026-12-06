@@ -5,7 +5,7 @@ import type { Analysis, Detection } from '../model';
 
 function det(o: Partial<Detection> & { tuneId: string }): Detection {
   const start = o.start ?? 0;
-  const pick = { tuneId: o.tuneId, settingId: '1', displayName: `tune ${o.tuneId}`, dance: 'reel', meter: '4/4', meanScore: 0.8 };
+  const pick = { tuneId: o.tuneId, settingId: '1', title: `tune ${o.tuneId}`, dance: 'reel', meter: '4/4', meanScore: 0.8 };
   // Assigned rather than spread, so no key is written twice — and fully built
   // rather than cast, so a new required field on Detection breaks this file
   // instead of silently making the fixtures a lie.
@@ -38,8 +38,8 @@ describe('rankDetectedTunes', () => {
     // The same reel spelled two ways is one tune. Only the id says so.
     const rows = rankDetectedTunes([
       session('s1', '2026-01-01T20:00:00Z', [
-        det({ tuneId: '1', displayName: "cooley's" }),
-        det({ tuneId: '1', displayName: 'cooleys reel', start: 300 }),
+        det({ tuneId: '1', title: "cooley's" }),
+        det({ tuneId: '1', title: 'cooleys reel', start: 300 }),
       ]),
     ]);
     expect(rows).toHaveLength(1);
@@ -78,9 +78,9 @@ describe('rankDetectedTunes', () => {
   it('sorts by count first, and is total so it never reshuffles', () => {
     const rows = rankDetectedTunes([
       session('s1', '2026-01-01T20:00:00Z', [
-        det({ tuneId: 'a', displayName: 'aaa' }),
-        det({ tuneId: 'b', displayName: 'bbb' }), det({ tuneId: 'b', displayName: 'bbb', start: 60 }),
-        det({ tuneId: 'c', displayName: 'ccc' }),
+        det({ tuneId: 'a', title: 'aaa' }),
+        det({ tuneId: 'b', title: 'bbb' }), det({ tuneId: 'b', title: 'bbb', start: 60 }),
+        det({ tuneId: 'c', title: 'ccc' }),
       ]),
     ]);
     expect(rows.map(r => r.tuneId)).toEqual(['b', 'a', 'c']);   // 2, then 1/1 by name
@@ -97,18 +97,18 @@ describe('rankDetectedTunes', () => {
 
   it('keeps the newest name, so a correction wins over what it replaced', () => {
     const rows = rankDetectedTunes([
-      session('old', '2026-01-01T20:00:00Z', [det({ tuneId: '1', displayName: 'wrong name' })]),
-      session('new', '2026-06-01T20:00:00Z', [det({ tuneId: '1', displayName: 'corrected name' })]),
+      session('old', '2026-01-01T20:00:00Z', [det({ tuneId: '1', title: 'wrong name' })]),
+      session('new', '2026-06-01T20:00:00Z', [det({ tuneId: '1', title: 'corrected name' })]),
     ]);
-    expect(rows[0]!.displayName).toBe('corrected name');
+    expect(rows[0]!.title).toBe('corrected name');
   });
 
   it('survives undated sessions without letting them claim the newest name', () => {
     const rows = rankDetectedTunes([
-      session('dated', '2026-01-01T20:00:00Z', [det({ tuneId: '1', displayName: 'dated name' })]),
-      session('undated', null, [det({ tuneId: '1', displayName: 'undated name' })]),
+      session('dated', '2026-01-01T20:00:00Z', [det({ tuneId: '1', title: 'dated name' })]),
+      session('undated', null, [det({ tuneId: '1', title: 'undated name' })]),
     ]);
-    expect(rows[0]!.displayName).toBe('dated name');
+    expect(rows[0]!.title).toBe('dated name');
     expect(rows[0]!.lastHeard).toBe(Date.parse('2026-01-01T20:00:00Z'));
   });
 
@@ -122,14 +122,14 @@ describe('rankDetectedTunes', () => {
   it('tells two passes in one evening apart, which a session date cannot', () => {
     const rows = rankDetectedTunes([
       session('s1', '2026-01-01T20:00:00Z', [
-        det({ tuneId: '1', displayName: 'early', start: 60 }),
-        det({ tuneId: '1', displayName: 'late', start: 3000 }),
+        det({ tuneId: '1', title: 'early', start: 60 }),
+        det({ tuneId: '1', title: 'late', start: 3000 }),
       ]),
     ]);
     expect(rows[0]!.lastHeard).toBe(Date.parse('2026-01-01T20:50:00Z'));
     // ...and the newest name is the later pass's, not whichever came last in
     // the array.
-    expect(rows[0]!.displayName).toBe('late');
+    expect(rows[0]!.title).toBe('late');
   });
 
   it('orders two overlapping evenings by the real instant, not by their starts', () => {
@@ -159,7 +159,7 @@ describe('rankDetectedTunes', () => {
 
 describe('sortTuneRows', () => {
   const mk = (tuneId: string, name: string, count: number, sessionsN: number, lastHeard: number | null) =>
-    ({ row: { tuneId, displayName: name, count, sessions: sessionsN, liked: false, lastHeard }, name });
+    ({ row: { tuneId, title: name, count, sessions: sessionsN, liked: false, lastHeard }, name });
 
   // Three tunes that disagree on every criterion, so each mode has to pick a
   // different winner or it is not sorting by what it claims.

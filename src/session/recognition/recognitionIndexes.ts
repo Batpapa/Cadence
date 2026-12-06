@@ -11,12 +11,21 @@
 // both on (the user, 2026-11-16).
 
 import { analyserModuleOf } from '../model';
+import { CARD_INDEX, THESESSION_INDEX } from './indexedId';
 
-/** An index, and the `source` its settings carry in the merged index. */
-export type RecognitionIndexId = 'cards' | 'thesession';
+/** An index, the `source` its settings carry in the merged index, and the
+ *  prefix of their ids there (indexedId.ts). The cards' was "cards" until
+ *  2026-12-06 (migration.ts, step 10). */
+export type RecognitionIndexId = typeof CARD_INDEX | typeof THESESSION_INDEX;
 
 /** Every index this version knows, in the default order. */
-const KNOWN: readonly RecognitionIndexId[] = ['cards', 'thesession'];
+const KNOWN: readonly RecognitionIndexId[] = [CARD_INDEX, THESESSION_INDEX];
+
+/** The cards' index id before 2026-12-06, as a device on an older version may
+ *  still write it after the migration.
+ *  LEGACY until 2027-02-06 — the cards' index stored as "cards", not written since 2026-12-06 (uncommitted): this and its use in storedId. */
+const LEGACY_CARDS = 'cards';
+const storedId = (id: string): string => (id === LEGACY_CARDS ? CARD_INDEX : id);
 
 export interface RecognitionIndexChoice { id: RecognitionIndexId; on: boolean }
 
@@ -29,7 +38,8 @@ export function recognitionIndexesOf(user: { modules?: Record<string, unknown> }
   const stored = analyserModuleOf(user)?.recognitionIndexes ?? [];
   const out: RecognitionIndexChoice[] = [];
   for (const entry of stored) {
-    if (isKnown(entry.id) && !out.some(o => o.id === entry.id)) out.push({ id: entry.id, on: entry.on !== false });
+    const id = storedId(entry.id);
+    if (isKnown(id) && !out.some(o => o.id === id)) out.push({ id, on: entry.on !== false });
   }
   for (const id of KNOWN) if (!out.some(o => o.id === id)) out.push({ id, on: true });
   return out.some(o => o.on) ? out : KNOWN.map(id => ({ id, on: true }));
@@ -43,7 +53,7 @@ export function storedRecognitionIndexes(
   choices: readonly RecognitionIndexChoice[],
 ): { id: string; on: boolean }[] {
   const stored = analyserModuleOf(user)?.recognitionIndexes ?? [];
-  const unknown = stored.filter(e => !isKnown(e.id));
+  const unknown = stored.filter(e => !isKnown(storedId(e.id)));
   return [...choices.map(c => ({ id: c.id, on: c.on })), ...unknown.map(e => ({ id: e.id, on: e.on }))];
 }
 
@@ -51,5 +61,5 @@ export function storedRecognitionIndexes(
  *  their sources among equal scores. */
 export function recognitionPlan(choices: readonly RecognitionIndexChoice[]): { cards: boolean; theSession: boolean; sourceOrder: RecognitionIndexId[] } {
   const on = choices.filter(c => c.on).map(c => c.id);
-  return { cards: on.includes('cards'), theSession: on.includes('thesession'), sourceOrder: on };
+  return { cards: on.includes(CARD_INDEX), theSession: on.includes(THESESSION_INDEX), sourceOrder: on };
 }

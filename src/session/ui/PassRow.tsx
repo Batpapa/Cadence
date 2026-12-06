@@ -15,6 +15,7 @@ import { loadSessionAudio, fetchSyncedAudio, audioDownloadProgress, audioArrival
 import { audioDownloadMode } from '../audioDownloads';
 import { fetchRemotePassage } from '../audio/remotePassage';
 import { analyserModuleOf, hasRecognisedSetting, keyOffsetOf, type Detection, type SyncedAudio } from '../model';
+import { tuneName } from './tuneNames';
 import { followFrom, followTo, type FollowAudio } from '../scoreFollowClient';
 import { fmtLongTime } from './sessionUiShared';
 import { ClipControls, type ClipSessionRef } from './clips';
@@ -500,7 +501,7 @@ export function PassRow({ session, detection, cardId, ctx, player, interactive, 
           <PlayPassButton sessionId={session.id} detection={detection} player={player} />
         </span>
         <AbcPreview
-          settingId={detection.settingId} displayName={detection.displayName} cardId={cardId} ctx={ctx} keyOffset={keyOffsetOf(detection)}
+          settingId={detection.settingId} name={tuneName(detection).text} cardId={cardId} ctx={ctx} keyOffset={keyOffsetOf(detection)}
           audioSync={detectionAudioSync(session.id, detection, player.isHere(session.id), player.stop)}
         />
       </div>

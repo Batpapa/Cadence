@@ -33,7 +33,7 @@ const TEST_CFG: DetectionTemporalConfig = {
 };
 
 function cand(tuneId: string, score: number): WindowCandidate {
-  return { tuneId, settingId: `s${tuneId}`, displayName: `Tune ${tuneId}`, dance: 'reel', meter: '4/4', score };
+  return { tuneId, settingId: `s${tuneId}`, title: `Tune ${tuneId}`, dance: 'reel', meter: '4/4', score };
 }
 
 function win(i: number, candidates: WindowCandidate[]): WindowResult {
@@ -355,7 +355,7 @@ function seg(tuneId: string, windowCount: number, startTime: number, endTime: nu
   const unknown = tuneId === UNKNOWN_STATE;
   return {
     tuneId,
-    displayName: unknown ? 'UNKNOWN' : `Tune ${tuneId}`,
+    title: unknown ? 'UNKNOWN' : `Tune ${tuneId}`,
     settingId: unknown ? '' : `s${tuneId}`,
     dance: unknown ? '' : 'reel',
     meter: unknown ? '' : '4/4',

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { getSettingAbcMeta, getSettingAbcMetaSync, onTuneIndexCached, type SettingAbcMeta } from '../recognition/indexStore';
 import { cardGuidOf, isCardId } from '../recognition/cardIndex';
+import { theSessionNumberOf } from '../recognition/indexedId';
 import { theSessionKeyToAbc, findSettingInScore } from '../../services/theSessionService';
 import { cardScoreIndex, decodeAbc, isAbcFile, isAbcLink, splitAbcTunes, buildHeardSetAbc, tunesetAbcFileName } from '../../services/abcService';
 import { fetchAbcLink, peekAbcLink } from '../../services/abcLink';
@@ -32,14 +33,14 @@ function toBase64(text: string): string {
 
 /** A whole ABC tune for a setting of the recognition index. A card's version
  *  (cardIndex.ts) already is one: the tune as its file has it. */
-export function settingAbcText(displayName: string, settingId: string, meta: SettingAbcMeta): string {
+export function settingAbcText(name: string, settingId: string, meta: SettingAbcMeta): string {
   if (isCardId(settingId)) return meta.abc;
   return [
     'X: 1',
-    `T: ${displayName}`,
+    `T: ${name}`,
     // Same URL shape as theSessionService.ts's settingToAbcBlock — verified
     // FolkFriend's settingId/tune_id are TheSession's own ids, not remapped.
-    `S: https://thesession.org/tunes/${meta.tune_id}#setting${settingId}`,
+    `S: https://thesession.org/tunes/${theSessionNumberOf(meta.tune_id)}#setting${theSessionNumberOf(settingId)}`,
     `R: ${meta.dance}`,
     `M: ${meta.meter}`,
     'L: 1/8',
@@ -50,10 +51,10 @@ export function settingAbcText(displayName: string, settingId: string, meta: Set
 
 /** The index's rendition of the setting, in the key it was played in
  *  (`keyOffset`, see abcTranspose.ts). */
-async function showAbcPreview(displayName: string, settingId: string, meta: SettingAbcMeta, audioSync?: AudioSyncBinding, keyOffset?: number | null): Promise<void> {
-  const abc = await transposeAbcText(settingAbcText(displayName, settingId, meta), keyOffset ?? 0);
+async function showAbcPreview(name: string, settingId: string, meta: SettingAbcMeta, audioSync?: AudioSyncBinding, keyOffset?: number | null): Promise<void> {
+  const abc = await transposeAbcText(settingAbcText(name, settingId, meta), keyOffset ?? 0);
   showPreviewModal({
-    name: `${displayName}.abc`,
+    name: `${name}.abc`,
     mimeType: 'text/vnd.abc',
     data: toBase64(abc),
   }, undefined, { audioSync });
@@ -197,14 +198,14 @@ async function cardScorePreview(settingId: string, givenCardId: string | undefin
   const cardId = guid !== null ? Object.values(getContext().user.cards).find(c => c.guid === guid)?.id : givenCardId;
   if (!cardId) return null;
   const card = getContext().user.cards[cardId];
-  const id = parseInt(settingId, 10);
+  const id = theSessionNumberOf(settingId) ?? NaN;
   const wanted = guid !== null ? (await getSettingAbcMeta(settingId))?.abc : undefined;
   if (!card || (guid === null ? !Number.isFinite(id) : !wanted)) return null;
   // Resolved FIRST, on a copy. `findSettingInScore` reads the `S:` line out of
   // the ABC text, so a score kept outside the blob — `data` empty — carried no
   // setting it could find: the card's own score was silently swapped for the
   // index's rendition of it, ★ and version nav included. Told apart only by
-  // the title, which then came from the detection's lowercase displayName
+  // the title, which then came from the detection's lowercase name
   // (reported 2026-09-25, reproduced at a threshold of zero).
   //
   // Only the ABC attachments, and only until one matches: resolving the rest
@@ -301,7 +302,7 @@ function findVersionInScore(card: Card, abc: string): { attachmentIndex: number;
  *  read as it is, an externalised one only when this device holds its bytes,
  *  since drawing a row of detections must not send each of them to Drive. */
 function useCardCarries(settingId: string, card: Card | undefined, ask: boolean): boolean {
-  const id = parseInt(settingId, 10);
+  const id = theSessionNumberOf(settingId) ?? NaN;
   const look = ask && !!card && Number.isFinite(id);
   const inline = useMemo(() => look && findSettingInScore(card!, id) !== null, [look, card, id]);
   const [held, setHeld] = useState<{ card: Card; id: number } | null>(null);
@@ -340,9 +341,10 @@ function useCardCarries(settingId: string, card: Card | undefined, ask: boolean)
  * is none. Same geometry as the slice play button: w-6 h-6 circle, icon
  * flex-centered.
  */
-export function AbcPreview({ settingId, displayName, size = 12, cardId, ctx, audioSync, keyOffset }: {
+export function AbcPreview({ settingId, name, size = 12, cardId, ctx, audioSync, keyOffset }: {
   settingId: string;
-  displayName: string;
+  /** The tune's name as shown (tuneName): the index's score is titled with it. */
+  name: string;
   size?: number;
   /** The semitones the recording plays this setting above its written key
    *  (model.ts's keyOffsetOf): the score opens in the key PLAYED. */
@@ -388,7 +390,7 @@ export function AbcPreview({ settingId, displayName, size = 12, cardId, ctx, aud
         void cardScorePreview(settingId, cardId, ctx, audioSync, keyOffset)
           .then(fromCard => {
             if (fromCard) fromCard();
-            else if (meta?.abc) void showAbcPreview(displayName, settingId, meta, audioSync, keyOffset);
+            else if (meta?.abc) void showAbcPreview(name, settingId, meta, audioSync, keyOffset);
           });
       }}
     >

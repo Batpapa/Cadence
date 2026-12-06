@@ -4,7 +4,7 @@ import type { Detection, DetectionEvent, WindowCandidate } from '../model';
 
 const det = (id: string, tuneId: string, end: number | null) => ({ id, tuneId, end } as unknown as Detection);
 const ev = (type: 'open' | 'update' | 'close', id: string, tuneId: string, end: number | null): DetectionEvent => ({ type, detection: det(id, tuneId, end) });
-const cand = (tuneId: string, score: number): WindowCandidate => ({ tuneId, settingId: `s${tuneId}`, displayName: tuneId, dance: 'reel', meter: '4/4', score });
+const cand = (tuneId: string, score: number): WindowCandidate => ({ tuneId, settingId: `s${tuneId}`, title: tuneId, dance: 'reel', meter: '4/4', score });
 
 describe('FollowedTunes', () => {
   it('follows an open detection, and its tune one window after it closed', () => {

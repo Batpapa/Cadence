@@ -7,7 +7,7 @@ import {
 import { NoveltyStore } from './liveTempo';
 
 const det = (id: string, start: number, end: number | null, meter: string, dance = meter === '6/8' ? 'jig' : 'reel'): Detection =>
-  ({ id, tuneId: id, settingId: id, displayName: id, dance, meter, start, end } as unknown as Detection);
+  ({ id, tuneId: id, settingId: id, title: id, dance, meter, start, end } as unknown as Detection);
 
 const pulses = (from: number, to: number, rate: (t: number) => number): TempoReading[] => {
   const out: TempoReading[] = [];

@@ -136,6 +136,23 @@ describe('migrateState V7 → V8', () => {
   });
 });
 
+describe('migrateState V10 → V11', () => {
+  // session/analysisIds.ts has the details; this is the step running it.
+  it("gives the analyses' ids their index and their names as titles, and renames the cards' index", () => {
+    const s = stateWith();
+    s.schemaVersion = 10;
+    s.modules = { 'tune-analyser': {
+      sessions: { a: { id: 'a', annotations: [{ id: 'd', tuneId: '55', settingId: '9', displayName: 'kesh, the' }] } },
+      recognitionIndexes: [{ id: 'cards', on: true }, { id: 'thesession', on: true }],
+    } };
+    migrateState(s);
+    const mod = s.modules['tune-analyser'] as { sessions: Record<string, { annotations: unknown[] }>; recognitionIndexes: unknown[] };
+    expect(mod.sessions['a']!.annotations[0]).toEqual({ id: 'd', tuneId: 'thesession:55', settingId: 'thesession:9', title: 'kesh, the' });
+    expect(mod.recognitionIndexes).toEqual([{ id: 'card', on: true }, { id: 'thesession', on: true }]);
+    expect(s.schemaVersion).toBe(SCHEMA_VERSION);
+  });
+});
+
 describe('migrateState V9 → V10', () => {
   it('drops the source tag and groups type and key on a card from a tune source', () => {
     const s = stateWith(card({ id: 'a', externalId: 'thesession:1', tags: ['TheSession', 'reel', 'Aminor', 'mine'] }));

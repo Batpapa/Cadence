@@ -1,5 +1,6 @@
 import type { TuneSort, FilterState } from '../../types';
 import type { Analysis, Detection } from '../model';
+import { titleOrUnnamed } from '../unnamedTune';
 import { chainsOf } from './timelineModel';
 import { localDayRange } from '../../services/reviewRange';
 
@@ -18,9 +19,10 @@ import { localDayRange } from '../../services/reviewRange';
 /** One tune, seen across every session. */
 export interface TuneRankRow {
   tuneId: string;
-  /** The recogniser's own name, left raw — the view resolves the presentable
-   *  one through `tuneName()` (card name, else the index, else re-cased). */
-  displayName: string;
+  /** The newest detection's stored title, left raw — the view resolves the
+   *  presentable one through `tuneName()` (card name, else the index, else
+   *  this re-cased, else the index and number). A set's: its tunes', joined. */
+  title?: string;
   /** Detections in total. A tune played four times in one evening counts four
    *  times: that IS how often it was heard. */
   count: number;
@@ -83,7 +85,7 @@ export function rankDetectedTunes(sessions: Analysis[]): TuneRankRow[] {
         byTune.set(ann.tuneId, {
           row: {
             tuneId: ann.tuneId,
-            displayName: ann.displayName,
+            title: ann.title,
             count: 1,
             sessions: 1,
             liked: ann.liked,
@@ -105,7 +107,7 @@ export function rankDetectedTunes(sessions: Analysis[]): TuneRankRow[] {
       }
       if ((at ?? -Infinity) >= found.newest) {
         found.newest = at ?? -Infinity;
-        found.row.displayName = ann.displayName;
+        found.row.title = ann.title;
       }
     }
   }
@@ -115,7 +117,7 @@ export function rankDetectedTunes(sessions: Analysis[]): TuneRankRow[] {
     .sort((a, b) =>
       b.count - a.count
       || b.sessions - a.sessions
-      || a.displayName.localeCompare(b.displayName));
+      || titleOrUnnamed(a).localeCompare(titleOrUnnamed(b)));
 }
 
 // `TuneSort` lives in types.ts, beside `LibrarySort`, because it travels in
@@ -370,7 +372,7 @@ export function rankDetectedSets(
       let found = byKey.get(key);
       if (!found) {
         found = {
-          row: { tuneId: key, displayName: chain.map(d => d.displayName).join(' / '), count: 0, sessions: 0, liked: false, lastHeard: null },
+          row: { tuneId: key, title: chain.map(d => titleOrUnnamed(d)).join(' / '), count: 0, sessions: 0, liked: false, lastHeard: null },
           sessionIds: new Set(),
           list: [],
         };

@@ -2084,6 +2084,7 @@
   "sessions.indexes.thesession": "TheSession",
   "sessions.indexes.up": "Move up",
   "sessions.indexes.down": "Move down",
+  "sessions.indexes.unnamedTune": "{index} no. {id}",
   "sessions.keepRecordings": "Keep the recordings",
   "sessions.keepRecordings.hint": "Unticked, a new analysis keeps only its detections: a recording's audio is erased when it stops, an import's is not kept, and nothing is copied to Drive. Without the audio, no more listening to passages, clips or re-recognition. Recordings already kept are not touched. This device only.",
   "sessions.tempo.title": "Tempo",

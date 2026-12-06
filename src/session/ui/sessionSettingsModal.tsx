@@ -26,6 +26,7 @@ import {
 import { fmtLongTime } from './sessionUiShared';
 import { HelpIcon, ChevronDownIcon } from '../../components/icons';
 import { recognitionIndexesOf, storedRecognitionIndexes, type RecognitionIndexChoice } from '../recognition/recognitionIndexes';
+import { CARD_INDEX } from '../recognition/indexedId';
 
 // Out of sessionModule.tsx since 2026-11-26.
 
@@ -126,7 +127,7 @@ function RecognitionIndexesBlock() {
       )}
       <div class="rounded-lg border border-border divide-y divide-border/50">
         {choices.map((c, i) => {
-          const name = t(c.id === 'cards' ? 'sessions.indexes.cards' : 'sessions.indexes.thesession');
+          const name = t(c.id === CARD_INDEX ? 'sessions.indexes.cards' : 'sessions.indexes.thesession');
           return (
             <div key={c.id} class="flex items-center gap-1 px-3 py-1.5">
               <span class="text-xs text-dim w-4 shrink-0">{i + 1}</span>

@@ -1,6 +1,7 @@
 import { kvGet, kvSet } from '../db';
 import { TUNE_INDEX_URL, TUNE_INDEX_META_URL, INDEX_MAX_AGE_DAYS } from '../sessionConfig';
 import { cardVersionHashOf, isCardId } from './cardIndex';
+import { theSessionId, theSessionNumberOf } from './indexedId';
 import { HttpError, NetworkFailure, RequestTimeoutError } from '../../services/networkErrors';
 
 // ── FolkFriend tune index: fetch + IndexedDB cache + ABC strip ────────────────
@@ -17,6 +18,8 @@ interface IndexSetting {
   abc: string;
   dance: string;
   contour: string;
+  /** The index it comes from, once merged (ffWorker.ts). */
+  source?: string;
 }
 
 export interface TuneIndexData {
@@ -162,6 +165,21 @@ export async function loadTuneIndex(onProgress?: (p: IndexProgress) => void): Pr
   return downloaded;
 }
 
+/** TheSession's index as the merged index names it (indexedId.ts): every
+ *  setting and tune id prefixed "thesession:", each setting tagged with
+ *  `source` when one is given. A new object — the cached index keeps
+ *  TheSession's own ids, which the page's lookups below read. */
+export function prefixedTheSessionIndex(data: TuneIndexData['indexData'], source?: string): TuneIndexData['indexData'] {
+  const settings: Record<string, IndexSetting> = {};
+  for (const id in data.settings) {
+    const s = data.settings[id]!;
+    settings[theSessionId(id)] = { ...s, tune_id: theSessionId(s.tune_id), ...(source ? { source } : {}) };
+  }
+  const aliases: Record<string, string[]> = {};
+  for (const id in data.aliases) aliases[theSessionId(id)] = data.aliases[id]!;
+  return { settings, aliases };
+}
+
 async function refreshIfStale(): Promise<void> {
   try {
     const remote = await fetchMeta();
@@ -187,12 +205,12 @@ export interface SettingAbcMeta {
   meter: string;
   mode: string;  // e.g. "Dmajor", "Edorian"
   dance: string; // reel, jig, …
-  /** TheSession tune id — same numeric id used by theSessionService.ts, not a
-   *  FolkFriend-internal renumbering (verified: index setting ids and tune_ids
-   *  match TheSession's own /tunes/{id} API 1:1). Combined with the settingId
-   *  key, builds the exact-setting URL: /tunes/{tune_id}#setting{settingId}.
-   *  Not for a card's version (cardIndex.ts, `card:` setting id): its tune is
-   *  the TheSession tune the card is, or `card:<guid>`, and no URL leads to it. */
+  /** The tune, as the merged index names it (indexedId.ts): "thesession:55"
+   *  — FolkFriend's ids are TheSession's own, not remapped (verified: index
+   *  setting ids and tune_ids match TheSession's /tunes/{id} API 1:1), so its
+   *  number and the setting's build the exact-setting URL,
+   *  /tunes/{tune}#setting{setting}. For a card's version (cardIndex.ts, `card:`
+   *  setting id): the TheSession tune the card is, or `card:<guid>`. */
   tune_id: string;
 }
 
@@ -208,6 +226,8 @@ let abcMetaLooks = 0;
  *  nothing. */
 export function getSettingAbcMeta(settingId: string): Promise<SettingAbcMeta | null> {
   if (isCardId(settingId)) return cardSettingResolver ? cardSettingResolver.load(settingId) : Promise.resolve(null);
+  const local = theSessionNumberOf(settingId);
+  if (local === null) return Promise.resolve(null);
   if (!abcMetaPromise) {
     const look = ++abcMetaLooks;
     abcMetaPromise = (async () => {
@@ -220,13 +240,15 @@ export function getSettingAbcMeta(settingId: string): Promise<SettingAbcMeta | n
       const map = new Map<string, SettingAbcMeta>();
       for (const id in cached.indexData.settings) {
         const s = cached.indexData.settings[id]!;
-        map.set(id, { abc: cached.abcStrings[id] ?? '', meter: s.meter, mode: s.mode, dance: s.dance, tune_id: s.tune_id });
+        // Keyed as the cached index (TheSession's bare numbers), named as the
+        // merged index names them.
+        map.set(id, { abc: cached.abcStrings[id] ?? '', meter: s.meter, mode: s.mode, dance: s.dance, tune_id: theSessionId(s.tune_id) });
       }
       abcMetaMap = map;
       return map;
     })();
   }
-  return abcMetaPromise.then(map => map?.get(settingId) ?? null);
+  return abcMetaPromise.then(map => map?.get(String(local)) ?? null);
 }
 
 const indexCachedListeners = new Set<() => void>();
@@ -255,16 +277,19 @@ export function onTuneIndexCached(listener: () => void): () => void {
  *  starts at once. A contour belongs to its setting for good: the index's
  *  refresh does not touch it. Null when the index is not cached or does not
  *  hold the setting. */
-const KV_CONTOUR = (settingId: string) => `tuneContour:${settingId}`;
+const KV_CONTOUR = (local: number) => `tuneContour:${local}`;
 export async function getSettingContour(settingId: string): Promise<string | null> {
   // A card's version: its contour is in the cards' cache, under its ABC's hash.
   const hash = cardVersionHashOf(settingId);
   if (hash) return (await kvGet<Record<string, string>>(KV_CARD_CONTOURS))?.[hash] || null;
-  const kept = await kvGet<string>(KV_CONTOUR(settingId));
+  // TheSession's, kept under its number (as before the ids had a prefix).
+  const local = theSessionNumberOf(settingId);
+  if (local === null) return null;
+  const kept = await kvGet<string>(KV_CONTOUR(local));
   if (kept) return kept;
   const cached = await kvGet<TuneIndexData>(KV_INDEX);
-  const contour = cached?.indexData.settings[settingId]?.contour || null;
-  if (contour) await kvSet(KV_CONTOUR(settingId), contour).catch(() => { /* a cache, nothing lost */ });
+  const contour = cached?.indexData.settings[String(local)]?.contour || null;
+  if (contour) await kvSet(KV_CONTOUR(local), contour).catch(() => { /* a cache, nothing lost */ });
   return contour;
 }
 
@@ -272,8 +297,10 @@ export async function getSettingContour(settingId: string): Promise<string | nul
  *  Lets UI that re-renders often draw the final state immediately (no flash). */
 export function getSettingAbcMetaSync(settingId: string): SettingAbcMeta | null | undefined {
   if (isCardId(settingId)) return cardSettingResolver ? cardSettingResolver.now(settingId) : null;
+  const local = theSessionNumberOf(settingId);
+  if (local === null) return null;
   if (!abcMetaMap) return undefined;
-  return abcMetaMap.get(settingId) ?? null;
+  return abcMetaMap.get(String(local)) ?? null;
 }
 
 // ── A card's version (cardIndex.ts) ──────────────────────────────────────────

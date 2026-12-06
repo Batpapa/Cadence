@@ -3,6 +3,8 @@ import { resolveCardRef } from './cardRefService';
 import { isTuneset } from './cardTypeService';
 import { stripSourceTag } from './cardSourceService';
 import { groupImportTags } from './tagGroups';
+import { convertAnalyserModule } from '../session/analysisIds';
+import { TUNE_ANALYSER_MODULE_KEY } from '../session/model';
 
 /** How a set's tunes are strung together into its name. The session
  *  convention, and deliberately not TheSession's own comma — an imported set
@@ -68,6 +70,12 @@ export function normaliseState(state: AppState): void {
     stripSourceTag(card);
     groupImportTags(card);
   }
+
+  // The same need for the analyses: ids without their index ("55") and
+  // `displayName`, as a version from before 2026-12-06 still writes them into
+  // a state the V10 → V11 step has already converted (session/analysisIds.ts).
+  // LEGACY until 2027-02-06 — tune ids without an index prefix and `displayName` in analyses, not written since 2026-12-06 (uncommitted): this call (the V10 → V11 step stays).
+  convertAnalyserModule(state.modules?.[TUNE_ANALYSER_MODULE_KEY]);
 
   // Two passes, in this order, and it provably terminates without iterating to
   // a fixpoint: a set's name is built from TUNE names, which are never

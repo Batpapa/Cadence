@@ -6,7 +6,8 @@ import { inBeats } from '../session/tempoSummary';
 import type { Beat } from '../session/liveFollow';
 import { buildZip, type ZipEntry } from './zip';
 import { safeFileName } from './attachmentNames';
-import { isCardId } from '../session/recognition/cardIndex';
+import { theSessionNumberOf } from '../session/recognition/indexedId';
+import { titleOrUnnamed } from '../session/unnamedTune';
 
 // ── Read-only exports of an analysis ─────────────────────────────────────────
 // The .cds package (sessionShareService.ts) exists to travel BACK into Cadence:
@@ -59,12 +60,12 @@ function ordered(session: Analysis): Detection[] {
  *  own end. */
 const endOf = (d: Detection, session: Analysis): number => d.end ?? session.duration;
 
-/** What a detection is called in an export. The detection's own name is the
- *  recogniser's, all in lower case ("the silver spear"); the screens look the
- *  proper spelling up (session/ui's tuneName), and pass that lookup here so a
- *  file reads like the screen it came from. */
+/** What a detection is called in an export. The detection's own title is a
+ *  fallback, the recogniser's name in lower case ("the silver spear"); the
+ *  screens look the proper spelling up (session/ui's tuneName), and pass that
+ *  lookup here so a file reads like the screen it came from. */
 export type NameOf = (d: Detection) => string;
-const rawName: NameOf = d => d.displayName;
+const rawName: NameOf = titleOrUnnamed;
 
 /** Whether a blank line goes before each detection: where one set ends and
  *  the next begins, as the screen draws them (timelineModel's withChains) —
@@ -214,7 +215,8 @@ export function analysisCsv(session: Analysis, nameOf: NameOf = rawName, setBrea
       tempo ? BEAT_NAME[tempo.unit] : '',
       tempo ? String(Math.round(tempo.quaversPerMinute)) : '',
       theSessionUrl(d.tuneId),
-      d.settingId ?? '',
+      // TheSession's as the bare number it always was; another index's as is.
+      String(theSessionNumberOf(d.settingId) ?? d.settingId ?? ''),
       d.notes?.trim() ?? '',
     ]);
   });
@@ -243,13 +245,16 @@ export interface DetectedTuneLine {
   lastHeard: number | null;
   liked: boolean;
   hasCard: boolean;
-  /** The tune's TheSession id, or a set's, in playing order. */
+  /** The tune's id ("thesession:55"), or a set's, in playing order. */
   tuneIds: string[];
 }
 
-/** Empty for a tune recognised from one of the user's cards (cardIndex.ts):
- *  no page anywhere is it. */
-const theSessionUrl = (id: string) => (isCardId(id) ? '' : `https://thesession.org/tunes/${id}`);
+/** Empty for a tune of any other index — one of the user's cards
+ *  (cardIndex.ts): no page anywhere is it. */
+const theSessionUrl = (id: string) => {
+  const n = theSessionNumberOf(id);
+  return n === null ? '' : `https://thesession.org/tunes/${n}`;
+};
 /** The local day it was played: a session at 23:30 is that evening's, which
  *  the UTC date would move to the next morning. */
 const lastHeardDay = (line: DetectedTuneLine) => (line.lastHeard === null ? '' : toDateStr(new Date(line.lastHeard)));
@@ -305,7 +310,7 @@ export function detectedTunesTextReport(lines: readonly DetectedTuneLine[], now:
       ...(l.liked ? ['liked'] : []),
     ];
     out.push(parts.join(' — '));
-    for (const id of l.tuneIds) if (!isCardId(id)) out.push(`  ${theSessionUrl(id)}`);
+    for (const id of l.tuneIds) if (theSessionUrl(id)) out.push(`  ${theSessionUrl(id)}`);
   }
 
   return out.join('\r\n');

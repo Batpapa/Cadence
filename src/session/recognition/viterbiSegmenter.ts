@@ -106,7 +106,7 @@ function computeAlternates(
   // array, index-aligned with the timeline (both pre-Viterbi filters map
   // one-to-one and preserve order).
   let totalWindows = 0;
-  const stats = new Map<string, { settingId: string; displayName: string; dance: string; meter: string; sum: number }>();
+  const stats = new Map<string, { settingId: string; title?: string; dance: string; meter: string; sum: number }>();
   for (let i = firstWindowIndex; i < firstWindowIndex + windowCount; i++) {
     const w = windows[i];
     if (!w) continue;
@@ -115,12 +115,12 @@ function computeAlternates(
       if (c.tuneId === tuneId) continue;
       const s = stats.get(c.tuneId);
       if (s) { s.sum += c.score; }
-      else stats.set(c.tuneId, { settingId: c.settingId, displayName: c.displayName, dance: c.dance, meter: c.meter, sum: c.score });
+      else stats.set(c.tuneId, { settingId: c.settingId, title: c.title, dance: c.dance, meter: c.meter, sum: c.score });
     }
   }
   return [...stats.entries()]
     .map(([id, s]) => withKey(
-      { tuneId: id, settingId: s.settingId, displayName: s.displayName, dance: s.dance, meter: s.meter, meanScore: s.sum / totalWindows },
+      { tuneId: id, settingId: s.settingId, title: s.title, dance: s.dance, meter: s.meter, meanScore: s.sum / totalWindows },
       windows, firstWindowIndex, windowCount,
     ))
     .sort((a, b) => b.meanScore - a.meanScore)
@@ -234,7 +234,7 @@ export class IncrementalViterbiSegmenter {
       id,
       tuneId: seg.tuneId,
       settingId: seg.settingId,
-      displayName: seg.displayName,
+      title: seg.title,
       dance: seg.dance,
       meter: seg.meter,
       start: seg.startTime,
@@ -249,7 +249,7 @@ export class IncrementalViterbiSegmenter {
       evidence,
       alternates,
       viterbiPick: withPitch(withKey({
-        tuneId: seg.tuneId, settingId: seg.settingId, displayName: seg.displayName,
+        tuneId: seg.tuneId, settingId: seg.settingId, title: seg.title,
         dance: seg.dance, meter: seg.meter, meanScore: seg.averageProbability,
       }, this.windows, seg.firstWindowIndex, seg.windowCount), segmentPitch(this.windows, seg.tuneId, seg.firstWindowIndex, seg.windowCount)),
       // Always false straight out of the segmenter — it never decides an

@@ -28,7 +28,7 @@ describe('card ids', () => {
 describe('buildCardIndex', () => {
   const tunes: CardIndexTune[] = [
     { guid: 'own', theSessionTuneId: null, name: 'My Reel', versions: [version('A'), version('B')] },
-    { guid: 'ts', theSessionTuneId: '7', name: 'The Kesh', versions: [version('C')] },
+    { guid: 'ts', theSessionTuneId: 'thesession:7', name: 'The Kesh', versions: [version('C')] },
   ];
   const contourOf = (abc: string) => (abc === 'B' ? null : `contour-${abc}`);
 
@@ -36,8 +36,9 @@ describe('buildCardIndex', () => {
     const { settings, aliases } = buildCardIndex(tunes, {}, contourOf);
     expect(Object.keys(settings).sort()).toEqual([cardSettingId('own', abcVersionHash('A')), cardSettingId('ts', abcVersionHash('C'))].sort());
     expect(settings[cardSettingId('own', abcVersionHash('A'))]!.tune_id).toBe('card:own');
-    expect(settings[cardSettingId('ts', abcVersionHash('C'))]!.tune_id).toBe('7');
-    expect(aliases).toEqual({ 'card:own': ['my reel'], 7: ['the kesh'] });
+    expect(settings[cardSettingId('ts', abcVersionHash('C'))]!.tune_id).toBe('thesession:7');
+    // The card's name as written: what a detection keeps as its title.
+    expect(aliases).toEqual({ 'card:own': ['My Reel'], 'thesession:7': ['The Kesh'] });
   });
 
   // The difference: only versions not converted before go through abc2midi,

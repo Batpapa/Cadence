@@ -1,4 +1,5 @@
 import type { WindowCandidate } from '../model';
+import { localIdOf } from './indexedId';
 
 // ── The pitch a tune was played at, comparable from window to window ─────────
 // (2026-11-08) Feeds the pitch split (pitchSplit.ts): the same tune played again
@@ -91,10 +92,11 @@ export class PlayedPitch {
     t = null;
     if (list.length) {
       // the setting whose id is the tune's (TheSession's first), else the oldest
+      // — by its number inside its index ("thesession:123", indexedId.ts)
       let main = list[0]![0];
       for (const [id] of list) {
         if (main === tuneId) break;
-        if (id === tuneId || Number(id) < Number(main)) main = id;
+        if (id === tuneId || Number(localIdOf(id)) < Number(localIdOf(main))) main = id;
       }
       t = { main, contours: new Map(list) };
     }

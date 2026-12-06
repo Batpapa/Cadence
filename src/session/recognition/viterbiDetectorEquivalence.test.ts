@@ -18,7 +18,7 @@ import type { WindowResult, WindowCandidate } from '../model';
 const HOP = 5;
 
 function cand(tuneId: string, score: number): WindowCandidate {
-  return { tuneId, settingId: `s${tuneId}`, displayName: `Tune ${tuneId}`, dance: 'reel', meter: '4/4', score };
+  return { tuneId, settingId: `s${tuneId}`, title: `Tune ${tuneId}`, dance: 'reel', meter: '4/4', score };
 }
 
 function win(i: number, candidates: WindowCandidate[]): WindowResult {

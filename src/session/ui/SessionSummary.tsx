@@ -22,6 +22,7 @@ import { isDriveConnected } from '../../services/driveService';
 import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import type { Analysis, Detection, SyncedAudio } from '../model';
 import { analyserModuleOf } from '../model';
+import { tuneName } from './tuneNames';
 import { alternatePickFields, withManualAlternate, manualAlternateRemovalFields, insertionIndex } from '../model';
 import { samePlayedPitch } from '../recognition/pitchSplit';
 import { bucketOf } from '../recognition/viterbiSegmenter';
@@ -1122,7 +1123,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
             the user gave it, not the index's */}
         {transcribeButton(ann.start, ann.end ?? session.duration, () => {
           const card = cardOfTuneId(ann.tuneId, getContext().user.cards);
-          return card ? { name: card.name, fromCardId: card.id } : { name: ann.displayName };
+          return card ? { name: card.name, fromCardId: card.id } : { name: tuneName(ann).text };
         })}
       </>
     ),
@@ -1138,7 +1139,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     // picks, attached clips) and there is no undo.
     onDelete: !editing ? undefined : () => confirmModal(
       t('sessions.detection.delete.title'),
-      t('sessions.detection.delete.message', { name: ann.displayName }),
+      t('sessions.detection.delete.message', { name: tuneName(ann).text }),
       t('common.delete'),
       () => {
         // The playing stops with it when the head is inside it — often the
@@ -1533,7 +1534,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
               backgroundImage: HATCH[i % 2],
               ...(isCurrent ? { boxShadow: 'inset 0 0 0 1.5px var(--color-primary)' } : {}),
             }}
-            title={ann.displayName}
+            title={tuneName(ann).text}
           />
         );
       })}

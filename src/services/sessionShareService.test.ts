@@ -101,7 +101,7 @@ describe('session package', () => {
   // The receiver has not got the sender's cards: the versions recognised from
   // them travel with the analysis (Analysis.cardVersions, 2026-11-16).
   it('carries the ABC of the card versions its detections name, and leaves the original alone', async () => {
-    const pick = { tuneId: 'card:g', settingId: 'card:g:h', displayName: 'mine', dance: '', meter: '4/4', meanScore: 0.9 };
+    const pick = { tuneId: 'card:g', settingId: 'card:g:h', title: 'mine', dance: '', meter: '4/4', meanScore: 0.9 };
     const withCard = {
       ...session,
       annotations: [{ ...pick, id: 'd', viterbiPick: pick, alternates: [{ ...pick, tuneId: '7', settingId: '77' }], evidence: [] }],

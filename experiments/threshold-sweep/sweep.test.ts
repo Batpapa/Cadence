@@ -128,7 +128,9 @@ function parseTruthCsv(file: string): TruthEntry[] {
 
     out.push({
       kind,
-      ids: id ? new Set([id]) : new Set<string>(),
+      // Named as the windows name tunes since 2026-12-06: with their index
+      // (the app's indexedId.ts).
+      ids: id ? new Set([`thesession:${id}`]) : new Set<string>(),
       // The comment ADDS to the identity, it never replaces it: a row labelled
       // only "Played in A, but settings on TheSession are in G" no longer says
       // which tune was missed, which is the one thing the line exists to say.
@@ -218,7 +220,7 @@ function decodeOnce(windows: WindowResult[], unknownProb: number): Seg[] {
     .filter(s => s.tuneId !== UNKNOWN_STATE)
     .map(s => ({
       tuneId: s.tuneId,
-      label: timeline.meta.get(s.tuneId)?.displayName ?? s.tuneId,
+      label: timeline.meta.get(s.tuneId)?.title ?? s.tuneId,
       startTime: s.startTime,
       endTime: s.endTime,
       span: `${Math.floor(s.startTime / 60)}:${String(Math.floor(s.startTime % 60)).padStart(2, '0')}`

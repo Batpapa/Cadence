@@ -2084,6 +2084,7 @@
   "sessions.indexes.thesession": "TheSession",
   "sessions.indexes.up": "Monter",
   "sessions.indexes.down": "Descendre",
+  "sessions.indexes.unnamedTune": "{index} n° {id}",
   "sessions.keepRecordings": "Conserver les enregistrements",
   "sessions.keepRecordings.hint": "Décoché, une nouvelle analyse ne garde que ses détections : l'audio d'un enregistrement est effacé à l'arrêt, celui d'un import n'est pas gardé, et rien n'est copié sur Drive. Sans audio, plus d'écoute des passages, d'extraits ni de nouvelle reconnaissance. Les enregistrements déjà conservés ne sont pas touchés. Réglage propre à cet appareil.",
   "sessions.tempo.title": "Tempo",

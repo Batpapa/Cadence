@@ -1,5 +1,7 @@
 // ── Session recording & recognition data model ───────────────────────────────
-// Tune IDs are TheSession.org tune IDs (same space as Card.externalId "thesession:{id}").
+// Tune and setting ids are the merged recognition index's, prefixed with their
+// index (recognition/indexedId.ts): "thesession:55" — the same string as a
+// TheSession card's externalId — or "card:<guid>".
 
 import type { DetectionConfirmation } from './detectionState';
 
@@ -15,7 +17,9 @@ export interface DetectionEvidence {
 export interface DetectionAlternate {
   tuneId: string;
   settingId: string;
-  displayName: string;
+  /** The tune's name when this was written: a fallback only, see
+   *  Detection.title. */
+  title?: string;
   dance: string;
   meter: string;
   meanScore: number;
@@ -37,21 +41,19 @@ export interface DetectionAlternate {
 
 export interface Detection {
   id: string;
-  tuneId: string;      // TheSession tune ID
+  tuneId: string;      // the merged index's tune id (see the top of this file)
   settingId: string;
-  /** The tune's name, LOWERCASE — that is how the recognition index holds it,
-   *  and `normalizeDisplayName` only moves the trailing article back to the
-   *  front ("kesh, the" → "the kesh"), it does not re-case anything.
+  /** The tune's name when the detection was written — a snapshot, like
+   *  CardRef.title, and never the name shown while a source knows the tune:
+   *  the name is looked up from the id when shown (ui/tuneNames.ts's
+   *  tuneName), and this is what is left when nothing on this device knows the
+   *  tune any more (a card deleted since, an analysis received from someone
+   *  else). As the recogniser gave it: TheSession's in lower case. Absent when
+   *  the index had no name for the tune (2026-12-06: an index from elsewhere
+   *  may have none) — the view then says which index and which number.
    *
-   *  So every view that shows this must add `capitalize`, and they all do
-   *  (DetectionCard, AlternatesPopover, the library's search results). Written
-   *  here rather than left as folklore: it was missed at the fourth display
-   *  site, which shipped "the kesh" (2026-09-10).
-   *
-   *  Not fixed at the source on purpose — re-casing a name is guesswork the
-   *  moment it contains "McGuire" or "O'Neill's", and CSS `capitalize` at
-   *  least fails identically everywhere. */
-  displayName: string;
+   *  Was `displayName` until 2026-12-06 (migration.ts, step 10). */
+  title?: string;
   dance: string;       // reel, jig, …
   meter: string;
   /** Seconds since session start covered by the OBSERVATION WINDOWS that led
@@ -82,7 +84,7 @@ export interface Detection {
    *  update (viterbiSegmenter.ts's toDetection), so it keeps tracking the
    *  algorithm's actual live answer even after the user has overridden the
    *  DISPLAYED identity below via selectAlternate() (tuneId/settingId/
-   *  displayName/dance/meter, gated the same way as userConfirmed). Always
+   *  title/dance/meter, gated the same way as userConfirmed). Always
    *  favored over any alternate with a higher meanScore when nothing has
    *  been overridden — "Viterbi decides" takes transition costs/hysteresis
    *  into account, not just this one span's raw mean score. */
@@ -449,7 +451,8 @@ export function editAnalyserModule(user: WithModules, fn: (mod: TuneAnalyserModu
 export interface WindowCandidate {
   tuneId: string;
   settingId: string;
-  displayName: string;
+  /** The tune's name in the index, absent when it has none. */
+  title?: string;
   dance: string;
   meter: string;
   score: number;
@@ -551,7 +554,7 @@ export interface WindowDebugFeatures {
  *  (there was no override mechanism yet when it was recorded). */
 export function viterbiPickOf(ann: Detection): DetectionAlternate {
   return ann.viterbiPick ?? {
-    tuneId: ann.tuneId, settingId: ann.settingId, displayName: ann.displayName,
+    tuneId: ann.tuneId, settingId: ann.settingId, title: ann.title,
     dance: ann.dance, meter: ann.meter, meanScore: ann.meanScore,
   };
 }
@@ -607,12 +610,12 @@ export function signedKeyOffset(r: number): number {
 export function alternatePickFields(
   ann: Detection,
   pick: DetectionAlternate | null,
-): Pick<Detection, 'tuneId' | 'settingId' | 'displayName' | 'dance' | 'meter' | 'userConfirmed'> {
+): Pick<Detection, 'tuneId' | 'settingId' | 'title' | 'dance' | 'meter' | 'userConfirmed'> {
   const chosen = pick ?? viterbiPickOf(ann);
   return {
     tuneId: chosen.tuneId,
     settingId: chosen.settingId,
-    displayName: chosen.displayName,
+    title: chosen.title,
     dance: chosen.dance,
     meter: chosen.meter,
     userConfirmed: pick !== null,
@@ -654,7 +657,7 @@ export function manualDetection(
     id: crypto.randomUUID(),
     tuneId: tune.tuneId,
     settingId: tune.settingId,
-    displayName: tune.displayName,
+    title: tune.title,
     dance: tune.dance,
     meter: tune.meter,
     start,
@@ -695,7 +698,7 @@ export function insertionIndex(anns: Detection[], start: number): number {
 export function manualAlternateRemovalFields(
   ann: Detection,
   tuneId: string,
-): Partial<Pick<Detection, 'tuneId' | 'settingId' | 'displayName' | 'dance' | 'meter' | 'userConfirmed' | 'manualAlternates'>> {
+): Partial<Pick<Detection, 'tuneId' | 'settingId' | 'title' | 'dance' | 'meter' | 'userConfirmed' | 'manualAlternates'>> {
   const left = (ann.manualAlternates ?? []).filter(o => o.tuneId !== tuneId);
   return {
     manualAlternates: left.length > 0 ? left : undefined,

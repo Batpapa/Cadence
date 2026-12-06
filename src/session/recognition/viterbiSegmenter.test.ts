@@ -41,7 +41,7 @@ const TEST_CFG: DetectionTemporalConfig = {
 };
 
 function cand(tuneId: string, score: number): WindowCandidate {
-  return { tuneId, settingId: `s${tuneId}`, displayName: `Tune ${tuneId}`, dance: 'reel', meter: '4/4', score };
+  return { tuneId, settingId: `s${tuneId}`, title: `Tune ${tuneId}`, dance: 'reel', meter: '4/4', score };
 }
 
 function win(i: number, candidates: WindowCandidate[]): WindowResult {
@@ -132,10 +132,10 @@ describe('IncrementalViterbiSegmenter', () => {
 
     const ann = [...store.values()].find(a => a.tuneId === 'A')!;
     expect(ann.viterbiPick).toEqual({
-      tuneId: 'A', settingId: 'sA', displayName: 'Tune A', dance: 'reel', meter: '4/4', meanScore: ann.meanScore,
+      tuneId: 'A', settingId: 'sA', title: 'Tune A', dance: 'reel', meter: '4/4', meanScore: ann.meanScore,
     });
     expect(ann.alternates).toHaveLength(1);
-    expect(ann.alternates[0]).toMatchObject({ tuneId: 'B', settingId: 'sB', displayName: 'Tune B', dance: 'reel', meter: '4/4' });
+    expect(ann.alternates[0]).toMatchObject({ tuneId: 'B', settingId: 'sB', title: 'Tune B', dance: 'reel', meter: '4/4' });
     expect(ann.alternates[0]!.meanScore).toBeCloseTo((0.3 + 0.35 + 0.32) / 3, 6);
   });
 

@@ -1,8 +1,8 @@
 import { FolkFriendWASM } from '../../../vendor/folkfriend/folkfriend.js';
 import { initFolkFriend } from './folkfriendInit';
-import { loadTuneIndex, KV_CARD_CONTOURS, type IndexProgress } from './indexStore';
+import { loadTuneIndex, prefixedTheSessionIndex, KV_CARD_CONTOURS, type IndexProgress } from './indexStore';
 import { abcVersionHash, buildCardIndex, type CardIndexTune } from './cardIndex';
-import type { RecognitionIndexId } from './recognitionIndexes';
+import { THESESSION_INDEX } from './indexedId';
 import { abcContour } from './abcContour';
 import { kvGet, kvSet } from '../db';
 import { IncrementalViterbiSegmenter } from './viterbiSegmenter';
@@ -305,17 +305,17 @@ async function handleInit(sr: number, hop: number | undefined, tempo: boolean | 
   }
 
   // TheSession's index only when it is searched — off, it is not even
-  // downloaded; the cards' versions merged into whatever is.
+  // downloaded; the cards' versions merged into whatever is. Its ids prefixed
+  // with its own (indexedId.ts), as every index's are once merged. Each setting
+  // says which index it comes from, so that the engine can be told their order;
+  // the cards' own say so already (buildCardIndex). Not when no order is given
+  // (the TheSession widget): nothing would read it.
   const indexData: Parameters<typeof mergeCardIndex>[0] = theSession
-    ? (await loadTuneIndex(progress => post({ type: 'init-progress', progress }))).indexData
+    ? prefixedTheSessionIndex(
+      (await loadTuneIndex(progress => post({ type: 'init-progress', progress }))).indexData,
+      sourceOrder.length ? THESESSION_INDEX : undefined,
+    )
     : { settings: {}, aliases: {} };
-  // Each setting says which index it comes from, so that the engine can be told
-  // their order; the cards' own say so already (buildCardIndex). Not when no
-  // order is given (the TheSession widget): nothing would read it.
-  if (theSession && sourceOrder.length) {
-    const source: RecognitionIndexId = 'thesession';
-    for (const id in indexData.settings) (indexData.settings[id] as { source?: string }).source = source;
-  }
   // Nothing of its own to say while it waits: the page's count of the cards
   // read is what the line then says (recognitionClient.ts).
   if (!cardsArrived) post({ type: 'cards-wait' });

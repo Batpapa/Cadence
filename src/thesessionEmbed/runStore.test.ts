@@ -4,12 +4,12 @@ import type { Detection, DetectionAlternate } from '../session/model';
 import { DetectionTracker } from '../session/detectionState';
 import { RunStore, trackerOf, type SavedRun } from './runStore';
 
-const KESH: DetectionAlternate = { tuneId: '1', settingId: '1', displayName: 'the kesh', dance: 'jig', meter: '6/8', meanScore: .8 };
-const MORRISON: DetectionAlternate = { tuneId: '99', settingId: '99', displayName: 'morrison’s', dance: 'jig', meter: '6/8', meanScore: .4 };
+const KESH: DetectionAlternate = { tuneId: 'thesession:1', settingId: 'thesession:1', title: 'the kesh', dance: 'jig', meter: '6/8', meanScore: .8 };
+const MORRISON: DetectionAlternate = { tuneId: 'thesession:99', settingId: 'thesession:99', title: 'morrison’s', dance: 'jig', meter: '6/8', meanScore: .4 };
 
 function det(id: string, over: Partial<Detection> = {}): Detection {
   return {
-    id, tuneId: KESH.tuneId, settingId: KESH.settingId, displayName: KESH.displayName, dance: KESH.dance, meter: KESH.meter,
+    id, tuneId: KESH.tuneId, settingId: KESH.settingId, title: KESH.title, dance: KESH.dance, meter: KESH.meter,
     start: 10, end: 60, confidence: .8, bucket: 'high', meanScore: KESH.meanScore,
     evidence: [], alternates: [MORRISON], viterbiPick: KESH,
     userConfirmed: false, liked: false, finalized: true,
@@ -33,7 +33,7 @@ describe('trackerOf — the list put back', () => {
     // Through JSON, as localStorage has it.
     const back = trackerOf(JSON.parse(JSON.stringify(savedOf(t, 95))) as SavedRun);
     const list = back.list();
-    expect(list.map(d => d.tuneId)).toEqual(['99', '1']);
+    expect(list.map(d => d.tuneId)).toEqual(['thesession:99', 'thesession:1']);
     expect(list[0]!.userConfirmed).toBe(true);
     expect(list[1]).toMatchObject({ start: 70, end: 95, finalized: true });
   });

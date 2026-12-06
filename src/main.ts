@@ -503,6 +503,14 @@ function finishBoot(root: HTMLElement): void {
     markBootSettled();
   }
 
+  // The user's tune cards recognised alongside TheSession's index, as the
+  // analyser's options say, and their versions readable by its views
+  // (cardIndexSource.ts). Before the app is drawn: installed after it
+  // (until 2026-12-07), a page opened straight on an analysis drew its score
+  // buttons with no reader of a card's version yet, took the null for an
+  // answer, and left a card's score — a version carried by a received
+  // analysis included — greyed out for good.
+  installCardRecognition(() => appState.value);
   mountApp(root);
   markNativeBundleReady();
   registerCommandPalette(getContext);
@@ -514,10 +522,6 @@ function finishBoot(root: HTMLElement): void {
   // choices, nothing to do for whoever never transcribed anything.
   transcriptionAudio.initUploadRetry();
   transcriptionDownloads.init();
-  // The user's tune cards recognised alongside TheSession's index, as the
-  // analyser's options say, and their versions readable by its views
-  // (cardIndexSource.ts).
-  installCardRecognition(() => appState.value);
   // Analyses carried over from the standalone analyser, if its "sign in to
   // keep them" was used (standaloneHandoff.ts): into this user's analyser.
   void importStagedAnalyses(getContext());

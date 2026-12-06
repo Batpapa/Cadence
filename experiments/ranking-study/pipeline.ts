@@ -257,7 +257,7 @@ export function decode(
     .filter(s => confirms(s, timeline, confirm))
     .map(s => ({
       tuneId: s.tuneId,
-      label: timeline.meta.get(s.tuneId)?.displayName ?? s.tuneId,
+      label: timeline.meta.get(s.tuneId)?.title ?? s.tuneId,
       startTime: s.startTime,
       endTime: s.endTime,
       span: `${mmss(s.startTime)}-${mmss(s.endTime)}`,

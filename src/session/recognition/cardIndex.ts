@@ -4,7 +4,7 @@
 // state, or linked (cardIndexSource.ts) — becomes one setting,
 // its contour made exactly as FolkFriend's index builder makes TheSession's
 // (abcContour.ts). The two are merged when a recognition starts (ffWorker.ts),
-// each setting tagged with the index it comes from (`source`: "cards" here,
+// each setting tagged with the index it comes from (`source`: "card" here,
 // "thesession" for TheSession's), and the user's order of the indexes decides a
 // tie — the cards' first by default (set_source_order, recognitionIndexes.ts).
 //
@@ -29,7 +29,9 @@
 // Worker side only here (no DOM, no app state): the cards come in the init
 // message, gathered by cardIndexSource.ts.
 
-export const CARD_ID_PREFIX = 'card:';
+import { CARD_INDEX } from './indexedId';
+
+export const CARD_ID_PREFIX = `${CARD_INDEX}:`;
 
 /** One version of a card's tune, as the page reads it off the ABC. */
 export interface CardIndexVersion {
@@ -45,8 +47,9 @@ export interface CardIndexVersion {
 
 export interface CardIndexTune {
   guid: string;
-  /** The TheSession tune this card is, when it is one: its versions join that
-   *  tune. Null: the card is a tune of its own, `card:<guid>`. */
+  /** The TheSession tune this card is, when it is one ("thesession:N", the
+   *  card's externalId): its versions join that tune. Null: the card is a tune
+   *  of its own, `card:<guid>`. */
   theSessionTuneId: string | null;
   name: string;
   versions: CardIndexVersion[];
@@ -54,7 +57,7 @@ export interface CardIndexTune {
 
 /** The index's setting, as indexStore.ts's IndexSetting (ABC left out: matching
  *  reads the contour only, the page finds the ABC on the card). */
-interface CardSetting { tune_id: string; meter: string; mode: string; abc: string; dance: string; contour: string; source: 'cards' }
+interface CardSetting { tune_id: string; meter: string; mode: string; abc: string; dance: string; contour: string; source: typeof CARD_INDEX }
 
 export const cardTuneId = (guid: string) => `${CARD_ID_PREFIX}${guid}`;
 export const cardSettingId = (guid: string, hash: string) => `${CARD_ID_PREFIX}${guid}:${hash}`;
@@ -120,13 +123,13 @@ export function buildCardIndex(
       const contour = hash in cached ? cached[hash]! : (contourOf(v.abc) ?? '');
       contours[hash] = contour;
       if (!contour) continue;
-      settings[cardSettingId(tune.guid, hash)] = { tune_id: tuneId, meter: v.meter, mode: v.mode, abc: '', dance: v.dance, contour, source: 'cards' };
+      settings[cardSettingId(tune.guid, hash)] = { tune_id: tuneId, meter: v.meter, mode: v.mode, abc: '', dance: v.dance, contour, source: CARD_INDEX };
       any = true;
     }
-    // Lower case, as the index holds every name (Detection.displayName). The
-    // engine reads a tune's name off `aliases` and stops dead without one —
-    // given to a TheSession tune too, in case it is newer than the index.
-    if (any) aliases[tuneId] = [tune.name.toLowerCase()];
+    // The card's name as it is written: what a detection keeps as its title
+    // (Detection.title). Given to a TheSession tune too, in case it is newer
+    // than the index.
+    if (any) aliases[tuneId] = [tune.name];
   }
   return { settings, aliases, contours };
 }

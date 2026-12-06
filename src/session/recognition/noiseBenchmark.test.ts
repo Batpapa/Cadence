@@ -45,7 +45,7 @@ describe('noise benchmarks (goal: zero detections, ever)', () => {
 
       if (detections.length > 0) {
         console.log(`${name}: ${detections.length} false positive(s) — `, detections.map(d =>
-          `${d.displayName} (${d.startTime.toFixed(0)}-${d.endTime.toFixed(0)}s, avgP=${d.averageProbability.toFixed(2)})`).join(', '));
+          `${d.title} (${d.startTime.toFixed(0)}-${d.endTime.toFixed(0)}s, avgP=${d.averageProbability.toFixed(2)})`).join(', '));
       }
       expect(detections).toHaveLength(0);
     }, 30000);

@@ -36,10 +36,10 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 function det(over: Partial<Detection>): Detection {
   return {
-    id: 'd', tuneId: '55', settingId: 's', displayName: 'The Maid Behind the Bar',
+    id: 'd', tuneId: 'thesession:55', settingId: 's', title: 'The Maid Behind the Bar',
     dance: 'reel', meter: '4/4', start: 0, end: 87, confidence: 0.92, bucket: 'high',
     meanScore: 0.8, evidence: [], alternates: [],
-    viterbiPick: { tuneId: '55', settingId: 's', displayName: 'x', dance: 'reel', meter: '4/4', meanScore: 0.8 },
+    viterbiPick: { tuneId: 'thesession:55', settingId: 's', title: 'x', dance: 'reel', meter: '4/4', meanScore: 0.8 },
     userConfirmed: false, liked: false, finalized: true,
     ...over,
   } as Detection;
@@ -90,14 +90,14 @@ describe('analysis CSV export', () => {
   });
 
   it('quotes a tune name containing a comma instead of splitting the row', () => {
-    exportAnalysisCSV(analysis([det({ displayName: 'Cooley\u2019s, The' })]));
+    exportAnalysisCSV(analysis([det({ title: 'Cooley\u2019s, The' })]));
     const rows = csvRows();
     expect(rows[1]).toContain('"Cooley\u2019s, The"');
     expect(rows[0]!.split(',')).toHaveLength(14);
   });
 
   it("links each detection to its TheSession tune and setting, which a name alone cannot identify", () => {
-    exportAnalysisCSV(analysis([det({ tuneId: '63', settingId: '12345' })]));
+    exportAnalysisCSV(analysis([det({ tuneId: 'thesession:63', settingId: 'thesession:12345' })]));
     const rows = csvRows().map(r => r.split(','));
     expect(rows[0]!.slice(11, 13)).toEqual(['TheSession', 'Setting']);
     expect(rows[1]!.slice(11, 13)).toEqual(['https://thesession.org/tunes/63', '12345']);
@@ -136,7 +136,7 @@ describe('analysis CSV export', () => {
   // type check and every other test stayed green while a card with two-line
   // notes silently split into two CSV rows.
   it('flattens a newline inside a field instead of breaking the row', () => {
-    exportAnalysisCSV(analysis([det({ displayName: 'Two\nLines' })]));
+    exportAnalysisCSV(analysis([det({ title: 'Two\nLines' })]));
     const rows = csvRows();
     expect(rows).toHaveLength(2);
     expect(rows[1]).toContain(String.fromCharCode(92) + 'nLines');
@@ -169,7 +169,7 @@ describe("analysis CSV export, the analysis's own block", () => {
 
 describe('analysis TXT export, detailed', () => {
   it('writes a header and one line per detection, in time order', () => {
-    exportAnalysisTXT(analysis([det({ start: 90, end: 120, displayName: 'B' }), det({ start: 0, end: 90, displayName: 'A' })]), { detailed: true });
+    exportAnalysisTXT(analysis([det({ start: 90, end: 120, title: 'B' }), det({ start: 0, end: 90, title: 'A' })]), { detailed: true });
     const lines = captured[0]!.split('\r\n');
     expect(lines[0]).toBe('Tocane');
     expect(lines.some(l => l.startsWith('Duration: 01:00:00'))).toBe(true);
@@ -219,7 +219,7 @@ describe('the two formats stay in step', () => {
   // the CSV did not, and the CSV carried a review list the TXT summarised away.
   // A shared reader now feeds both, and this checks the rendering agrees.
   it('puts every CSV value for a detection somewhere in the TXT line', () => {
-    const d = det({ start: 61, end: 125, displayName: 'The Butterfly', dance: 'slip jig', meter: '9/8', liked: true });
+    const d = det({ start: 61, end: 125, title: 'The Butterfly', dance: 'slip jig', meter: '9/8', liked: true });
     exportAnalysisCSV(analysis([d]));
     exportAnalysisTXT(analysis([d]), { detailed: true });
     const [start, end, tune, dance, meter, confidence, , liked] = csvRows()[1]!.split(',');
@@ -246,7 +246,7 @@ describe('the clipboard and the file carry the same text', () => {
   // the saved file cannot drift. If someone re-inlines the building, this is
   // what notices.
   it('writes exactly what analysisTextReport returns', () => {
-    const a = analysis([det({}), det({ start: 200, end: 260, displayName: 'B' })]);
+    const a = analysis([det({}), det({ start: 200, end: 260, title: 'B' })]);
     exportAnalysisTXT(a);
     expect(captured[0]).toBe(analysisTextReport(a));
     exportAnalysisTXT(a, { detailed: true });
@@ -259,9 +259,9 @@ describe('analysis TXT export, short (the default)', () => {
   // included, and a tune played twice is listed twice — it is the setlist.
   it('lists one "- Name (dance)" line per detection, in time order, under the name and date', () => {
     const report = analysisTextReport(analysis([
-      det({ start: 300, end: 400, displayName: 'B', dance: 'jig' }),
-      det({ start: 0, end: 90, displayName: 'A', confidence: 0.15, bucket: 'low' }),
-      det({ start: 500, end: 600, displayName: 'A' }),
+      det({ start: 300, end: 400, title: 'B', dance: 'jig' }),
+      det({ start: 0, end: 90, title: 'A', confidence: 0.15, bucket: 'low' }),
+      det({ start: 500, end: 600, title: 'A' }),
     ]));
     expect(report.split('\r\n')).toEqual([`Tocane (${localStamp()})`, '', '- A (reel)', '- B (jig)', '- A (reel)']);
   });
@@ -281,9 +281,9 @@ describe('analysis TXT export, short (the default)', () => {
 describe('tune names', () => {
   // The recogniser's names are all lower case; the screens look up the proper
   // spelling and hand it over, and every format must use it.
-  const nameOf = (d: Detection) => d.displayName.toUpperCase();
+  const nameOf = (d: Detection) => d.title!.toUpperCase();
   it('are the ones handed over, in the short list, the detailed report and the CSV', () => {
-    const a = analysis([det({ displayName: 'the silver spear' })]);
+    const a = analysis([det({ title: 'the silver spear' })]);
     expect(analysisTextReport(a, { nameOf })).toContain('- THE SILVER SPEAR (reel)');
     expect(analysisTextReport(a, { detailed: true, nameOf })).toContain('THE SILVER SPEAR (reel, 4/4)');
     exportAnalysisCSV(a, nameOf);
@@ -294,9 +294,9 @@ describe('tune names', () => {
 describe('set breaks (set detection, 2026-10-19)', () => {
   // Two sets: a 5 s hole is one hop of blur inside a set, 30 s is a silence.
   const dets = () => [
-    det({ id: 'a', displayName: 'A', start: 0, end: 100 }),
-    det({ id: 'b', displayName: 'B', start: 105, end: 200 }),
-    det({ id: 'c', displayName: 'C', start: 230, end: 300 }),
+    det({ id: 'a', title: 'A', start: 0, end: 100 }),
+    det({ id: 'b', title: 'B', start: 105, end: 200 }),
+    det({ id: 'c', title: 'C', start: 230, end: 300 }),
   ];
 
   it('the short list gets a blank line between sets, and none without the option', () => {
@@ -318,15 +318,15 @@ describe('set breaks (set detection, 2026-10-19)', () => {
   });
 
   it('a hole of exactly 15 s is a break, as on screen', () => {
-    const lines = analysisTextReport(analysis([det({ displayName: 'A', start: 0, end: 100 }), det({ displayName: 'B', start: 115, end: 200 })]), { setBreaks: true });
+    const lines = analysisTextReport(analysis([det({ title: 'A', start: 0, end: 100 }), det({ title: 'B', start: 115, end: 200 })]), { setBreaks: true });
     expect(lines.split('\r\n').slice(2)).toEqual(['- A (reel)', '', '- B (reel)']);
   });
 
   it('follows the user\'s cuts and links, as on screen (2026-10-20)', () => {
     const marked = [
-      det({ id: 'a', displayName: 'A', start: 0, end: 100 }),
-      det({ id: 'b', displayName: 'B', start: 105, end: 200, opensSet: true }),
-      det({ id: 'c', displayName: 'C', start: 230, end: 300, opensSet: false }),
+      det({ id: 'a', title: 'A', start: 0, end: 100 }),
+      det({ id: 'b', title: 'B', start: 105, end: 200, opensSet: true }),
+      det({ id: 'c', title: 'C', start: 230, end: 300, opensSet: false }),
     ];
     const lines = analysisTextReport(analysis(marked), { setBreaks: true }).split('\r\n').slice(2);
     expect(lines).toEqual(['- A (reel)', '', '- B (reel)', '- C (reel)']);
@@ -341,14 +341,14 @@ function line(over: Partial<DetectedTuneLine>): DetectedTuneLine {
   return {
     name: 'The Silver Spear', isSet: false, dances: ['reel'], keys: ['Dmajor'],
     detections: 12, confirmed: 3, lastHeard: new Date(2026, 9, 1, 21, 30).getTime(),
-    liked: false, hasCard: true, tuneIds: ['182'],
+    liked: false, hasCard: true, tuneIds: ['thesession:182'],
     ...over,
   };
 }
 
 describe('Detections CSV export', () => {
   it('writes the header and one row per line, in the order handed over', () => {
-    exportDetectedTunesCSV([line({}), line({ name: 'Morrison\'s', dances: ['jig'], keys: [], detections: 4, confirmed: 0, hasCard: false, liked: true, tuneIds: ['71'] })]);
+    exportDetectedTunesCSV([line({}), line({ name: 'Morrison\'s', dances: ['jig'], keys: [], detections: 4, confirmed: 0, hasCard: false, liked: true, tuneIds: ['thesession:71'] })]);
     expect(csvRows()).toEqual([
       'Tune,Type,Dance,Key,Detections,Confirmed,Last heard,Liked,Card,TheSession',
       'The Silver Spear,tune,reel,Dmajor,12,3,2026-10-01,,yes,https://thesession.org/tunes/182',
@@ -372,7 +372,7 @@ describe('Detections CSV export', () => {
   });
 
   it('writes a set as one row: its name, "set", every dance and every link', () => {
-    exportDetectedTunesCSV([line({ name: 'A / B', isSet: true, dances: ['jig', 'slide'], keys: ['Gmajor', 'Dmajor'], tuneIds: ['1', '2'] })]);
+    exportDetectedTunesCSV([line({ name: 'A / B', isSet: true, dances: ['jig', 'slide'], keys: ['Gmajor', 'Dmajor'], tuneIds: ['thesession:1', 'thesession:2'] })]);
     expect(csvRows()[1]).toBe('A / B,set,jig; slide,Gmajor; Dmajor,12,3,2026-10-01,,yes,https://thesession.org/tunes/1; https://thesession.org/tunes/2');
   });
 
@@ -386,7 +386,7 @@ describe('Detections TXT export', () => {
   const now = new Date(2026, 9, 28);
 
   it('writes a header, then one line per tune with its link beneath', () => {
-    expect(detectedTunesTextReport([line({}), line({ name: 'Morrison\'s', dances: ['jig'], keys: [], detections: 1, confirmed: 0, lastHeard: null, liked: true, tuneIds: ['71'] })], now).split('\r\n')).toEqual([
+    expect(detectedTunesTextReport([line({}), line({ name: 'Morrison\'s', dances: ['jig'], keys: [], detections: 1, confirmed: 0, lastHeard: null, liked: true, tuneIds: ['thesession:71'] })], now).split('\r\n')).toEqual([
       'Cadence — detections export — 2026-10-28',
       '2 tunes',
       '',
@@ -398,7 +398,7 @@ describe('Detections TXT export', () => {
   });
 
   it('counts the sets apart, and lists each of a set\'s links', () => {
-    const lines = detectedTunesTextReport([line({}), line({ name: 'A / B', isSet: true, dances: ['jig'], keys: [], tuneIds: ['1', '2'] })], now).split('\r\n');
+    const lines = detectedTunesTextReport([line({}), line({ name: 'A / B', isSet: true, dances: ['jig'], keys: [], tuneIds: ['thesession:1', 'thesession:2'] })], now).split('\r\n');
     expect(lines[1]).toBe('1 tune, 1 set');
     expect(lines.slice(5)).toEqual([
       '- A / B (set, jig) — 12 detections, 3 confirmed — last heard 2026-10-01',

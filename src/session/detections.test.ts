@@ -15,10 +15,10 @@ function card(externalId?: string): Card {
 
 function ann(id: string, tuneId: string, start: number, extra: Partial<Detection> = {}): Detection {
   return {
-    id, tuneId, settingId: '1', displayName: 'A Tune', dance: 'reel', meter: '4/4',
+    id, tuneId, settingId: '1', title: 'A Tune', dance: 'reel', meter: '4/4',
     start, end: start + 60, confidence: 0.8, bucket: 'high', meanScore: 0.9,
     evidence: [], alternates: [],
-    viterbiPick: { tuneId, settingId: '1', displayName: 'A Tune', dance: 'reel', meter: '4/4', meanScore: 0.9 },
+    viterbiPick: { tuneId, settingId: '1', title: 'A Tune', dance: 'reel', meter: '4/4', meanScore: 0.9 },
     userConfirmed: false, liked: false, finalized: true,
     ...extra,
   } as Detection;
@@ -31,8 +31,8 @@ function session(id: string, date: string | null, annotations: Detection[]): Ana
 const lib = (...s: Analysis[]) => Object.fromEntries(s.map(x => [x.id, x]));
 
 describe('theSessionTuneId', () => {
-  it('reads the numeric id of a TheSession card', () => {
-    expect(theSessionTuneId(card('thesession:1197'))).toBe('1197');
+  it('reads the tune id of a TheSession card: its external id itself', () => {
+    expect(theSessionTuneId(card('thesession:1197'))).toBe('thesession:1197');
   });
 
   // Only TheSession ids can ever match: the recogniser answers with those.
@@ -52,19 +52,19 @@ describe('cardsByExternalTuneId', () => {
       named('d', 'irishtuneinfo:42'), named('e'),
     ].map(c => [c.id, c]));
     const cardOf = cardsByExternalTuneId(cards);
-    for (const tuneId of ['1197', 'abc', '42', '', 'irishtuneinfo:42']) {
-      expect(cardOf(tuneId)?.id).toBe(findByExternalId(`thesession:${tuneId}`, cards)?.id);
+    for (const tuneId of ['thesession:1197', 'thesession:abc', 'thesession:42', '', 'irishtuneinfo:42']) {
+      expect(cardOf(tuneId)?.id).toBe(findByExternalId(tuneId, cards)?.id);
     }
-    expect(cardOf('1197')?.id).toBe('a');
+    expect(cardOf('thesession:1197')?.id).toBe('a');
   });
 });
 
 describe('findCardDetections', () => {
   it('finds every session that recognised the tune', () => {
     const groups = findCardDetections(card('thesession:7'), lib(
-      session('s1', '2026-09-01T20:00:00Z', [ann('a', '7', 10)]),
-      session('s2', '2026-09-03T20:00:00Z', [ann('b', '9', 10)]),
-      session('s3', '2026-09-02T20:00:00Z', [ann('c', '7', 30)]),
+      session('s1', '2026-09-01T20:00:00Z', [ann('a', 'thesession:7', 10)]),
+      session('s2', '2026-09-03T20:00:00Z', [ann('b', 'thesession:9', 10)]),
+      session('s3', '2026-09-02T20:00:00Z', [ann('c', 'thesession:7', 30)]),
     ));
     expect(groups.map(g => g.session.id)).toEqual(['s3', 's1']); // newest first
   });
@@ -73,7 +73,7 @@ describe('findCardDetections', () => {
   // destinations, not one line saying "twice".
   it('keeps every pass as its own detection, in playing order', () => {
     const groups = findCardDetections(card('thesession:7'), lib(
-      session('s1', '2026-09-01T20:00:00Z', [ann('late', '7', 900), ann('early', '7', 120)]),
+      session('s1', '2026-09-01T20:00:00Z', [ann('late', 'thesession:7', 900), ann('early', 'thesession:7', 120)]),
     ));
     expect(groups[0]!.detections.map(d => d.id)).toEqual(['early', 'late']);
     expect(groups[0]!.detections.map(d => d.start)).toEqual([120, 900]);
@@ -81,7 +81,7 @@ describe('findCardDetections', () => {
 
   // The analysis's own list is what its summary screen shows, in its own order.
   it('never reorders the analysis it reads from', () => {
-    const s = session('s1', '2026-09-01T20:00:00Z', [ann('late', '7', 900), ann('early', '7', 120)]);
+    const s = session('s1', '2026-09-01T20:00:00Z', [ann('late', 'thesession:7', 900), ann('early', 'thesession:7', 120)]);
     findCardDetections(card('thesession:7'), lib(s));
     expect(s.annotations.map(a => a.id)).toEqual(['late', 'early']);
   });
@@ -90,9 +90,9 @@ describe('findCardDetections', () => {
   // re-identifying a detection moves it from one card's list to another's, with
   // nothing to rewrite anywhere.
   it('follows a corrected identity rather than the algorithm first answer', () => {
-    const corrected = ann('x', '9', 10, {
+    const corrected = ann('x', 'thesession:9', 10, {
       userConfirmed: true,
-      viterbiPick: { tuneId: '7', settingId: '1', displayName: 'Wrong', dance: 'reel', meter: '4/4', meanScore: 0.9 },
+      viterbiPick: { tuneId: 'thesession:7', settingId: '1', title: 'Wrong', dance: 'reel', meter: '4/4', meanScore: 0.9 },
     });
     const sessions = lib(session('s1', '2026-09-01T20:00:00Z', [corrected]));
     expect(findCardDetections(card('thesession:7'), sessions)).toEqual([]);
@@ -100,7 +100,7 @@ describe('findCardDetections', () => {
   });
 
   it('says nothing for a card no session ever recognised', () => {
-    const sessions = lib(session('s1', '2026-09-01T20:00:00Z', [ann('a', '9', 10)]));
+    const sessions = lib(session('s1', '2026-09-01T20:00:00Z', [ann('a', 'thesession:9', 10)]));
     expect(findCardDetections(card('thesession:7'), sessions)).toEqual([]);
     expect(findCardDetections(card('irishtuneinfo:7'), sessions)).toEqual([]);
     expect(findCardDetections(card('thesession:7'), {})).toEqual([]);
@@ -110,8 +110,8 @@ describe('findCardDetections', () => {
   // sessions under something that says nothing.
   it('puts an undated import last, not first', () => {
     const groups = findCardDetections(card('thesession:7'), lib(
-      session('undated', null, [ann('a', '7', 10)]),
-      session('dated', '2020-01-01T20:00:00Z', [ann('b', '7', 10)]),
+      session('undated', null, [ann('a', 'thesession:7', 10)]),
+      session('dated', '2020-01-01T20:00:00Z', [ann('b', 'thesession:7', 10)]),
     ));
     expect(groups.map(g => g.session.id)).toEqual(['dated', 'undated']);
   });
@@ -125,22 +125,22 @@ describe('a card\'s own tune id', () => {
   const cards = { h: handMade, s: fromSession };
 
   it('names a TheSession card by its tune, any other by its guid', () => {
-    expect(detectionTuneId(fromSession)).toBe('7');
+    expect(detectionTuneId(fromSession)).toBe('thesession:7');
     expect(detectionTuneId(handMade)).toBe('card:hg');
   });
 
   it('finds the card of either id, by guid for its own', () => {
     expect(cardOfTuneId('card:hg', cards)?.id).toBe('h');
-    expect(cardOfTuneId('7', cards)?.id).toBe('s');
+    expect(cardOfTuneId('thesession:7', cards)?.id).toBe('s');
     expect(cardOfTuneId('card:sg', cards)?.id).toBe('s');
     expect(cardOfTuneId('card:gone', cards)).toBeUndefined();
-    expect(cardOfTuneId('8', cards)).toBeUndefined();
+    expect(cardOfTuneId('thesession:8', cards)).toBeUndefined();
     const cardOf = cardsByExternalTuneId(cards);
-    for (const id of ['card:hg', '7', 'card:sg', 'card:gone', '8']) expect(cardOf(id)?.id).toBe(cardOfTuneId(id, cards)?.id);
+    for (const id of ['card:hg', 'thesession:7', 'card:sg', 'card:gone', 'thesession:8']) expect(cardOf(id)?.id).toBe(cardOfTuneId(id, cards)?.id);
   });
 
   it('lists a hand-made card\'s detections, and both kinds for a TheSession card', () => {
-    const sessions = lib(session('s1', '2026-09-01T20:00:00Z', [ann('a', 'card:hg', 10), ann('b', '7', 100), ann('c', 'card:sg', 200)]));
+    const sessions = lib(session('s1', '2026-09-01T20:00:00Z', [ann('a', 'card:hg', 10), ann('b', 'thesession:7', 100), ann('c', 'card:sg', 200)]));
     expect(findCardDetections(handMade, sessions)[0]!.detections.map(d => d.id)).toEqual(['a']);
     expect(findCardDetections(fromSession, sessions)[0]!.detections.map(d => d.id)).toEqual(['b', 'c']);
   });

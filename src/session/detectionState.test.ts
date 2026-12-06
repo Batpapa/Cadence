@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest';
 import type { Detection, DetectionAlternate, DetectionEvent } from './model';
 import { DetectionTracker, provisionalEnd } from './detectionState';
 
-const KESH: DetectionAlternate = { tuneId: '1', settingId: '1', displayName: 'the kesh', dance: 'jig', meter: '6/8', meanScore: .8 };
-const MORRISON: DetectionAlternate = { tuneId: '99', settingId: '99', displayName: 'morrison’s', dance: 'jig', meter: '6/8', meanScore: .4 };
-const BUTTERFLY: DetectionAlternate = { tuneId: '5', settingId: '5', displayName: 'the butterfly', dance: 'slip jig', meter: '9/8', meanScore: .6 };
+const KESH: DetectionAlternate = { tuneId: '1', settingId: '1', title: 'the kesh', dance: 'jig', meter: '6/8', meanScore: .8 };
+const MORRISON: DetectionAlternate = { tuneId: '99', settingId: '99', title: 'morrison’s', dance: 'jig', meter: '6/8', meanScore: .4 };
+const BUTTERFLY: DetectionAlternate = { tuneId: '5', settingId: '5', title: 'the butterfly', dance: 'slip jig', meter: '9/8', meanScore: .6 };
 
 /** A decoder detection: closed and finalized unless told otherwise. An open
  *  one (`end: null`) is given evidence up to `heardTo`. */
@@ -12,7 +12,7 @@ function det(id: string, over: Partial<Detection> & { heardTo?: number } = {}, t
   const { heardTo, ...rest } = over;
   const start = rest.start ?? 10;
   return {
-    id, tuneId: tune.tuneId, settingId: tune.settingId, displayName: tune.displayName,
+    id, tuneId: tune.tuneId, settingId: tune.settingId, title: tune.title,
     dance: tune.dance, meter: tune.meter,
     start, end: 60, confidence: .8, bucket: 'high', meanScore: tune.meanScore,
     evidence: heardTo !== undefined ? [{ t: heardTo - 5, tEnd: heardTo, score: .8, margin: 0 }] : [],

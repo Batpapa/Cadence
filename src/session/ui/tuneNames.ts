@@ -4,15 +4,18 @@ import type { Card } from '../../types';
 import { primeCachedTuneNames, cachedTuneName, ensureTuneNameIndex } from '../../services/tuneNameIndexService';
 import { titleCaseTuneName } from '../../services/tuneDisplayName';
 import { getContext } from '../../store';
+import { theSessionNumberOf } from '../recognition/indexedId';
+import { unnamedTuneLabel } from '../unnamedTune';
 
 // Out of sessionUiShared.tsx since 2026-11-26.
 
 // ── What a recognised tune is called ─────────────────────────────────────────
-// A detection carries a TheSession tune id and a name from the recognition
-// index — and that index holds its names ENTIRELY in lower case (0 capitals
-// across its 46 867 aliases, measured on the real file), because matching
-// ignores case. So "mcgoldrick's", where the same tune imported as a card
-// reads "McGoldrick's".
+// A detection carries a tune id ("thesession:55", "card:<guid>" —
+// recognition/indexedId.ts) and, as a fallback only, the name it had when it
+// was written (Detection.title): the recognition index's, which holds
+// TheSession's names ENTIRELY in lower case (0 capitals across its 46 867
+// aliases, measured on the real file), because matching ignores case. So
+// "mcgoldrick's", where the same tune imported as a card reads "McGoldrick's".
 //
 // The id is the durable thing, so the name is looked UP from it, in the order
 // of how much each source is worth (decided with the user, 2026-09-10):
@@ -21,9 +24,12 @@ import { getContext } from '../../store';
 //      it is the only name the user recognises as theirs.
 //   2. TheSession's name index, if this device has it — the authoritative
 //      spelling, offline, free.
-//   3. Otherwise: start fetching that index, and re-case the recogniser's own
-//      name in the meantime. Rules are tolerable here because nothing is
-//      stored from them and they are corrected the moment the index lands.
+//   3. Otherwise: start fetching that index, and re-case the stored title in
+//      the meantime. Rules are tolerable here because nothing is stored from
+//      them and they are corrected the moment the index lands.
+//   4. No title either (an index without a name for the tune, 2026-12-06):
+//      the index and the tune's id in it, made here and never stored — the
+//      name only exists where it is shown (the user).
 
 /** Loads the cached name lookup, and fetches the index when this device has
  *  none. Re-renders its component at each step, so a name improves under the
@@ -53,12 +59,14 @@ export function useTuneNames(): void {
  *
  *  `cardOf` (see cardsByExternalTuneId): for a caller naming thousands of tunes
  *  in one render, which would otherwise search every card for each of them. */
-export function tuneName(d: { tuneId: string; displayName: string }, cardOf?: (tuneId: string) => Card | undefined): { text: string; exact: boolean } {
+export function tuneName(d: { tuneId: string; title?: string }, cardOf?: (tuneId: string) => Card | undefined): { text: string; exact: boolean } {
   const card = cardOf ? cardOf(d.tuneId) : cardOfTuneId(d.tuneId, getContext().user.cards);
   if (card) return { text: card.name, exact: true };
 
-  const indexed = cachedTuneName(d.tuneId);
+  const number = theSessionNumberOf(d.tuneId);
+  const indexed = number !== null ? cachedTuneName(number) : undefined;
   if (indexed) return { text: indexed, exact: true };
 
-  return { text: titleCaseTuneName(d.displayName), exact: false };
+  if (d.title) return { text: titleCaseTuneName(d.title), exact: false };
+  return { text: unnamedTuneLabel(d.tuneId), exact: false };
 }

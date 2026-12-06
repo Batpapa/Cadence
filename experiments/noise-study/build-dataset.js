@@ -60,7 +60,9 @@ function parseTruthIds(file) {
   const ids = new Set();
   for (const line of lines.slice(1)) {
     const id = (line.split(',')[2] ?? '').trim();
-    if (/^[1-9]\d*$/.test(id)) ids.add(id);   // 0 = unrecognised, -1 = off-index
+    // 0 = unrecognised, -1 = off-index. Named as the windows name tunes since
+    // 2026-12-06: with their index (the app's indexedId.ts).
+    if (/^[1-9]\d*$/.test(id)) ids.add(`thesession:${id}`);
   }
   return ids;
 }
@@ -160,7 +162,7 @@ function buildRows() {
         startTime: w.tWindowStart,
         endTime: w.tWindowEnd,
         label,
-        top1_name: fullCandidates[0]?.displayName ?? null,
+        top1_name: fullCandidates[0]?.title ?? null,
         empty: w.empty,
         ...computeCandidateFeatures(fullCandidates),
         ...(features ? {
