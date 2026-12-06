@@ -1923,7 +1923,7 @@
   "help.sessionSummary.edit.heading": "Correcting results",
   "help.sessionSummary.edit.1": "In the **Editor** view, on top of each tune's controls: **“Merge with previous”** joins two consecutive detections of the same tune played in the same key, and a tune's **bin** removes it from the analysis.",
   "help.sessionSummary.share.heading": "Sharing and exporting",
-  "help.sessionSummary.share.1": "**Export the analysis…**, in the **⋯** menu, offers **Cadence Analysis** (.cds, re-importable, with or without the audio, as a file or with a share key valid 10 minutes), **CSV** (spreadsheet, one row per recognised tune) or **TXT** (readable list, to download or copy).",
+  "help.sessionSummary.share.1": "**Export the analysis…**, in the **⋯** menu, offers **Cadence Analysis** (.cds, re-importable, with or without the audio, as a file or with a share key valid 10 minutes), **CSV** (spreadsheet: the analysis's name, date and notes at the top, then one row per recognised tune) or **TXT** (readable list, to download or copy).",
   "help.trending.what.heading": "What this module shows",
   "help.trending.what.1": "Trending ranks **TheSession.org** tunes by how fast their popularity grows, measured by the number of **tunebooks** (the site members' personal lists) that contain them.",
   "help.trending.what.2": "The data comes from TheSession's public snapshots, published every week. The first opening on a device takes a while, to download the history; after that, only what's new is fetched.",

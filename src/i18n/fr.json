@@ -1923,7 +1923,7 @@
   "help.sessionSummary.edit.heading": "Corriger les résultats",
   "help.sessionSummary.edit.1": "Dans la vue **Éditeur**, en plus des contrôles de chaque morceau : **« Fusionner avec le précédent »** réunit deux détections consécutives du même morceau joué dans la même tonalité, et la **corbeille** d'un morceau le retire de l'analyse.",
   "help.sessionSummary.share.heading": "Partager et exporter",
-  "help.sessionSummary.share.1": "**Exporter l'analyse…**, dans le menu **⋯**, propose **Analyse Cadence** (.cds, réimportable, avec ou sans l'audio, en fichier ou avec une clé de partage valable 10 minutes), **CSV** (tableur, une ligne par morceau reconnu) ou **TXT** (liste lisible, à télécharger ou copier).",
+  "help.sessionSummary.share.1": "**Exporter l'analyse…**, dans le menu **⋯**, propose **Analyse Cadence** (.cds, réimportable, avec ou sans l'audio, en fichier ou avec une clé de partage valable 10 minutes), **CSV** (tableur : le nom, la date et les notes de l'analyse en tête, puis une ligne par morceau reconnu) ou **TXT** (liste lisible, à télécharger ou copier).",
   "help.trending.what.heading": "Ce que montre ce module",
   "help.trending.what.1": "Tendances classe les morceaux de **TheSession.org** selon la progression de leur popularité, mesurée par le nombre de **tunebooks** (les listes personnelles des membres du site) qui les contiennent.",
   "help.trending.what.2": "Les données viennent des relevés publics de TheSession, publiés chaque semaine. La première ouverture sur un appareil prend un moment, le temps de télécharger l'historique ; ensuite, seules les nouveautés sont récupérées.",

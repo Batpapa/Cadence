@@ -29,6 +29,19 @@ function hms(seconds: number): string {
   return `${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}`;
 }
 
+/** An analysis's date in the exporting device's own time: the day, and with
+ *  `seconds` the time too (the header, 2026-12-06: the day alone was not
+ *  enough). It is stored as a UTC ISO string, whose first ten characters —
+ *  what this used to print — are the UTC day: the day before, for a session
+ *  started after midnight in France. */
+function localDate(iso: string, seconds = false): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  if (!seconds) return toDateStr(d);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${toDateStr(d)} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 function safeName(session: Analysis): string {
   return (session.name || 'analysis').replace(/[^\w-]+/g, '_');
 }
@@ -65,6 +78,24 @@ function breaksBefore(dets: Detection[], session: Analysis): boolean[] {
   return dets.map((d, i) => i > 0 && opens.has(d));
 }
 
+/** What the analysis itself says, above its detections: the detailed TXT's
+ *  header and the CSV's leading block (2026-12-06), from this one reader so
+ *  the two cannot drift. Its notes joined them that day, the CSV having
+ *  carried none of it before — someone tallying analyses in a spreadsheet had
+ *  no way to tell which one a file came from. The name is not here: each
+ *  format places it its own way. A missing date says so ("undefined", the
+ *  user's choice, rather than a line that silently is not there); missing
+ *  notes are simply left out. The count of detections the TXT used to give
+ *  went that day (the user: « cette information ne sert pas vraiment »). */
+function analysisFacts(session: Analysis): Array<[label: string, value: string]> {
+  const notes = session.notes?.trim();
+  return [
+    ['Date', session.date ? localDate(session.date, true) : 'undefined'],
+    ['Duration', hms(session.duration)],
+    ...(notes ? [['Notes', notes] as [string, string]] : []),
+  ];
+}
+
 export interface TextReportOptions {
   /** The full report — times, confidence, meter, marks. Without it, the short
    *  setlist people paste into a chat: "- Morrison's (jig)", one line per tune
@@ -82,16 +113,17 @@ export function analysisTextReport(session: Analysis, { detailed = false, nameOf
   if (!detailed) {
     const head = session.name || 'Analysis';
     return [
-      session.date ? `${head} (${session.date.slice(0, 10)})` : head,
+      session.date ? `${head} (${localDate(session.date)})` : head,
       '',
       ...dets.flatMap((d, i) => [...(brk[i] ? [''] : []), `- ${nameOf(d)}${d.dance ? ` (${d.dance})` : ''}`]),
     ].join('\r\n');
   }
+  // "Label:" padded to one column; a note's further lines start under its
+  // first one.
   const out: string[] = [
     session.name || 'Analysis',
-    ...(session.date ? [`Date:       ${session.date.slice(0, 10)}`] : []),
-    `Duration:   ${hms(session.duration)}`,
-    `Detections: ${dets.length}`,
+    ...analysisFacts(session).flatMap(([label, value]) => value.split(/\r\n|\r|\n/)
+      .map((line, i) => `${(i ? '' : `${label}:`).padEnd(10)}${line}`.trimEnd())),
     '',
   ];
 
@@ -153,11 +185,18 @@ export function analysisCsv(session: Analysis, nameOf: NameOf = rawName, setBrea
   // Setting: which of the tune's settings matched, as the bare number.
   // Notes (2026-11-16): the detection's note, last so that no column a
   // spreadsheet already reads moves; its line breaks flattened like any field.
+  // The analysis itself (2026-12-06): a small label/value block above the
+  // table, as the detailed TXT has, then an empty row. Not columns repeated
+  // on every row — the user's choice, knowing that files stacked one under the
+  // other in a spreadsheet then no longer line up.
+  const dets = ordered(session);
   const rows: string[][] = [
+    ['Analysis', session.name],
+    ...analysisFacts(session),
+    [],
     ['Start', 'End', 'Tune', 'Dance', 'Meter', 'Confidence %', 'Confirmed', 'Liked', 'Tempo', 'Beat', 'Quavers/min', 'TheSession', 'Setting', 'Notes'],
   ];
 
-  const dets = ordered(session);
   const brk = setBreaks ? breaksBefore(dets, session) : dets.map(() => false);
   dets.forEach((d, i) => {
     if (brk[i]) rows.push([]);

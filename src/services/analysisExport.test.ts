@@ -47,12 +47,32 @@ function det(over: Partial<Detection>): Detection {
 
 function analysis(dets: Detection[]): Analysis {
   return {
-    id: 'a', name: 'Tocane', date: '2024-07-21T20:00:00.000Z', duration: 3600,
+    id: 'a', name: 'Tocane', date: TEST_DATE, duration: 3600,
     mimeType: 'audio/mp4', source: 'live', annotations: dets,
   } as Analysis;
 }
 
-const csvRows = () => captured[0]!.replace('\ufeff', '').split('\r\n');
+/** The test analysis's date as the exports print it: in the machine's own
+ *  time, the day and, with `seconds`, the time to the second. Built from the
+ *  Date's local fields, so the tests hold in any time zone they run in. */
+const TEST_DATE = '2024-07-21T20:00:00.000Z';
+function localStamp(seconds = false): string {
+  const d = new Date(TEST_DATE);
+  const p = (n: number) => String(n).padStart(2, '0');
+  const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return seconds ? `${day} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` : day;
+}
+
+/** The whole file, line by line. */
+const csvLines = () => captured[0]!.replace('\ufeff', '').split('\r\n');
+/** An analysis's detections table, from its header row down \u2014 below the
+ *  analysis's own label/value block (2026-12-06), which has its tests of its
+ *  own. Any other CSV here has no such block: the whole file. */
+const csvRows = () => {
+  const lines = csvLines();
+  const table = lines.findIndex(l => l.startsWith('Start,End,'));
+  return table < 0 ? lines : lines.slice(table);
+};
 
 describe('analysis CSV export', () => {
   it('pads every timestamp to HH:MM:SS so the column sorts', () => {
@@ -123,12 +143,37 @@ describe('analysis CSV export', () => {
   });
 });
 
+describe("analysis CSV export, the analysis's own block", () => {
+  it('opens with the name, date and duration, then an empty row before the table', () => {
+    exportAnalysisCSV(analysis([det({}), det({ start: 100, end: 200 })]));
+    expect(csvLines().slice(0, 5)).toEqual([
+      'Analysis,Tocane', `Date,${localStamp(true)}`, 'Duration,01:00:00', '',
+      'Start,End,Tune,Dance,Meter,Confidence %,Confirmed,Liked,Tempo,Beat,Quavers/min,TheSession,Setting,Notes',
+    ]);
+  });
+
+  it("carries the analysis's notes, flattened and quoted like any field", () => {
+    const a = analysis([det({})]);
+    a.notes = 'With Louis, banjo\nCut at 1:20';
+    exportAnalysisCSV(a);
+    expect(csvLines()[3]).toBe('Notes,"With Louis, banjo' + String.fromCharCode(92) + 'nCut at 1:20"');
+  });
+
+  it('says "undefined" for a missing date, and leaves out missing notes', () => {
+    const a = analysis([det({})]);
+    a.date = null;
+    exportAnalysisCSV(a);
+    expect(csvLines().slice(0, 4)).toEqual(['Analysis,Tocane', 'Date,undefined', 'Duration,01:00:00', '']);
+  });
+});
+
 describe('analysis TXT export, detailed', () => {
   it('writes a header and one line per detection, in time order', () => {
     exportAnalysisTXT(analysis([det({ start: 90, end: 120, displayName: 'B' }), det({ start: 0, end: 90, displayName: 'A' })]), { detailed: true });
     const lines = captured[0]!.split('\r\n');
     expect(lines[0]).toBe('Tocane');
-    expect(lines.some(l => l.startsWith('Detections: 2'))).toBe(true);
+    expect(lines.some(l => l.startsWith('Duration: 01:00:00'))).toBe(true);
+    expect(lines.some(l => l.startsWith('Detections'))).toBe(false);
     const body = lines.filter(l => /^\d\d:/.test(l));
     expect(body).toHaveLength(2);
     expect(body[0]).toContain('A');
@@ -150,11 +195,22 @@ describe('analysis TXT export, detailed', () => {
     expect(lines.slice(at + 1, at + 3)).toEqual(['    Started by Seán', '    fast']);
   });
 
-  it('omits the date line when the analysis has none', () => {
+  it("puts the analysis's notes in the header, further lines under the first", () => {
+    const a = analysis([det({})]);
+    a.notes = 'With Louis\nCut at 1:20';
+    exportAnalysisTXT(a, { detailed: true });
+    const lines = captured[0]!.split('\r\n');
+    expect(lines.slice(1, 5)).toEqual([
+      `Date:     ${localStamp(true)}`, 'Duration: 01:00:00', 'Notes:    With Louis', '          Cut at 1:20',
+    ]);
+    expect(lines[5]).toBe('');
+  });
+
+  it('says "undefined" when the analysis has no date', () => {
     const a = analysis([det({})]);
     a.date = null;
     exportAnalysisTXT(a, { detailed: true });
-    expect(captured[0]!).not.toContain('Date:');
+    expect(captured[0]!.split('\r\n')[1]).toBe('Date:     undefined');
   });
 });
 
@@ -171,6 +227,16 @@ describe('the two formats stay in step', () => {
     for (const v of [start, end, tune, dance, meter, `${confidence}%`]) expect(line).toContain(v!);
     expect(liked).toBe('yes');
     expect(line).toContain('liked');
+  });
+
+  it("puts every value of the CSV's analysis block in the TXT header", () => {
+    const a = analysis([det({})]);
+    a.notes = 'One line';
+    exportAnalysisCSV(a);
+    exportAnalysisTXT(a, { detailed: true });
+    const block = csvLines().slice(0, csvLines().indexOf(''));
+    const header = captured[1]!.split('\r\n\r\n')[0]!;
+    for (const row of block) expect(header).toContain(row.split(',')[1]!);
   });
 });
 
@@ -197,7 +263,7 @@ describe('analysis TXT export, short (the default)', () => {
       det({ start: 0, end: 90, displayName: 'A', confidence: 0.15, bucket: 'low' }),
       det({ start: 500, end: 600, displayName: 'A' }),
     ]));
-    expect(report.split('\r\n')).toEqual(['Tocane (2024-07-21)', '', '- A (reel)', '- B (jig)', '- A (reel)']);
+    expect(report.split('\r\n')).toEqual([`Tocane (${localStamp()})`, '', '- A (reel)', '- B (jig)', '- A (reel)']);
   });
 
   it('carries no times, percentages or meters', () => {
