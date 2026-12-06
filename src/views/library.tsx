@@ -11,6 +11,7 @@ import { cardTypesOffered } from '../services/extensions';
 import { CARD_SOURCES, cardSource, cardSourceLabel } from '../services/cardSourceService';
 import { buildTunesetCard } from '../services/tunesetCard';
 import { showDeckChoiceModal } from '../components/deckSelector';
+import { deckPins } from '../components/deckPins';
 import { generateId } from '../utils';
 import { tagsWithTunes, setsMatchTuneTags } from '../services/cardRefService';
 import { CardMap } from '../components/cardMap';
@@ -341,9 +342,6 @@ export function LibraryView() {
   const [revTo,       setRevTo]       = useState(savedRoute?.reviewedTo ?? '');
   const [mapOpen,     setMapOpen]     = useState(false);
   const [selected,    setSelected]    = useState<Set<string>>(new Set());
-  /** Decks pinned in the deck choice of "Create a set" — kept for as long as
-   *  the library is on screen, as an import keeps them for its own screen. */
-  const setDeckPinsRef = useRef<Set<string>>(new Set());
   /** The cards another screen limited the library to (see Route's `cards`);
    *  null = every card. */
   const [onlyCards,   setOnlyCards]   = useState<string[] | null>(savedRoute?.cards ?? null);
@@ -727,7 +725,8 @@ export function LibraryView() {
   const bulkMenu = useContextMenu([
     ...(canMakeSet ? [{
       label: t('library.batch.createSet'),
-      onClick: () => showDeckChoiceModal({ pinned: setDeckPinsRef.current, onConfirm: createSet }),
+      // A new card like any other: the new card zone's pins (deckPins.ts).
+      onClick: () => showDeckChoiceModal({ pinned: deckPins('newCard'), onConfirm: createSet }),
     }] : []),
     // Always offered, even with no deck the selection could join: the dialog's
     // "+ new deck" makes one (the user's rule, 2026-10-30).

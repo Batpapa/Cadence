@@ -7,6 +7,7 @@ import { downloadBlob } from '../../services/fileTransfer';
 import { PlusIcon, CloudIcon, CloudUpIcon, TrashIcon, ResetIcon, UploadIcon, PlayIcon, PauseIcon, StopIcon, TranscribeIcon } from '../../components/icons';
 import { downloadIcon } from '../../components/playbackIcons';
 import { IconButton, TARGET_RING } from '../../components/ui';
+import { deckPins } from '../../components/deckPins';
 import { fromAttrs } from '../../components/navOrigin';
 import type { ContextMenuEntry } from '../../components/contextMenu';
 import { confirmModal, alertModal, showModal, closeModalOf, renderModalBody } from '../../components/modal';
@@ -252,10 +253,6 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     });
   };
 
-  // Decks pinned in the deck choice modal. Not persisted — resets each time
-  // the summary is opened, on purpose: a destination is a decision about the
-  // work happening right now (see components/deckSelector.tsx).
-  const pinnedDeckIdsRef = useRef<Set<string>>(new Set());
 
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioBytes, setAudioBytes] = useState(0);
@@ -1051,7 +1048,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     onCardAdded: bump,
     // The curve is worked out from the recording: only when it is here.
     onTempo: audioUrl ? (a) => showDetectionTempo(a, { audio: () => loadSessionAudio(session.id) }) : undefined,
-    getPinnedDeckIds: () => pinnedDeckIdsRef.current,
+    getPinnedDeckIds: () => deckPins('analyser'),
     onToggleLike: (id) => editDetection(id, d => { d.liked = !d.liked; }),
     onEditNotes: (id, notes) => editDetection(id, d => { if (notes.trim()) d.notes = notes; else delete d.notes; }),
     showNotes: cardNotes,
@@ -1364,7 +1361,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       study,
       onOpenCard: (cardId) => onOpenCard(cardId, setKey(chain)),
       fromKey: setKey(chain),
-      getPinnedDeckIds: () => pinnedDeckIdsRef.current,
+      getPinnedDeckIds: () => deckPins('analyser'),
       onChanged: bump,
       sessionStartMs: session.date === null ? undefined : Date.parse(session.date),
       onToggleLike: (r) => editSet(r.id, s => { if (s.liked) delete s.liked; else s.liked = true; }),

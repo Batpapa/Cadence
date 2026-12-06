@@ -22,25 +22,27 @@ import { registerOverlay } from './overlayStack';
 // deliberate trade: one more click, in exchange for always knowing where a card
 // went. Pinning (below) is what keeps that from becoming tedious.
 //
-// Three states per deck, cycled by clicking the row — off → ticked → pinned →
-// off, and backwards on right-click, the same ring and the same gesture as the
-// library's filter pins. A pinned deck comes back ticked the next time the
-// modal opens. Pins are EPHEMERAL and page-scoped: they live in a Set the
-// caller owns (a session engine, a modal's ref), never in the synced state and
-// never in storage. Choosing a destination is a decision about right now, not a
-// preference about the user.
+// Each deck is ticked or not, for this card; and pinned or not — a pinned
+// deck comes back ticked the next time the modal opens. Until 2026-12-06 one
+// click cycled off → ticked → pinned (backwards on right-click), explained by
+// a line of text. Since then (the user) the two are two controls: the box is a
+// plain checkbox, and the pin a button of its own beside it (DeckRow) — and
+// two INDEPENDENT things: unticking a pinned deck leaves its pin alone, since
+// a one-off untick is not something to remember. Pins were page-scoped until
+// that day too ("a decision about right now"); they are now kept per ZONE, on
+// this device, until taken off (deckPins.ts) — the modal still opens on every
+// add and shows them ticked, so the legibility above is kept. Where pinning
+// makes no sense, the caller passes no pins and no pin is shown.
 //
 // The modal never REMOVES a card from a deck: decks the card already belongs to
 // render ticked and untouchable. Removal stays where it belongs, in the deck
 // view.
 
-export type DeckChoiceState = 'off' | 'ticked' | 'pinned';
-
-/** Next state in the ring. Exported for the tests, which pin the ring itself
- *  rather than re-deriving it from a click sequence. */
-export function nextDeckChoiceState(current: DeckChoiceState, back = false): DeckChoiceState {
-  if (back) return current === 'off' ? 'pinned' : current === 'pinned' ? 'ticked' : 'off';
-  return current === 'off' ? 'ticked' : current === 'ticked' ? 'pinned' : 'off';
+/** Whether a deck's row shows its pin: once ticked — before, it means nothing —
+ *  and whenever it is pinned, ticked or not, so that a pin can always be seen
+ *  and taken off. */
+export function showsPin(ticked: boolean, pinned: boolean): boolean {
+  return ticked || pinned;
 }
 
 /** Decks that already hold this card — rendered ticked and disabled. */
@@ -64,9 +66,10 @@ export function isInEveryDeck(cardId: string): boolean {
 interface Draft { chosen: string[] }
 
 interface DeckChoiceOptions {
-  /** Pinned deck ids. MUTATED IN PLACE — the caller owns the lifetime, which is
-   *  what makes a pin last exactly as long as the page or modal that holds it. */
-  pinned: Set<string>;
+  /** Pinned deck ids, MUTATED IN PLACE: a zone's stored pins (deckPins.ts).
+   *  Absent where pinning makes no sense — a one-off choice — and the rows are
+   *  then plain two-state checkboxes, with no pin and no word about pins. */
+  pinned?: Set<string>;
   /** Decks the card is already in. Ticked, disabled, and never in the result. */
   alreadyIn?: Iterable<string>;
   /** Decks to start ticked beyond the pinned ones — the deck a "new card" was
@@ -82,49 +85,63 @@ interface DeckChoiceOptions {
   onDismiss?: () => void;
 }
 
-/** One deck row. It has to LOOK exactly like an ordinary checkbox — same
- *  `.card-checkbox` control as everywhere else — while carrying a third state
- *  the element itself cannot express, so the pin sits beside the label rather
- *  than inside the box.
+/** One deck row: an ordinary checkbox — same `.card-checkbox` control as
+ *  everywhere else — and a pin beside it (2026-12-06, the user, replacing a
+ *  three-state ring explained by a line of text): grey and hollow, the deck is
+ *  ticked for this card only; pressed, filled and coloured, it comes back
+ *  ticked next time. Shown as `showsPin` says, and never only on hover, which
+ *  a finger has not.
  *
  *  `checked` is written straight to the DOM in a layout effect, and the click is
  *  deliberately NOT prevented. Both halves were measured in a browser, not
  *  guessed: cancelling the click makes the browser undo its own pre-toggle
- *  after the handler, and that undo lands after Preact has rendered — the pin
- *  appeared while the box stayed empty, on every left click. Letting the toggle
- *  happen and re-asserting the real value afterwards leaves nothing pending to
- *  fight, and a plain `checked` prop cannot do it (Preact skips the DOM write
- *  whenever the value matches its own previous render, which it often does
- *  while the ring moves between its two ticked states). */
-function DeckRow({ name, state, already, onCycle }: {
+ *  after the handler, and that undo lands after Preact has rendered — the box
+ *  stayed empty, on every left click. Letting the toggle happen and
+ *  re-asserting the real value afterwards leaves nothing pending to fight, and
+ *  a plain `checked` prop cannot do it (Preact skips the DOM write whenever the
+ *  value matches its own previous render). */
+function DeckRow({ name, ticked, pinned, already, pinnable, onTick, onPin }: {
   name: string;
-  state: DeckChoiceState;
+  ticked: boolean;
+  pinned: boolean;
   already: boolean;
-  onCycle: (back: boolean) => void;
+  pinnable: boolean;
+  onTick: () => void;
+  onPin: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const checked = already || state !== 'off';
+  const checked = already || ticked;
   useLayoutEffect(() => { if (inputRef.current) inputRef.current.checked = checked; });
 
   return (
-    <label
-      class={`flex items-center gap-2 px-2 py-1.5 rounded ${already ? 'opacity-60' : 'hover:bg-elevated cursor-pointer'}`}
-      title={already ? t('deckChoice.alreadyIn') : t('deckChoice.pinHint')}
-      onContextMenu={(e) => { e.preventDefault(); if (!already) onCycle(true); }}
-    >
-      <input
-        ref={inputRef}
-        type="checkbox"
-        class="card-checkbox"
-        disabled={already}
-        onClick={() => onCycle(false)}
-      />
-      <span class="text-sm text-primary flex-1 name-wrap">{name}</span>
-      {state === 'pinned' && (
-        <span class="text-accent shrink-0" title={t('deckChoice.pinned')}><PinIcon size={12} /></span>
+    <div class={`flex items-center gap-2 px-2 rounded ${already ? 'opacity-60' : 'hover:bg-elevated'}`}>
+      <label
+        class={`flex items-center gap-2 py-1.5 flex-1 min-w-0 ${already ? '' : 'cursor-pointer'}`}
+        title={already ? t('deckChoice.alreadyIn') : undefined}
+      >
+        <input
+          ref={inputRef}
+          type="checkbox"
+          class="card-checkbox"
+          disabled={already}
+          onClick={onTick}
+        />
+        <span class="text-sm text-primary flex-1 name-wrap">{name}</span>
+        {already && <span class="text-xs text-dim shrink-0">{t('deckChoice.alreadyIn')}</span>}
+      </label>
+      {pinnable && !already && showsPin(ticked, pinned) && (
+        // Colour alone says it is set — no `on` background (the user): the
+        // pin is a state of the row, not an action to stress.
+        <IconButton
+          label={t(pinned ? 'deckChoice.pinOn' : 'deckChoice.pinOff')}
+          aria-pressed={pinned}
+          class={pinned ? 'text-accent hover:text-accent' : undefined}
+          onClick={onPin}
+        >
+          <PinIcon size={14} filled={pinned} />
+        </IconButton>
       )}
-      {already && <span class="text-xs text-dim shrink-0">{t('deckChoice.alreadyIn')}</span>}
-    </label>
+    </div>
   );
 }
 
@@ -180,27 +197,33 @@ export function NewDeckField({ onCreated }: { onCreated: (deckId: string, name: 
 }
 
 function DeckChoiceBody({ pinned, alreadyIn, initial, draft }: {
-  pinned: Set<string>;
+  pinned: Set<string> | undefined;
   alreadyIn: Set<string>;
   initial: Set<string>;
   draft: Draft;
 }) {
   const [ticked, setTicked] = useState<Set<string>>(() => new Set(initial));
+  // The pins live outside Preact's state (a zone's stored set): a counter is
+  // what repaints a row when one moves.
+  const [, repaint] = useState(0);
+  const pinnable = !!pinned;
 
-  const stateOf = (id: string): DeckChoiceState =>
-    pinned.has(id) ? 'pinned' : ticked.has(id) ? 'ticked' : 'off';
-
-  const cycle = (id: string, back = false) => {
+  /** The checkbox, alone: its pin stays as it is — a one-off untick is not to
+   *  be remembered (the user, 2026-12-06). */
+  const toggleTick = (id: string) => {
     if (alreadyIn.has(id)) return;
-    const to = nextDeckChoiceState(stateOf(id), back);
     const next = new Set(ticked);
-    if (to === 'off') { next.delete(id); pinned.delete(id); }
-    else {
-      next.add(id);
-      if (to === 'pinned') pinned.add(id); else pinned.delete(id);
-    }
+    if (next.has(id)) next.delete(id); else next.add(id);
     setTicked(next);
     draft.chosen = [...next];
+  };
+
+  /** The pin, alone: it says what comes back ticked next time, and leaves this
+   *  card's choice as it is. */
+  const togglePin = (id: string) => {
+    if (!pinned || alreadyIn.has(id)) return;
+    if (pinned.has(id)) pinned.delete(id); else pinned.add(id);
+    repaint(n => n + 1);
   };
 
   // A deck made here is ticked straight away, since the user is mid-pick.
@@ -218,17 +241,18 @@ function DeckChoiceBody({ pinned, alreadyIn, initial, draft }: {
         <DeckRow
           key={deck.id}
           name={deck.name}
-          state={stateOf(deck.id)}
+          ticked={ticked.has(deck.id)}
+          pinned={!!pinned?.has(deck.id)}
           already={alreadyIn.has(deck.id)}
-          onCycle={(back) => cycle(deck.id, back)}
+          pinnable={pinnable}
+          onTick={() => toggleTick(deck.id)}
+          onPin={() => togglePin(deck.id)}
         />
       ))}
 
       <div class="px-2 pt-1">
         <NewDeckField onCreated={onCreated} />
       </div>
-
-      <p class="text-xs text-dim px-2 pt-2 leading-relaxed">{t('deckChoice.pinHint')}</p>
     </div>
   );
 }
@@ -237,7 +261,10 @@ export function showDeckChoiceModal(opts: DeckChoiceOptions): void {
   const alreadyIn = new Set(opts.alreadyIn ?? []);
   // Pinned decks the card already belongs to would otherwise be counted as a
   // pending addition and light up a confirm button with nothing behind it.
-  const initial = new Set([...opts.pinned, ...(opts.preTicked ?? [])].filter(id => !alreadyIn.has(id)));
+  // Only decks that exist: stored pins outlive a deck deleted since
+  // (deckPins.ts), and a vanished id must never reach onConfirm.
+  const decks = appState.value.decks;
+  const initial = new Set([...(opts.pinned ?? []), ...(opts.preTicked ?? [])].filter(id => decks[id] && !alreadyIn.has(id)));
   const draft: Draft = { chosen: [...initial] };
 
   const { el, cleanup } = renderModalBody(

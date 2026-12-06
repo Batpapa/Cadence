@@ -39,6 +39,12 @@ const KEYS = {
   transcriptionAudioFreed:            { prefix: 'cadence_transcription_audio_freed:',              group: 'app' },
   transcriptionAudioDownloadMode:     { prefix: 'cadence_transcription_audio_download_mode:',      group: 'app' },
   transcriptionAudioDownloadWifiOnly: { prefix: 'cadence_transcription_audio_download_wifi_only:', group: 'app' },
+  // Decks pinned in the deck choice, one set per zone (components/deckPins.ts,
+  // 2026-12-06).
+  deckPinsAnalyser:      { prefix: 'cadence_deck_pins_analyser:',      group: 'app' },
+  deckPinsNewCard:       { prefix: 'cadence_deck_pins_new_card:',      group: 'app' },
+  deckPinsTrending:      { prefix: 'cadence_deck_pins_trending:',      group: 'app' },
+  deckPinsTranscription: { prefix: 'cadence_deck_pins_transcription:', group: 'app' },
 } as const satisfies Record<string, { prefix: string; group: 'drive' | 'app' }>;
 
 export type UserKey = keyof typeof KEYS;

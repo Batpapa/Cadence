@@ -21,6 +21,7 @@ import { importPlaybackWarn } from './sessionStore';
 import { canPlayFile } from '../audio/sources';
 import { useThrottled } from './throttle';
 import { InlineStatus } from '../../components/ui';
+import { deckPins } from '../../components/deckPins';
 
 // ── Screen: file import ───────────────────────────────────────────────────────
 // Turns an audio file into a full session: same recognition pipeline as live,
@@ -147,7 +148,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
     onOpenCard,
     unrefined: ann => imp.unrefinedBounds(ann.id),
     onCardAdded: () => setDetections(imp.getDetections()),
-    getPinnedDeckIds: () => imp.pinnedDeckIds,
+    getPinnedDeckIds: () => deckPins('analyser'),
     onToggleLike: (id) => { imp.toggleLike(id); setDetections(imp.getDetections()); },
     onEditNotes: (id, notes) => { imp.setNotes(id, notes); setDetections(imp.getDetections()); },
     showNotes: cardNotes,
@@ -255,7 +256,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
                 ctx,
                 session: { id: imp.sessionId, name: '', date: null, duration: feed.duration },
                 onOpenCard,
-                getPinnedDeckIds: () => imp.pinnedDeckIds,
+                getPinnedDeckIds: () => deckPins('analyser'),
                 onChanged: () => setDetections(imp.getDetections()),
                 record: recordOf(table, chain),
                 onToggleLike: (r) => { imp.toggleSetLike(r.id); setDetections(imp.getDetections()); },

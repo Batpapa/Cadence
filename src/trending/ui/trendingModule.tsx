@@ -4,6 +4,7 @@ import { t } from '../../services/i18nService';
 import { TrendIcon, ResetIcon, MusicNoteIcon, PlusIcon, DeckAddIcon } from '../../components/icons';
 import { Segmented, Switch, InlineStatus, EmptyState } from '../../components/ui';
 import { showDeckChoiceModal, decksContainingCard, isInEveryDeck } from '../../components/deckSelector';
+import { deckPins } from '../../components/deckPins';
 import { showPreviewModal } from '../../components/fileViewer';
 import { computeRows, sortRows, formatGain, growthIndex, inflationBetween, netGain, deflateFromRoute, type TuneRow, type GainMode } from '../../services/trendingService';
 import { syncPopularityHistory, type SyncProgress } from '../../services/trendingSyncService';
@@ -312,10 +313,6 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
     return tune;
   };
 
-  // Decks pinned in the deck choice modal, shared across every "+" on this
-  // screen and lasting only as long as it stays open — same rule as the
-  // sessions module (see components/deckSelector.tsx).
-  const pinnedDeckIdsRef = useRef<Set<string>>(new Set());
 
   const recompute = (db: PopularityDb, gm: GainMode, th: string, si: number, ei: number, df = deflate) => {
     const minEnd = Math.max(0, Number(th) || 0);
@@ -559,7 +556,7 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
             rank={i + 1}
             gainMode={gainMode}
             getTune={getTune}
-            getPinnedDeckIds={() => pinnedDeckIdsRef.current}
+            getPinnedDeckIds={() => deckPins('trending')}
             library={env.library}
           />
         ))}

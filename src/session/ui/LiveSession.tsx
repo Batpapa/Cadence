@@ -8,6 +8,7 @@ import { offersPlayApp, PLAY_STORE_URL } from '../../components/installOffer';
 import { PlayIcon, PauseIcon, StopIcon } from '../../components/icons';
 import { IconButton, InlineStatus } from '../../components/ui';
 import { alertModal } from '../../components/modal';
+import { deckPins } from '../../components/deckPins';
 import type { LiveSession as LiveSessionEngine, LiveSessionPhase } from '../liveSession';
 import type { Detection } from '../model';
 import { DetectionCard, type DetectionCardOptions } from './DetectionCard';
@@ -225,7 +226,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
     // is filed, and detectionState.ts for what a confirmation holds to.
     sessionStartMs: live.startedAt || undefined,
     sessionId: live.sessionId,
-    getPinnedDeckIds: () => live.pinnedDeckIds,
+    getPinnedDeckIds: () => deckPins('analyser'),
     onToggleLike: (id) => { live.toggleLike(id); setDetections(live.getDetections()); },
     onEditNotes: (id, notes) => { live.setNotes(id, notes); setDetections(live.getDetections()); },
     showNotes: cardNotes,
@@ -355,7 +356,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
                 ctx,
                 session: { id: live.sessionId, name: '', date: null, duration: feed.duration },
                 onOpenCard,
-                getPinnedDeckIds: () => live.pinnedDeckIds,
+                getPinnedDeckIds: () => deckPins('analyser'),
                 onChanged: () => setDetections(live.getDetections()),
                 record: recordOf(table, chain),
                 onToggleLike: (r) => { live.toggleSetLike(r.id); setDetections(live.getDetections()); },

@@ -4,6 +4,7 @@ import { t } from '../../services/i18nService';
 import { appState, navigate } from '../../store';
 import { showModal, closeModalOf, renderModalBody, updateTopModal, MODAL_W } from '../../components/modal';
 import { showDeckChoiceModal } from '../../components/deckSelector';
+import { deckPins } from '../../components/deckPins';
 import { CardSearchField } from '../../components/cardSearchField';
 import { ChoiceCard } from '../../components/ui';
 import { ArrowRightIcon, SearchIcon, MusicNoteIcon, CheckIcon } from '../../components/icons';
@@ -112,7 +113,7 @@ function CreateStep({ record, onOpenCard }: { record: TranscriptionRecord; onOpe
     const chosen = name.trim();
     if (!chosen || busy) { inputRef.current?.focus(); return; }
     showDeckChoiceModal({
-      pinned: new Set(),
+      pinned: deckPins('transcription'),
       onConfirm: (deckIds) => {
         const r = fresh(record.id);
         if (!r) { setStatus(errorLine(t('transcription.notFound'))); return; }

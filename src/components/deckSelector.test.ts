@@ -3,51 +3,27 @@
 // evaluation — in a bare node environment the import throws before a single
 // test runs. jsdom supplies the storage; nothing here touches it.
 import { describe, expect, it } from 'vitest';
-import { nextDeckChoiceState, type DeckChoiceState } from './deckSelector';
+import { showsPin } from './deckSelector';
 
-// The three-state ring is the whole novelty of the deck choice modal: a deck is
-// off, ticked for this card only, or pinned so it comes back ticked next time.
-// A checkbox has two states, so the ring is what carries the third — and it has
-// to walk both ways, since right-clicking a row goes backwards (same gesture as
-// the library's filter pins).
+// Each deck in the deck choice is ticked or not, for this card, and pinned or
+// not — a pinned deck comes back ticked next time. Since 2026-12-06 they are
+// two independent controls (the user): the box is a plain checkbox, and the
+// pin a button beside it. Unticking a pinned deck leaves its pin alone: a
+// one-off untick is not something to remember.
 
-const walk = (from: DeckChoiceState, steps: number, back = false): DeckChoiceState[] => {
-  const seen: DeckChoiceState[] = [];
-  let s = from;
-  for (let i = 0; i < steps; i++) { s = nextDeckChoiceState(s, back); seen.push(s); }
-  return seen;
-};
-
-describe('deck choice ring', () => {
-  it('walks off → ticked → pinned forwards', () => {
-    expect(walk('off', 3)).toEqual(['ticked', 'pinned', 'off']);
+describe('deck choice: when a row shows its pin', () => {
+  it('shows none on a deck neither ticked nor pinned: it would mean nothing yet', () => {
+    expect(showsPin(false, false)).toBe(false);
   });
 
-  it('walks off → pinned → ticked backwards', () => {
-    expect(walk('off', 3, true)).toEqual(['pinned', 'ticked', 'off']);
+  it('shows it once the deck is ticked, to pin it', () => {
+    expect(showsPin(true, false)).toBe(true);
   });
 
-  it('returns to where it started after a full turn, from any state', () => {
-    for (const start of ['off', 'ticked', 'pinned'] as DeckChoiceState[]) {
-      expect(walk(start, 3).at(-1)).toBe(start);
-      expect(walk(start, 3, true).at(-1)).toBe(start);
-    }
-  });
-
-  it('undoes a forward step with a backward one', () => {
-    for (const start of ['off', 'ticked', 'pinned'] as DeckChoiceState[]) {
-      expect(nextDeckChoiceState(nextDeckChoiceState(start), true)).toBe(start);
-    }
-  });
-
-  // Pinned is a *kind of* ticked: anything that is not 'off' contributes the
-  // deck to the confirmed selection. Stated here because the modal's rendering
-  // and its result both depend on it — a pin that did not also tick would
-  // silently drop the deck the user just asked to keep.
-  it('never produces a state that is pinned without being selectable', () => {
-    const selected = (s: DeckChoiceState) => s !== 'off';
-    expect(selected('pinned')).toBe(true);
-    expect(selected('ticked')).toBe(true);
-    expect(selected('off')).toBe(false);
+  // The case the user asked for: a pinned deck unticked for this one card
+  // keeps its pin, and the pin stays in view so it can still be taken off.
+  it('keeps it in view on a pinned deck unticked for this card', () => {
+    expect(showsPin(false, true)).toBe(true);
+    expect(showsPin(true, true)).toBe(true);
   });
 });

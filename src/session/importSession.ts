@@ -140,11 +140,6 @@ export class ImportSession {
    *  carried over by save() and heeded when bounds are put on the passes.
    *  Empty for a fresh import: a file has none anyone knows of. */
   pauses: number[] = [];
-  /** Decks PINNED in the deck choice modal while this import is open — they
-   *  come back ticked on the next add or link, and that is all they do. Purely
-   *  in-memory and never persisted: picking a destination is a decision about
-   *  right now, not a preference (see components/deckSelector.tsx). */
-  pinnedDeckIds: Set<string> = new Set();
   /** Whether save() stores the file: "Keep the recordings" when the import
    *  began (keepRecordings.ts). A re-analysis sets it back on — it re-runs a
    *  recording already kept, and is no new one. */

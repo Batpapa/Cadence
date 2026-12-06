@@ -26,6 +26,7 @@ import { IrishTuneInfoBody } from './irishTuneInfoImport';
 import { InputRow, SuggestDropdown, ImportProgress, errorLine, successLine } from './importAtoms';
 import { useDebounce, useLatestOnly, useSuggestions } from './lookupHooks';
 import { showDeckChoiceModal } from './deckSelector';
+import { deckPins } from './deckPins';
 import { CheckIcon, ArrowLeftIcon, ArrowRightIcon, CrossIcon, ImportTrayIcon, SearchIcon, GlobeIcon, FileIcon, ShareIcon } from './icons';
 import { ChoiceCard, InlineStatus, Segmented } from './ui';
 import { registerOverlay } from './overlayStack';
@@ -76,8 +77,8 @@ function offerDependencies(deps: Card[], setStatus: (c: ComponentChild) => void)
     t('newCard.import.deps.title'),
     t(missing.length === 1 ? 'newCard.import.deps.message' : 'newCard.import.deps.messagePlural', { count: missing.length, names }),
     t('newCard.import.deps.confirm'),
+    // No pins: a one-off choice, made once per package (deckPins.ts).
     () => showDeckChoiceModal({
-      pinned: new Set(),
       onConfirm: (deckIds) => { void (async () => {
         try { setStatus(successLine(await importCardPackage(missing, deckIds))); }
         catch (e) { setStatus(errorLine(t('theSession.error', { message: e instanceof Error ? e.message : String(e) }))); }
@@ -1147,11 +1148,11 @@ function NewCardModal({ ctx, initialDeckIds, preset, onClose }: { ctx: AppContex
   // A preset skips the menu entirely: the user did not come here to choose a
   // source, they came to repair one precise reference.
   const [step, setStep] = useState<Step>(preset?.source ?? 'root');
-  // Pins live in this modal and die with it, and the decks the last confirmed
-  // choice named are what the tabs below read. The header button that used to
-  // set a destination once for the whole modal is gone (2026-09-06): the
-  // question is now asked at each add, where the user is looking.
-  const pinnedDeckIdsRef = useRef<Set<string>>(new Set());
+  // The decks the last confirmed choice named are what the tabs below read;
+  // the pins are this zone's stored ones (deckPins.ts, 2026-12-06). The header
+  // button that used to set a destination once for the whole modal is gone
+  // (2026-09-06): the question is now asked at each add, where the user is
+  // looking.
   const chosenDeckIdsRef = useRef<Set<string>>(new Set(initialDeckIds ?? []));
 
   /** Gate for every creation/import trigger — a single tune or a whole batch,
@@ -1166,7 +1167,7 @@ function NewCardModal({ ctx, initialDeckIds, preset, onClose }: { ctx: AppContex
    *  answer cannot matter. */
   const withDeckChoice = (onReady: () => void, onCancel?: () => void): void => {
     showDeckChoiceModal({
-      pinned: pinnedDeckIdsRef.current,
+      pinned: deckPins('newCard'),
       // Opened from a deck view: that deck is the context, so it starts ticked
       // every time — ticked, not pinned, and free to be unticked.
       preTicked: initialDeckIds ?? [],

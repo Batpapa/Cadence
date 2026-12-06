@@ -102,11 +102,6 @@ export class LiveSession {
    *  folder it starts in already written into it (see startLiveSession), or
    *  null for the usual name — sessionNaming.ts. */
   nameTemplate: string | null = null;
-  /** Decks PINNED in the deck choice modal while this session is open — they
-   *  come back ticked on the next add or link, and that is all they do. Purely
-   *  in-memory and never persisted: picking a destination is a decision about
-   *  right now, not a preference (see components/deckSelector.tsx). */
-  pinnedDeckIds: Set<string> = new Set();
   /** "Keep the recordings" as it was when this one began (keepRecordings.ts):
    *  off, the chunks are still written while it runs, then dropped at the stop
    *  — and no Drive backup is sent of it. Read once, so a recording is kept or
