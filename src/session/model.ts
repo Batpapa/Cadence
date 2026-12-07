@@ -270,6 +270,14 @@ export interface Analysis {
    *  Read only where the card itself cannot answer (cardIndexSource.ts).
    *  Absent on every analysis that was never shared out with one. */
   cardVersions?: Record<string, string>;
+  /** The same for the versions of indexes added from a link (2026-12-07,
+   *  recognition/externalIndex.ts): each setting its detections name, as the
+   *  index holds it, by setting id ("bede:1") — and, in `indexes`, those
+   *  indexes' name and pages. Written on the copy shared or exported; read only
+   *  where this device has no copy of the index (indexStore.ts). Absent on
+   *  every analysis that was never shared out with one. */
+  indexVersions?: Record<string, CarriedIndexSetting>;
+  indexes?: UserIndexEntry[];
   // The audio Blob (+ in-progress crash-recovery scratch data) lives in a
   // local-only, non-Drive-synced IndexedDB under the session id — see
   // session/db.ts. This record itself is small (no audio), so it's kept
@@ -297,6 +305,28 @@ export interface TunesetRecord {
  *  (session metadata + annotations); audio and crash-recovery scratch data
  *  (raw per-window results, MediaRecorder chunks) are local-only and never
  *  touch this — see session/db.ts's local database. */
+/** A setting of an index added from a link, carried by a shared analysis
+ *  (Analysis.indexVersions). */
+export interface CarriedIndexSetting {
+  /** As the merged index names it ("bede:1"). */
+  tune_id: string;
+  abc: string;
+  meter: string;
+  mode: string;
+  dance: string;
+  unit?: string;
+}
+
+/** An index added from a link (TuneAnalyserModuleData.externalIndexes). */
+export interface UserIndexEntry {
+  id: string;
+  name: string;
+  url: string;
+  tuneUrl?: string;
+  settingUrl?: string;
+  aliasesUrl?: string;
+}
+
 export interface TuneAnalyserModuleData {
   /** ⚠️ NAME FROZEN, same reason as Analysis.annotations above: this key is in
    *  every user's synced blob. The UI says "analyse"/"analysis" everywhere
@@ -350,6 +380,12 @@ export interface TuneAnalyserModuleData {
    *  "off" survives; read it through `recognitionIndexesOf()` only. An id this
    *  version does not know is kept as it is and not used. */
   recognitionIndexes?: { id: string; on: boolean }[];
+  /** Indexes the user added from a link (2026-12-07, recognition/externalIndex.ts),
+   *  as their file said what they are when added: the prefix of their ids, a
+   *  name, where the file is, and their pages. Absent = none. Their order and
+   *  switches are in `recognitionIndexes`, like every index's. Read through
+   *  `userIndexesOf()`. */
+  externalIndexes?: UserIndexEntry[];
   /** Copy the recording to Drive for sessions saved from now on, so they can be
    *  played on the user's other devices — and so the device is not holding the
    *  only copy of them.

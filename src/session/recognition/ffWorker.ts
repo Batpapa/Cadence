@@ -1,9 +1,9 @@
 import { FolkFriendWASM } from '../../../vendor/folkfriend/folkfriend.js';
 import { initFolkFriend } from './folkfriendInit';
-import { loadTuneIndex, prefixedTheSessionIndex, KV_CARD_CONTOURS, type IndexProgress } from './indexStore';
+import { loadExternalIndex, prefixedIndex, KV_CARD_CONTOURS, type ContourMaker, type IndexProgress } from './indexStore';
+import type { ExternalIndexDescriptor } from './externalIndex';
 import { abcVersionHash, buildCardIndex, type CardIndexTune } from './cardIndex';
-import { THESESSION_INDEX } from './indexedId';
-import { abcContour } from './abcContour';
+import { abcContour, builderAbc } from './abcContour';
 import { kvGet, kvSet } from '../db';
 import { IncrementalViterbiSegmenter } from './viterbiSegmenter';
 import { PlayedPitch } from './playedPitch';
@@ -57,10 +57,11 @@ export type FFWorkerRequest =
   /** `tempo`: follow the tempo of the audio too (liveTempo.ts) — every
    *  analysis, live or file; not the TheSession widget's finder. */
   /** The indexes to search (recognitionIndexes.ts): `cards` — a `cards`
-   *  message follows, to be merged before the index loads; `theSession` —
-   *  TheSession's index, loaded (downloaded the first time) only when on;
-   *  `sourceOrder` — the indexes' sources in the order that wins ties. */
-  | { type: 'init'; sampleRate: number; hopS?: number; tempo?: boolean; cards: boolean; theSession: boolean; sourceOrder: string[] }
+   *  message follows, to be merged before the index loads; `indexes` — the
+   *  downloaded ones (externalIndex.ts), loaded (downloaded the first time)
+   *  only when on, TheSession's among them; `sourceOrder` — the indexes'
+   *  sources in the order that wins ties. */
+  | { type: 'init'; sampleRate: number; hopS?: number; tempo?: boolean; cards: boolean; indexes: ExternalIndexDescriptor[]; sourceOrder: string[] }
   /** The user's tune cards (cardIndex.ts), once the page has gathered them. */
   | { type: 'cards'; tunes: CardIndexTune[] }
   | { type: 'worklet-port'; port: MessagePort }
@@ -241,6 +242,21 @@ const cardsReceived = new Promise<CardIndexTune[]>(resolve => {
  *  not a thousand. */
 const PROGRESS_EVERY_MS = 150;
 
+/** abc2midi (abcContour.ts), fetched and compiled once, the first time a
+ *  contour has to be made: a card's version new since the last recognition, or
+ *  a downloaded index's setting its file gave none for. */
+let abc2midiModule: Promise<WebAssembly.Module> | null = null;
+const abc2midi = (): Promise<WebAssembly.Module> =>
+  (abc2midiModule ??= fetch(new URL('../../../vendor/abc2midi/abc2midi.wasm', import.meta.url))
+    .then(res => res.arrayBuffer()).then(bytes => WebAssembly.compile(bytes)));
+
+/** The contours a downloaded index leaves out, made as FolkFriend's builder
+ *  makes TheSession's (indexStore.ts). */
+const indexContours: ContourMaker = async () => {
+  const module = await abc2midi();
+  return s => abcContour(module, builderAbc(s));
+};
+
 /** The cards' versions into the loaded index (abc emptied like TheSession's).
  *  Only versions not converted before go through abc2midi — the module is not
  *  even fetched when there are none — and the contour cache keeps exactly the
@@ -248,19 +264,18 @@ const PROGRESS_EVERY_MS = 150;
 async function mergeCardIndex(indexData: { settings: Record<string, unknown>; aliases: Record<string, string[]> }, tunes: CardIndexTune[]): Promise<void> {
   if (!tunes.length) return;
   const cached = (await kvGet<Record<string, string>>(KV_CARD_CONTOURS).catch(() => undefined)) ?? {};
-  let abc2midi: WebAssembly.Module | null = null;
+  let module: WebAssembly.Module | null = null;
   // Every version not in the cache: buildCardIndex converts each of them.
   const total = tunes.reduce((n, t) => n + t.versions.filter(v => !(abcVersionHash(v.abc) in cached)).length, 0);
   const missing = total > 0;
   if (missing) {
     post({ type: 'init-progress', progress: { phase: 'contours', done: 0, total } });
-    const res = await fetch(new URL('../../../vendor/abc2midi/abc2midi.wasm', import.meta.url));
-    abc2midi = await WebAssembly.compile(await res.arrayBuffer());
+    module = await abc2midi();
   }
   let done = 0;
   let saidAt = Date.now();
   const built = buildCardIndex(tunes, cached, abc => {
-    const contour = abc2midi ? abcContour(abc2midi, abc) : null;
+    const contour = module ? abcContour(module, abc) : null;
     done++;
     // Posted from inside a synchronous loop: delivered all the same, the page
     // is not the one busy.
@@ -279,7 +294,7 @@ async function mergeCardIndex(indexData: { settings: Record<string, unknown>; al
   }
 }
 
-async function handleInit(sr: number, hop: number | undefined, tempo: boolean | undefined, theSession: boolean, sourceOrder: string[]): Promise<void> {
+async function handleInit(sr: number, hop: number | undefined, tempo: boolean | undefined, indexes: ExternalIndexDescriptor[], sourceOrder: string[]): Promise<void> {
   sampleRate = sr;
   hopS = hop ?? ANALYSIS_HOP_S;
   // the decoder's analysis in WebAssembly where it loads (else in TypeScript)
@@ -304,18 +319,19 @@ async function handleInit(sr: number, hop: number | undefined, tempo: boolean | 
     resetTempo();
   }
 
-  // TheSession's index only when it is searched — off, it is not even
-  // downloaded; the cards' versions merged into whatever is. Its ids prefixed
-  // with its own (indexedId.ts), as every index's are once merged. Each setting
-  // says which index it comes from, so that the engine can be told their order;
-  // the cards' own say so already (buildCardIndex). Not when no order is given
-  // (the TheSession widget): nothing would read it.
-  const indexData: Parameters<typeof mergeCardIndex>[0] = theSession
-    ? prefixedTheSessionIndex(
-      (await loadTuneIndex(progress => post({ type: 'init-progress', progress }))).indexData,
-      sourceOrder.length ? THESESSION_INDEX : undefined,
-    )
-    : { settings: {}, aliases: {} };
+  // The downloaded indexes searched — one off is not even downloaded — one
+  // after the other, then the cards' versions merged into them. Each one's ids
+  // prefixed with its own (indexedId.ts). Each setting says which index it
+  // comes from, so that the engine can be told their order; the cards' own say
+  // so already (buildCardIndex). Not when no order is given (the TheSession
+  // widget): nothing would read it.
+  const indexData: Parameters<typeof mergeCardIndex>[0] = { settings: {}, aliases: {} };
+  for (const d of indexes) {
+    const loaded = await loadExternalIndex(d, progress => post({ type: 'init-progress', progress }), indexContours);
+    const merged = prefixedIndex(loaded.indexData, d.id, sourceOrder.length ? d.id : undefined);
+    Object.assign(indexData.settings, merged.settings);
+    Object.assign(indexData.aliases, merged.aliases);
+  }
   // Nothing of its own to say while it waits: the page's count of the cards
   // read is what the line then says (recognitionClient.ts).
   if (!cardsArrived) post({ type: 'cards-wait' });
@@ -485,7 +501,7 @@ function onRequest(e: MessageEvent<FFWorkerRequest>): void {
     switch (msg.type) {
       case 'init':
         if (!msg.cards) receiveCards([]);
-        void handleInit(msg.sampleRate, msg.hopS, msg.tempo, msg.theSession, msg.sourceOrder)
+        void handleInit(msg.sampleRate, msg.hopS, msg.tempo, msg.indexes, msg.sourceOrder)
           .catch(err => post({ type: 'error', message: String(err), network: networkKindOf(err) }));
         break;
       case 'cards':

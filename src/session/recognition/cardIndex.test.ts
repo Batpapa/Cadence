@@ -27,8 +27,8 @@ describe('card ids', () => {
 
 describe('buildCardIndex', () => {
   const tunes: CardIndexTune[] = [
-    { guid: 'own', theSessionTuneId: null, name: 'My Reel', versions: [version('A'), version('B')] },
-    { guid: 'ts', theSessionTuneId: 'thesession:7', name: 'The Kesh', versions: [version('C')] },
+    { guid: 'own', indexTuneId: null, name: 'My Reel', versions: [version('A'), version('B')] },
+    { guid: 'ts', indexTuneId: 'thesession:7', name: 'The Kesh', versions: [version('C')] },
   ];
   const contourOf = (abc: string) => (abc === 'B' ? null : `contour-${abc}`);
 
@@ -54,7 +54,7 @@ describe('buildCardIndex', () => {
   });
 
   it('names no tune whose versions all gave nothing', () => {
-    const { settings, aliases } = buildCardIndex([{ guid: 'x', theSessionTuneId: null, name: 'X', versions: [version('B')] }], {}, contourOf);
+    const { settings, aliases } = buildCardIndex([{ guid: 'x', indexTuneId: null, name: 'X', versions: [version('B')] }], {}, contourOf);
     expect(settings).toEqual({});
     expect(aliases).toEqual({});
   });

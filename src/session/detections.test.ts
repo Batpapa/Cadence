@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findCardDetections, theSessionTuneId, cardsByExternalTuneId, cardOfTuneId, detectionTuneId, detectionsOnCards, notesInAnalysis, sessionsOf } from './detections';
+import { findCardDetections, indexTuneId, cardsByExternalTuneId, cardOfTuneId, detectionTuneId, detectionsOnCards, notesInAnalysis, sessionsOf } from './detections';
 import { findByExternalId } from '../services/theSessionService';
 import { TUNE_ANALYSER_MODULE_KEY, type Analysis, type Detection } from './model';
 import type { Card } from '../types';
@@ -30,17 +30,17 @@ function session(id: string, date: string | null, annotations: Detection[]): Ana
 
 const lib = (...s: Analysis[]) => Object.fromEntries(s.map(x => [x.id, x]));
 
-describe('theSessionTuneId', () => {
+describe('indexTuneId', () => {
   it('reads the tune id of a TheSession card: its external id itself', () => {
-    expect(theSessionTuneId(card('thesession:1197'))).toBe('thesession:1197');
+    expect(indexTuneId(card('thesession:1197'))).toBe('thesession:1197');
   });
 
-  // Only TheSession ids can ever match: the recogniser answers with those.
+  // Only a downloaded index's ids can ever match: the recogniser answers with those.
   it('answers null for anything else', () => {
-    expect(theSessionTuneId(card())).toBeNull();
-    expect(theSessionTuneId(card('irishtuneinfo:42'))).toBeNull();
-    expect(theSessionTuneId(card('thesession-set:1-2'))).toBeNull();
-    expect(theSessionTuneId(card('thesession:abc'))).toBeNull();
+    expect(indexTuneId(card())).toBeNull();
+    expect(indexTuneId(card('irishtuneinfo:42'))).toBeNull();
+    expect(indexTuneId(card('thesession-set:1-2'))).toBeNull();
+    expect(indexTuneId(card('thesession:'))).toBeNull();
   });
 });
 

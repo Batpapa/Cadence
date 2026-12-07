@@ -1,5 +1,6 @@
 import { t } from '../services/i18nService';
-import { CARD_INDEX, THESESSION_INDEX, indexOfId, localIdOf } from './recognition/indexedId';
+import { CARD_INDEX, indexOfId, localIdOf } from './recognition/indexedId';
+import { externalIndexOf } from './recognition/externalIndex';
 
 // ── A tune nothing names ─────────────────────────────────────────────────────
 // An index may have no name for a tune (2026-12-06: one from elsewhere), and a
@@ -10,9 +11,10 @@ import { CARD_INDEX, THESESSION_INDEX, indexOfId, localIdOf } from './recognitio
 
 export function unnamedTuneLabel(tuneId: string): string {
   const index = indexOfId(tuneId);
-  const label = index === THESESSION_INDEX ? t('sessions.indexes.thesession')
-    : index === CARD_INDEX ? t('sessions.indexes.cardsShort')
-    : index ?? '';
+  // A downloaded index by its descriptor's name; one this device does not
+  // know by its id.
+  const label = index === CARD_INDEX ? t('sessions.indexes.cardsShort')
+    : externalIndexOf(index)?.name ?? index ?? '';
   return t('sessions.indexes.unnamedTune', { index: label, id: localIdOf(tuneId) }).trim();
 }
 

@@ -14,7 +14,8 @@ import { useContextMenu } from '../../components/contextMenu';
 import { navigate, getContext } from '../../store';
 import { showDeckPickerModal } from '../../components/batchEdit';
 import { fetchTuneById, tuneResultToCard } from '../../services/theSessionService';
-import { theSessionNumberOf } from '../recognition/indexedId';
+import { indexOfId, theSessionNumberOf } from '../recognition/indexedId';
+import { externalIndexOf, tuneLinkOf } from '../recognition/externalIndex';
 import type { TuneSort } from '../../types';
 import { matchesSearch } from '../../services/nameSearch';
 import { keyOffsetOf, type Analysis, type Detection } from '../model';
@@ -1206,15 +1207,16 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
                       >
                         {name}
                       </span>
-                    ) : theSessionNumberOf(row.tuneId) === null ? (
-                      // Not TheSession's — a card's own tune (cardIndex.ts) whose card is gone: nowhere to go.
+                    ) : tuneLinkOf(row.tuneId) === null ? (
+                      // A card's own tune (cardIndex.ts) whose card is gone, a set, or a
+                      // tune of an index that gives no link: nowhere to go.
                       <span class="text-sm text-muted name-wrap">{name}</span>
                     ) : (
                       // Muted, as in an analysis: no card yet.
                       <a
                         class={`text-sm ${hasLibrary() ? 'text-muted' : 'text-primary'} name-wrap ${selected.size === 0 ? 'cursor-pointer hover:text-accent transition-colors' : ''}`}
-                        title={t('sessions.viewOnTheSession')}
-                        href={`https://thesession.org/tunes/${theSessionNumberOf(row.tuneId)}`}
+                        title={t('sessions.viewOnIndex', { name: externalIndexOf(indexOfId(row.tuneId))!.name })}
+                        href={tuneLinkOf(row.tuneId)!}
                         target="_blank"
                         rel="noopener"
                         // preventDefault matters here and nowhere else: an <a>

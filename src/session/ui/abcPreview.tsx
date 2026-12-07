@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { getSettingAbcMeta, getSettingAbcMetaSync, onTuneIndexCached, type SettingAbcMeta } from '../recognition/indexStore';
 import { cardGuidOf, isCardId } from '../recognition/cardIndex';
 import { theSessionNumberOf } from '../recognition/indexedId';
+import { tuneLinkOf } from '../recognition/externalIndex';
 import { theSessionKeyToAbc, findSettingInScore } from '../../services/theSessionService';
 import { cardScoreIndex, decodeAbc, isAbcFile, isAbcLink, splitAbcTunes, buildHeardSetAbc, tunesetAbcFileName } from '../../services/abcService';
 import { fetchAbcLink, peekAbcLink } from '../../services/abcLink';
@@ -31,19 +32,21 @@ function toBase64(text: string): string {
   return btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 }
 
-/** A whole ABC tune for a setting of the recognition index. A card's version
+/** A whole ABC tune for a setting of a downloaded index. A card's version
  *  (cardIndex.ts) already is one: the tune as its file has it. */
 export function settingAbcText(name: string, settingId: string, meta: SettingAbcMeta): string {
   if (isCardId(settingId)) return meta.abc;
+  // The setting's page, when its index gives one (externalIndex.ts). For
+  // TheSession's, the same URL shape as theSessionService.ts's
+  // settingToAbcBlock — which a card's score is searched by (findSettingInScore).
+  const page = tuneLinkOf(meta.tune_id, settingId);
   return [
     'X: 1',
     `T: ${name}`,
-    // Same URL shape as theSessionService.ts's settingToAbcBlock — verified
-    // FolkFriend's settingId/tune_id are TheSession's own ids, not remapped.
-    `S: https://thesession.org/tunes/${theSessionNumberOf(meta.tune_id)}#setting${theSessionNumberOf(settingId)}`,
+    ...(page ? [`S: ${page}`] : []),
     `R: ${meta.dance}`,
     `M: ${meta.meter}`,
-    'L: 1/8',
+    `L: ${meta.unit ?? '1/8'}`,
     `K: ${theSessionKeyToAbc(meta.mode)}`,
     meta.abc.replace(/!/g, '\n'),
   ].join('\n');

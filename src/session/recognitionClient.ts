@@ -6,19 +6,22 @@ import type { TempoReading } from './liveTempo';
 import type { RecognitionSink } from './audio/sources';
 import { DEBUG_LIVE_AUDIO } from './sessionConfig';
 import type { CardIndexTune } from './recognition/cardIndex';
+import { BUILT_IN_INDEXES, type ExternalIndexDescriptor } from './recognition/externalIndex';
 
 // ── Main-thread wrapper around the FolkFriend recognition worker ──────────────
 // Implements RecognitionSink: PCM sources (mic worklet, decoded file) feed it
 // interchangeably — the worker only ever sees a stream of chunks.
 
-// The indexes a recognition searches (recognitionIndexes.ts): TheSession's and
-// the user's tune cards (cardIndex.ts), on or off, in the user's order.
-// Installed by the app (cardIndexSource.ts's installCardRecognition); a page
-// without cards — the standalone analyser, the TheSession widget — never
-// installs it and recognises from TheSession's index alone, as before.
+// The indexes a recognition searches (recognitionIndexes.ts): the user's tune
+// cards (cardIndex.ts) and the downloaded ones (externalIndex.ts), on or off,
+// in the user's order. Installed by the app (cardIndexSource.ts's
+// installCardRecognition); a page without cards — the standalone analyser,
+// the TheSession widget — never installs it and recognises from the built-in
+// indexes alone (TheSession's), as before.
 export interface RecognitionSources {
   cards: boolean;
-  theSession: boolean;
+  /** The downloaded indexes searched, in order. */
+  indexes: ExternalIndexDescriptor[];
   /** The indexes' sources in the order that wins ties among equal scores
    *  (set_source_order). */
   sourceOrder: string[];
@@ -149,7 +152,7 @@ export class RecognitionClient implements RecognitionSink {
     const sources = recognitionSources?.() ?? null;
     this.send({
       type: 'init', sampleRate, hopS: options.hopS, tempo: options.tempo,
-      cards: sources?.cards ?? false, theSession: sources?.theSession ?? true, sourceOrder: sources?.sourceOrder ?? [],
+      cards: sources?.cards ?? false, indexes: sources?.indexes ?? [...BUILT_IN_INDEXES], sourceOrder: sources?.sourceOrder ?? [],
     });
     if (sources?.cards) {
       // On a line of its own beside the worker's step (the user, 2026-11-16):

@@ -1,7 +1,7 @@
 import type { Card } from '../types';
 import { analyserModuleOf, type Analysis, type Detection } from './model';
 import { cardGuidOf, cardTuneId } from './recognition/cardIndex';
-import { theSessionNumberOf } from './recognition/indexedId';
+import { indexedTuneIdOf } from './recognition/externalIndex';
 
 // ── "Detected in": the sessions where a card's tune was recognised ────────────
 // The third twin of cardRefService's findBacklinks/findSetsContaining, and for
@@ -27,19 +27,20 @@ export interface CardDetectionGroup {
   detections: Detection[];
 }
 
-/** The tune id a detection of TheSession's tune carries, for a card that is
- *  one — its `externalId` itself, "thesession:55" (recognition/indexedId.ts) —
- *  or null when it is not. Since 2026-11-16 a tune card with an ABC is
- *  recognised too, under its own id (detectionTuneId below, cardIndex.ts). */
-export function theSessionTuneId(card: Card): string | null {
-  return theSessionNumberOf(card.externalId) !== null ? card.externalId! : null;
+/** The tune id a detection of a downloaded index's tune carries, for a card
+ *  that is one — its `externalId` itself, "thesession:55"
+ *  (recognition/externalIndex.ts) — or null when it is not. Since 2026-11-16 a
+ *  tune card with an ABC is recognised too, under its own id (detectionTuneId
+ *  below, cardIndex.ts). */
+export function indexTuneId(card: Card): string | null {
+  return indexedTuneIdOf(card.externalId);
 }
 
 /** The tune id a detection of this card carries: TheSession's when the card is
  *  a TheSession tune, else the card's own, `card:<guid>` — what the recogniser
  *  names a tune card by when it found it from the card's ABC (cardIndex.ts). */
 export function detectionTuneId(card: Card): string {
-  return theSessionTuneId(card) ?? cardTuneId(card.guid);
+  return indexTuneId(card) ?? cardTuneId(card.guid);
 }
 
 /** The card a detection's tune id names: by its guid for a card's own tune
@@ -84,7 +85,7 @@ export function findCardDetections(card: Card, sessions: Record<string, Analysis
   // Its TheSession tune, and its own tune id (cardIndex.ts): a card linked to
   // TheSession after it had been recognised from its ABC has detections of both.
   const tuneIds = new Set([cardTuneId(card.guid)]);
-  const theSession = theSessionTuneId(card);
+  const theSession = indexTuneId(card);
   if (theSession !== null) tuneIds.add(theSession);
 
   const groups: CardDetectionGroup[] = [];

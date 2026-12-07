@@ -5,7 +5,7 @@ import init, { FolkFriendWASM } from '../../../vendor/folkfriend/folkfriend.js';
 import { configureForQuery, TuneQuery } from './folkfriendQuery';
 import { TranscriptorEngine } from './transcriptorEngine';
 import { PlayedPitch } from './playedPitch';
-import { prefixedTheSessionIndex } from './indexStore';
+import { prefixedIndex } from './indexStore';
 
 // The recognition engine end to end, in Node, as the worker drives it: FolkFriend's module and
 // query, an index of the sample settings (test-fixtures/abc-contour-index-sample.json), a window
@@ -98,7 +98,7 @@ describe('a merged index, prefixed ids', () => {
     raw.settings['20'] = { ...raw.settings['1']!, tune_id: '1' };
     ff = new FolkFriendWASM();
     configureForQuery(ff);
-    ff.load_index_from_json_obj(prefixedTheSessionIndex(raw));
+    ff.load_index_from_json_obj(prefixedIndex(raw, 'thesession'));
     const pp = new PlayedPitch(t => {
       const list = JSON.parse(ff.settings_from_tune_id(t)) as Array<[string, { contour: string }]> | { error: string };
       return Array.isArray(list) ? list.map(([id, s]) => [id, s.contour] as [string, string]) : [];

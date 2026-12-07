@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { recognitionIndexesOf, recognitionPlan, storedRecognitionIndexes } from './recognitionIndexes';
 import { TUNE_ANALYSER_MODULE_KEY } from '../model';
+import { THESESSION_INDEX_DESCRIPTOR } from './externalIndex';
 
 const user = (recognitionIndexes?: { id: string; on: boolean }[]) =>
   ({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {}, ...(recognitionIndexes ? { recognitionIndexes } : {}) } } });
@@ -48,11 +49,11 @@ describe('storedRecognitionIndexes', () => {
 
 describe('recognitionPlan', () => {
   it('loads what is on, and orders the sources as the list does', () => {
-    expect(recognitionPlan([{ id: 'card', on: true }, { id: 'thesession', on: true }]))
-      .toEqual({ cards: true, theSession: true, sourceOrder: ['card', 'thesession'] });
-    expect(recognitionPlan([{ id: 'thesession', on: true }, { id: 'card', on: true }]))
-      .toEqual({ cards: true, theSession: true, sourceOrder: ['thesession', 'card'] });
-    expect(recognitionPlan([{ id: 'thesession', on: false }, { id: 'card', on: true }]))
-      .toEqual({ cards: true, theSession: false, sourceOrder: ['card'] });
+    expect(recognitionPlan([{ id: 'card', on: true }, { id: 'thesession', on: true }], {}))
+      .toEqual({ cards: true, indexes: [THESESSION_INDEX_DESCRIPTOR], sourceOrder: ['card', 'thesession'] });
+    expect(recognitionPlan([{ id: 'thesession', on: true }, { id: 'card', on: true }], {}))
+      .toEqual({ cards: true, indexes: [THESESSION_INDEX_DESCRIPTOR], sourceOrder: ['thesession', 'card'] });
+    expect(recognitionPlan([{ id: 'thesession', on: false }, { id: 'card', on: true }], {}))
+      .toEqual({ cards: true, indexes: [], sourceOrder: ['card'] });
   });
 });

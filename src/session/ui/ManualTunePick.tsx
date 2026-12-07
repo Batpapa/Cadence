@@ -9,6 +9,8 @@ import { hasLibrary } from '../../services/pageMode';
 import { detectionTuneId } from '../detections';
 import { cardScoreSettingId } from '../recognition/cardIndex';
 import { CARD_INDEX, THESESSION_INDEX, theSessionId, theSessionNumberOf } from '../recognition/indexedId';
+import { externalIndexOf } from '../recognition/externalIndex';
+import { indexTunes } from '../recognition/indexStore';
 import { recognitionIndexesOf, type RecognitionIndexId } from '../recognition/recognitionIndexes';
 import { tuneName } from './tuneNames';
 import type { Card } from '../../types';
@@ -72,7 +74,7 @@ interface TuneFactsLine {
 }
 
 const factsText = (f: TuneFactsLine): string =>
-  [f.type, f.key, t(SOURCE_LABEL[f.source])].filter(Boolean).join(' · ');
+  [f.type, f.key, sourceLabel(f.source)].filter(Boolean).join(' · ');
 
 interface Suggestion extends TuneFactsLine {
   tuneId: string;
@@ -80,22 +82,48 @@ interface Suggestion extends TuneFactsLine {
   via?: string;
   /** Set on a card's suggestion. */
   card?: Card;
+  /** Set on the suggestion of an index added from a link: the identity it
+   *  gives the detection, its first setting (indexStore.ts's indexTunes). */
+  pick?: DetectionAlternate;
 }
 
 /** At most this many cards among the suggestions. */
 const MAX_CARD_SUGGESTIONS = 8;
 
-/** Each index's word on a suggestion. */
-const SOURCE_LABEL: Record<RecognitionIndexId, string> = {
-  [CARD_INDEX]: 'sessions.tunePick.source.cards',
-  [THESESSION_INDEX]: 'sessions.tunePick.source.thesession',
-};
+/** Each index's word on a suggestion: "Card", or a downloaded index's name
+ *  (externalIndex.ts). */
+const sourceLabel = (id: RecognitionIndexId): string =>
+  id === CARD_INDEX ? t('sessions.tunePick.source.cards') : externalIndexOf(id)?.name ?? id;
 
 /** The indexes a lookup searches, in the analyser's order: one switched off
- *  there is not offered here either. A page without a library has no cards. */
+ *  there is not offered here either. A page without a library has no cards.
+ *  TheSession's is searched through its own name index and site; an index
+ *  added from a link, by the names in the copy this device keeps (2026-12-07)
+ *  — none before a recognition has downloaded it. */
 function lookupOrder(): RecognitionIndexId[] {
   if (!hasLibrary()) return [THESESSION_INDEX];
-  return recognitionIndexesOf(getContext().user).filter(c => c.on).map(c => c.id);
+  return recognitionIndexesOf(getContext().user)
+    .filter(c => c.on && (c.id === CARD_INDEX || externalIndexOf(c.id) !== undefined)).map(c => c.id);
+}
+
+/** At most this many tunes of an added index among the suggestions. */
+const MAX_INDEX_SUGGESTIONS = 8;
+
+/** The tunes of an index added from a link a query names (by name or alias),
+ *  best first, under the name their detection will show (a card's, when one
+ *  is that tune). */
+async function indexSuggestions(id: RecognitionIndexId, query: string): Promise<Suggestion[]> {
+  const d = externalIndexOf(id);
+  if (!d) return [];
+  return rankByRelevance(await indexTunes(d), query).slice(0, MAX_INDEX_SUGGESTIONS).map(({ item, via }) => {
+    const name = tuneName({ tuneId: item.tuneId, title: item.name }).text;
+    const shownVia = via ?? (name === item.name ? undefined : item.name);
+    return {
+      tuneId: item.tuneId, name, type: item.dance, ...(item.mode ? { key: item.mode } : {}), source: id,
+      ...(shownVia !== undefined ? { via: shownVia } : {}),
+      pick: { tuneId: item.tuneId, settingId: item.settingId, title: item.name, dance: item.dance, meter: item.meter, meanScore: 0 },
+    };
+  });
 }
 
 const tuneCards = (): Card[] => Object.values(getContext().user.cards).filter(isTune);
@@ -210,6 +238,15 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
     });
   };
 
+  /** A tune of an index added from a link picked: resolved at once, at the
+   *  setting its suggestion carries. */
+  const reportPick = (facts: TuneFactsLine & { name: string }, pick: DetectionAlternate) => {
+    latest.cancel();
+    setPending({ name: facts.name, type: facts.type, ...(facts.key ? { key: facts.key } : {}), source: facts.source });
+    setStatus('');
+    onResolved(pick);
+  };
+
   /** A card picked: resolved at once. Its version is the card's score as it
    *  is (cardScoreSettingId), whichever ABC it holds when it is shown. */
   const reportCard = (card: Card) => {
@@ -300,6 +337,13 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
        *  come first, after TheSession's results otherwise. */
       const show = () => { const all = mergeSuggestions(order, lists); setSuggestions(all); return all.length; };
       if (order.includes(CARD_INDEX)) lists.set(CARD_INDEX, cardSuggestions(q));
+      // The indexes added from a link: off this device's copies, at once.
+      for (const id of order) {
+        if (id === CARD_INDEX || id === THESESSION_INDEX) continue;
+        const found = await indexSuggestions(id, q);
+        if (!fresh()) return;
+        lists.set(id, found);
+      }
       if (!order.includes(THESESSION_INDEX)) {
         setStatus(show() ? '' : t('theSession.noResults'));
         return;
@@ -333,6 +377,7 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
     setValue(tune.name);
     setSuggestions([]);
     if (tune.card) reportCard(tune.card);
+    else if (tune.pick) reportPick(tune, tune.pick);
     else void resolve(theSessionNumberOf(tune.tuneId)!);
   };
 

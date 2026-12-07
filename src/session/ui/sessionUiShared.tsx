@@ -161,19 +161,20 @@ export function indexProgressText(steps: IndexProgress[]): string {
 function indexStepText(p: IndexProgress): string {
   if (p.phase === 'engine') return t('sessions.initializing');
   if (p.phase === 'merging') return t('sessions.indexesIntoEngine');
-  const of = (id: 'cards' | 'thesession', step: string) =>
-    t('sessions.indexStep', { name: t(id === 'cards' ? 'sessions.indexes.cardsShort' : 'sessions.indexes.thesession'), step });
-  if (p.phase === 'cards') return of('cards', t('sessions.indexStep.reading', { done: p.done, total: p.total }));
-  if (p.phase === 'contours') return of('cards', t('sessions.indexStep.indexing', { done: p.done, total: p.total }));
+  const of = (name: string, step: string) => t('sessions.indexStep', { name, step });
+  const cards = t('sessions.indexes.cardsShort');
+  if (p.phase === 'cards') return of(cards, t('sessions.indexStep.reading', { done: p.done, total: p.total }));
+  if (p.phase === 'contours') return of(p.index ?? cards, t('sessions.indexStep.indexing', { done: p.done, total: p.total }));
+  // A downloaded index, by the name its descriptor gives (externalIndex.ts).
   if (p.phase === 'downloading') {
     // No "/ N MB" total — see fetchIndex's doc in indexStore.ts for why the
     // download's Content-Length header can't be trusted as a decompressed
     // total (it isn't one).
     const mb = (p.loadedBytes / 1048576).toFixed(1);
-    return of('thesession', t('sessions.indexStep.downloading', { mb }));
+    return of(p.index, t('sessions.indexStep.downloading', { mb }));
   }
-  if (p.phase === 'loading') return of('thesession', t('sessions.indexStep.loading'));
-  return of('thesession', t('sessions.indexStep.processing'));
+  if (p.phase === 'loading') return of(p.index, t('sessions.indexStep.loading'));
+  return of(p.index, t('sessions.indexStep.processing'));
 }
 
 export function fmtEta(etaS: number): string {

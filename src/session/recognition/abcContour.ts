@@ -62,8 +62,10 @@ export function abcToMidi(abc2midi: WebAssembly.Module, abc: string): Uint8Array
  *  (`generate_midi_contour`). `L:1/8` since 2024-10-07 — TheSession writes
  *  every tune in quavers, and without it abc2midi takes 2/4 tunes in
  *  semiquavers, every polka twice too short. */
-export function builderAbc(setting: { abc: string; meter: string; mode: string }): string {
-  const header = ['X:1', 'T:', `M:${setting.meter.trim()}`, 'L:1/8', `K:${setting.mode.trim()}`];
+export function builderAbc(setting: { abc: string; meter: string; mode: string; unit?: string }): string {
+  // `unit`: an index from elsewhere may write its tunes in another note length
+  // (indexFile.ts); TheSession's say none.
+  const header = ['X:1', 'T:', `M:${setting.meter.trim()}`, `L:${setting.unit?.trim() || '1/8'}`, `K:${setting.mode.trim()}`];
   return header.concat(setting.abc.replace(/\\/g, '').replace(/\r/g, '').split('\n')).join('\n');
 }
 

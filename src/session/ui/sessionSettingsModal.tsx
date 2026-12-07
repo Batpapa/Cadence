@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { formatBytes } from '../../utils';
 import { showModal, closeAllModals, renderModalBody, confirmModal, alertModal, MODAL_W } from '../../components/modal';
-import { IconButton, Switch } from '../../components/ui';
+import { IconButton, Switch, InlineStatus } from '../../components/ui';
 import {
   setSyncAudioByDefault, SYNC_AUDIO_BY_DEFAULT,
   setAutoLiveBackup, AUTO_LIVE_BACKUP_BY_DEFAULT, reconcileSyncedAudio, analyserAudio,
@@ -24,9 +24,13 @@ import {
   TEMPLATE_FIELDS
 } from '../sessionNaming';
 import { fmtLongTime } from './sessionUiShared';
-import { HelpIcon, ChevronDownIcon } from '../../components/icons';
+import { HelpIcon, ChevronDownIcon, TrashIcon } from '../../components/icons';
 import { recognitionIndexesOf, storedRecognitionIndexes, type RecognitionIndexChoice } from '../recognition/recognitionIndexes';
 import { CARD_INDEX } from '../recognition/indexedId';
+import { BUILT_IN_INDEXES, externalIndexOf, userIndexesOf } from '../recognition/externalIndex';
+import { indexFileHeader, type IndexFileProblem } from '../recognition/indexFile';
+import { forgetExternalIndex } from '../recognition/indexStore';
+import { fetchWithin, effectiveStatus, readJson, HttpError, NetworkFailure } from '../../services/networkRequest';
 
 // Out of sessionModule.tsx since 2026-11-26.
 
@@ -114,6 +118,24 @@ function RecognitionIndexesBlock() {
   };
   const onCount = choices.filter(c => c.on).length;
   const label = t('sessions.indexes.title');
+  const added = userIndexesOf(appState.value);
+  /** An index added from a link, taken away: from the list, its switch, and
+   *  this device's copy. The analyses already made keep their detections, by
+   *  their titles. */
+  const remove = (id: string, name: string) => confirmModal(
+    t('sessions.indexes.remove.title'),
+    t('sessions.indexes.remove.message', { name }),
+    t('sessions.indexes.remove'),
+    () => {
+      const d = externalIndexOf(id);
+      void mutate(s => editAnalyserModule(s, m => {
+        m.externalIndexes = (m.externalIndexes ?? []).filter(e => e.id !== id);
+        if (!m.externalIndexes.length) delete m.externalIndexes;
+        m.recognitionIndexes = (m.recognitionIndexes ?? []).filter(e => e.id !== id);
+      }));
+      if (d) void forgetExternalIndex(d).catch(() => { /* a copy left: unread, and gone with the next one of that id */ });
+    },
+  );
   return (
     <div class="space-y-2">
       <div class="flex items-center gap-1.5">
@@ -127,7 +149,7 @@ function RecognitionIndexesBlock() {
       )}
       <div class="rounded-lg border border-border divide-y divide-border/50">
         {choices.map((c, i) => {
-          const name = t(c.id === CARD_INDEX ? 'sessions.indexes.cards' : 'sessions.indexes.thesession');
+          const name = c.id === CARD_INDEX ? t('sessions.indexes.cards') : externalIndexOf(c.id)?.name ?? c.id;
           return (
             <div key={c.id} class="flex items-center gap-1 px-3 py-1.5">
               <span class="text-xs text-dim w-4 shrink-0">{i + 1}</span>
@@ -138,6 +160,11 @@ function RecognitionIndexesBlock() {
               <IconButton label={t('sessions.indexes.down')} disabled={i === choices.length - 1} onClick={() => move(i, i + 1)}>
                 <ChevronDownIcon size={12} />
               </IconButton>
+              {added.some(d => d.id === c.id) && (
+                <IconButton label={t('sessions.indexes.remove')} class="hover:text-danger" onClick={() => remove(c.id, name)}>
+                  <TrashIcon size={12} />
+                </IconButton>
+              )}
               <span class={`shrink-0 flex ml-1 ${c.on && onCount === 1 ? 'opacity-50 pointer-events-none' : ''}`}>
                 <Switch
                   checked={c.on}
@@ -149,6 +176,79 @@ function RecognitionIndexesBlock() {
           );
         })}
       </div>
+      <AddIndexForm />
+    </div>
+  );
+}
+
+/** How long reading an index's file to add it may take, whole: a large one on
+ *  a slow line. The recognition downloads it again, with its own patience. */
+const ADD_INDEX_TIMEOUT_MS = 60_000;
+
+/** What is wrong with a file, in words — each key written out, so that the
+ *  check of the locales sees it (i18nKeys.test.ts). */
+const problemText = (p: IndexFileProblem): string =>
+  p === 'no_settings' ? t('sessions.indexes.add.problem.no_settings')
+    : p === 'bad_id' ? t('sessions.indexes.add.problem.bad_id')
+    : p === 'id_taken' ? t('sessions.indexes.add.problem.id_taken')
+    : t('sessions.indexes.add.problem.no_name');
+
+/** An index added from a link (2026-12-07): its file read once, to learn what
+ *  it says it is (indexFile.ts); added to the list, on, last. It is downloaded
+ *  — and its contours made, when it gives none — by the next recognition. */
+function AddIndexForm() {
+  const [url, setUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ text: string; tone: 'info' | 'success' | 'error' } | null>(null);
+  const add = async () => {
+    const link = url.trim();
+    if (!/^https?:\/\//.test(link)) { setStatus({ text: t('sessions.indexes.add.badUrl'), tone: 'error' }); return; }
+    setBusy(true);
+    setStatus({ text: t('sessions.indexes.add.reading'), tone: 'info' });
+    try {
+      const res = await fetchWithin(link, ADD_INDEX_TIMEOUT_MS);
+      if (!res.ok) throw new HttpError(effectiveStatus(res), `Index file: ${res.status}`);
+      let json: unknown;
+      try { json = await readJson(res); } catch (e) {
+        // A page rather than a file: here, most likely the address of the
+        // file's page (GitHub's, say) rather than of the file itself — not
+        // the network, as readJson takes it elsewhere.
+        if (e instanceof NetworkFailure && e.message === 'not_json') { setStatus({ text: t('sessions.indexes.add.problem.not_json'), tone: 'error' }); return; }
+        throw e;
+      }
+      const taken = [...BUILT_IN_INDEXES, ...userIndexesOf(appState.value)].map(d => d.id);
+      const header = indexFileHeader(json, taken, link);
+      if (typeof header === 'string') { setStatus({ text: problemText(header), tone: 'error' }); return; }
+      // Nothing written to the order: an index it does not name yet comes
+      // last, on (recognitionIndexesOf).
+      await mutate(s => editAnalyserModule(s, m => {
+        m.externalIndexes = [...(m.externalIndexes ?? []), { ...header, url: link }];
+      }));
+      setUrl('');
+      setStatus({ text: t('sessions.indexes.add.done', { name: header.name }), tone: 'success' });
+    } catch (e) {
+      setStatus({ text: describeFailure(e, message => t('sessions.indexes.add.failed', { message })), tone: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="space-y-1.5">
+      <div class="flex gap-2">
+        <input
+          type="url"
+          class="input flex-1 min-w-0 text-sm"
+          placeholder={t('sessions.indexes.add.placeholder')}
+          value={url}
+          disabled={busy}
+          onInput={(e) => { setUrl((e.target as HTMLInputElement).value); setStatus(null); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && url.trim() && !busy) void add(); }}
+        />
+        <button type="button" class="btn-primary text-xs shrink-0" disabled={busy || !url.trim()} onClick={() => void add()}>
+          {t('sessions.indexes.add')}
+        </button>
+      </div>
+      {status && <InlineStatus tone={status.tone}>{status.text}</InlineStatus>}
     </div>
   );
 }

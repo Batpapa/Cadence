@@ -16,7 +16,7 @@ import { kvGet, kvSet } from '../db';
 import { isTune } from '../../services/cardTypeService';
 import { abcVersionHash, cardGuidOf, cardTuneId, cardVersionHashOf, type CardIndexTune, type CardIndexVersion } from './cardIndex';
 import { setCardSettingResolver, type SettingAbcMeta } from './indexStore';
-import { theSessionNumberOf } from './indexedId';
+import { indexedTuneIdOf } from './externalIndex';
 import { setRecognitionSources } from '../recognitionClient';
 import { recognitionIndexesOf, recognitionPlan } from './recognitionIndexes';
 import { sessionsOf } from '../detections';
@@ -151,10 +151,10 @@ function versionsOf(text: string, card: Card): CardIndexVersion[] {
   return out;
 }
 
-/** The TheSession tune a card is, as the merged index names it — its
- *  `externalId`, "thesession:N" (indexedId.ts) — else null. */
-function theSessionTuneOf(card: Card): string | null {
-  return theSessionNumberOf(card.externalId) !== null ? card.externalId! : null;
+/** The downloaded index's tune a card is — its `externalId`, "thesession:N"
+ *  (externalIndex.ts) — else null. */
+function indexTuneOf(card: Card): string | null {
+  return indexedTuneIdOf(card.externalId);
 }
 
 /** Every tune card's versions, for a recognition about to start. The reads go
@@ -192,14 +192,14 @@ export async function cardIndexTunes(
   // or a link is still recognised, with fewer versions.
   onUnreachable?.([...unreachable].filter(card => !byCard.get(card)?.length).length);
   return [...byCard].filter(([, versions]) => versions.length > 0)
-    .map(([card, versions]) => ({ guid: card.guid, theSessionTuneId: theSessionTuneOf(card), name: card.name, versions }));
+    .map(([card, versions]) => ({ guid: card.guid, indexTuneId: indexTuneOf(card), name: card.name, versions }));
 }
 
 function metaOf(abc: string, card: Card): SettingAbcMeta {
   const block = parseAbcBlock(abc);
   return {
     abc, meter: meterOf(block.meter), mode: abcKeyToMode(block.key), dance: danceOf(block.rhythm, card),
-    tune_id: theSessionTuneOf(card) ?? cardTuneId(card.guid),
+    tune_id: indexTuneOf(card) ?? cardTuneId(card.guid),
   };
 }
 
@@ -311,7 +311,7 @@ async function cardSettingMetaLoad(settingId: string, state: AppState): Promise<
 export function installCardRecognition(state: () => AppState): void {
   const cards = () => state().cards;
   setRecognitionSources(() => ({
-    ...recognitionPlan(recognitionIndexesOf(state())),
+    ...recognitionPlan(recognitionIndexesOf(state()), state()),
     gatherCards: (onRead, onUnreachable) => cardIndexTunes(cards(), onRead, onUnreachable),
   }));
   setCardSettingResolver({

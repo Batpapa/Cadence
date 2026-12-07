@@ -47,10 +47,11 @@ export interface CardIndexVersion {
 
 export interface CardIndexTune {
   guid: string;
-  /** The TheSession tune this card is, when it is one ("thesession:N", the
-   *  card's externalId): its versions join that tune. Null: the card is a tune
-   *  of its own, `card:<guid>`. */
-  theSessionTuneId: string | null;
+  /** The downloaded index's tune this card is, when it is one — the card's
+   *  externalId, "thesession:N" (externalIndex.ts's indexedTuneIdOf): its
+   *  versions join that tune. Null: the card is a tune of its own,
+   *  `card:<guid>`. */
+  indexTuneId: string | null;
   name: string;
   versions: CardIndexVersion[];
 }
@@ -114,7 +115,7 @@ export function buildCardIndex(
   const aliases: Record<string, string[]> = {};
   const contours: Record<string, string> = {};
   for (const tune of tunes) {
-    const tuneId = tune.theSessionTuneId ?? cardTuneId(tune.guid);
+    const tuneId = tune.indexTuneId ?? cardTuneId(tune.guid);
     let any = false;
     for (const v of tune.versions) {
       const hash = abcVersionHash(v.abc);

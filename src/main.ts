@@ -21,6 +21,7 @@ import { sessionRecordingSignal } from './session/ui/sessionStore';
 import { initSessionDbForUser, initAudioUploadRetry } from './session/db';
 import { initAudioDownloads } from './session/audioDownloads';
 import { installCardRecognition } from './session/recognition/cardIndexSource';
+import { installUserIndexes } from './session/recognition/externalIndex';
 import { initAttachmentDbForUser } from './services/attachmentDb';
 import { initTranscriptionDbForUser } from './transcription/audioDb';
 import { transcriptionAudio, transcriptionDownloads } from './transcription/audioSync';
@@ -511,6 +512,9 @@ function finishBoot(root: HTMLElement): void {
   // answer, and left a card's score — a version carried by a received
   // analysis included — greyed out for good.
   installCardRecognition(() => appState.value);
+  // …and the indexes the user added from a link (externalIndex.ts), for the
+  // same reason: their links, names and scores are read as the page draws.
+  installUserIndexes(() => appState.value);
   mountApp(root);
   markNativeBundleReady();
   registerCommandPalette(getContext);

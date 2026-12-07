@@ -7,7 +7,8 @@ import { HeartIcon, HourglassIcon, ChevronDownIcon, PencilIcon, TrashIcon, Check
 import { RatingLabel } from '../../components/ratingLabel';
 import { showDetectionNotesModal, NotesShown } from './AnalysisNotesModal';
 import { IconButton } from '../../components/ui';
-import { theSessionNumberOf } from '../recognition/indexedId';
+import { indexOfId } from '../recognition/indexedId';
+import { externalIndexOf, tuneLinkOf } from '../recognition/externalIndex';
 import { hasLibrary } from '../../services/pageMode';
 import { AbcPreview, TuneFacts } from './abcPreview';
 import { PlayDisc, playFromTitle, detectionAudioSync } from './PassRow';
@@ -495,16 +496,15 @@ function NavigableName({ title, tuneId, settingId, knownCardId, onOpenCard, layo
     return <span class={cls} title={t('sessions.openCard')} onClick={() => onOpenCard?.(knownCardId)}>{label}</span>;
   }
   // Not TheSession's — a card's own tune (cardIndex.ts) whose card is gone:
-  // no page to send it to.
-  const tune = theSessionNumberOf(tuneId);
-  if (tune === null) return <span class={`${size} text-muted`}>{label}</span>;
-  // A card's version of it has no setting there: the tune's page.
-  const setting = theSessionNumberOf(settingId);
+  // no page to send it to — nor a tune of an index that gives no link. The
+  // setting's page when it is the index's own (externalIndex.ts).
+  const href = tuneLinkOf(tuneId, settingId);
+  if (href === null) return <span class={`${size} text-muted`}>{label}</span>;
   return (
     <a
       class={cls}
-      title={t('sessions.viewOnTheSession')}
-      href={`https://thesession.org/tunes/${tune}${setting === null ? '' : `#setting${setting}`}`}
+      title={t('sessions.viewOnIndex', { name: externalIndexOf(indexOfId(tuneId))!.name })}
+      href={href}
       target="_blank"
       rel="noopener"
     >

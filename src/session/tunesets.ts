@@ -1,7 +1,7 @@
 import type { Card } from '../types';
 import { resolveCardRef } from '../services/cardRefService';
 import { isTuneset } from '../services/cardTypeService';
-import { detectionTuneId, theSessionTuneId } from './detections';
+import { detectionTuneId, indexTuneId } from './detections';
 import { cardTuneId } from './recognition/cardIndex';
 import { chainsOf } from './ui/timelineModel';
 import type { Analysis, Detection, TunesetRecord } from './model';
@@ -124,7 +124,7 @@ export function cardsByTuneId(cards: Record<string, Card>): Map<string, Card> {
   for (const card of Object.values(cards)) {
     const own = cardTuneId(card.guid);
     if (!out.has(own)) out.set(own, card);
-    const id = theSessionTuneId(card);
+    const id = indexTuneId(card);
     if (id !== null && !out.has(id)) out.set(id, card);
   }
   return out;

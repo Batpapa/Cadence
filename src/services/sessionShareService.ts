@@ -1,4 +1,4 @@
-import type { Analysis } from '../session/model';
+import type { Analysis, CarriedIndexSetting } from '../session/model';
 import { generateId } from '../utils';
 import { base64ToBlob, downloadCadenceFile } from './fileTransfer';
 import { uploadShare, downloadShareBlob, type ShareUploadResult, type UploadShareOptions } from './shareService';
@@ -6,6 +6,8 @@ import { saveSessionMeta, saveSessionAudio } from '../session/db';
 import { keepRecordings } from '../session/keepRecordings';
 import { buildZipBlob, readZipBlob, isZipBlob, zipSize, audioExtension, type ZipBlobEntry } from './zip';
 import { isCardId } from '../session/recognition/cardIndex';
+import { indexOfId } from '../session/recognition/indexedId';
+import { BUILT_IN_INDEXES, externalIndexOf } from '../session/recognition/externalIndex';
 import { convertAnalysis } from '../session/analysisIds';
 import { getSettingAbcMeta } from '../session/recognition/indexStore';
 
@@ -151,20 +153,48 @@ export async function importAnalysis(
  *  packageSize does not count these few kilobytes. */
 async function withCardVersions(session: Analysis): Promise<Analysis> {
   const ids = new Set<string>();
+  const fromIndexes = new Set<string>();
   for (const d of session.annotations ?? []) {
     for (const a of [d, d.viterbiPick, ...d.alternates, ...(d.manualAlternates ?? [])]) {
-      if (a?.settingId && isCardId(a.settingId)) ids.add(a.settingId);
+      if (!a?.settingId) continue;
+      if (isCardId(a.settingId)) ids.add(a.settingId);
+      else if (isAddedIndex(indexOfId(a.settingId))) fromIndexes.add(a.settingId);
     }
   }
-  if (ids.size === 0) return session;
+  if (ids.size === 0 && fromIndexes.size === 0) return session;
   const versions: Record<string, string> = { ...(session.cardVersions ?? {}) };
   for (const id of ids) {
     if (versions[id]) continue;
     const meta = await getSettingAbcMeta(id).catch(() => null);
     if (meta?.abc) versions[id] = meta.abc;
   }
-  return Object.keys(versions).length ? { ...session, cardVersions: versions } : session;
+  // The versions of indexes added from a link (2026-12-07), and those indexes'
+  // name and pages: whoever receives it may not have them (Analysis.indexVersions).
+  const indexVersions: Record<string, CarriedIndexSetting> = { ...(session.indexVersions ?? {}) };
+  for (const id of fromIndexes) {
+    if (indexVersions[id]) continue;
+    const meta = await getSettingAbcMeta(id).catch(() => null);
+    if (meta?.abc) indexVersions[id] = { tune_id: meta.tune_id, abc: meta.abc, meter: meta.meter, mode: meta.mode, dance: meta.dance, ...(meta.unit ? { unit: meta.unit } : {}) };
+  }
+  const indexes = new Map((session.indexes ?? []).map(e => [e.id, e]));
+  for (const id of Object.keys(indexVersions)) {
+    const index = indexOfId(id);
+    const d = externalIndexOf(index);
+    if (index && d && !indexes.has(index)) {
+      indexes.set(index, { id: d.id, name: d.name, url: d.url, ...(d.tuneUrl ? { tuneUrl: d.tuneUrl } : {}), ...(d.settingUrl ? { settingUrl: d.settingUrl } : {}) });
+    }
+  }
+  return {
+    ...session,
+    ...(Object.keys(versions).length ? { cardVersions: versions } : {}),
+    ...(Object.keys(indexVersions).length ? { indexVersions, indexes: [...indexes.values()] } : {}),
+  };
 }
+
+/** An index added from a link — or one a received analysis named: not a
+ *  built-in one, which every user has. */
+const isAddedIndex = (index: string | null): boolean =>
+  index !== null && externalIndexOf(index) !== undefined && !BUILT_IN_INDEXES.some(d => d.id === index);
 
 export async function shareSession(
   session: Analysis, audioBlob: Blob | null, options?: UploadShareOptions,

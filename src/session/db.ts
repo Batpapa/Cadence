@@ -523,6 +523,10 @@ export async function kvSet(key: string, value: unknown): Promise<void> {
   await (await sharedDb()).put(KV_STORE, value, key);
 }
 
+export async function kvDelete(key: string): Promise<void> {
+  await (await sharedDb()).delete(KV_STORE, key);
+}
+
 // ── Recorded sessions (metadata — lives on AppState, see module doc) ──────────
 
 async function moduleData(): Promise<TuneAnalyserModuleData> {
