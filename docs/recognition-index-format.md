@@ -13,6 +13,20 @@ At a stable address that returns **the file itself**, not a web page about it: o
 address (`https://raw.githubusercontent.com/…`), or GitHub Pages. The server must allow the file to be
 read from another site (CORS): GitHub's raw files and GitHub Pages do.
 
+**On Google Drive**, too: share the file with *Anyone with the link* and give Cadence its share link
+(`https://drive.google.com/file/d/…/view?usp=sharing`, the *Copy link* of Drive's *Share*). Cadence
+reads the file through Drive's API, which needs no sign-in for a public file. Replacing the file's
+content in Drive (*Manage versions → Upload new version*) keeps its link; uploading a new file gives a
+new link, to be added again. A file not shared publicly is refused when the index is added, with that
+reason.
+
+| Host | Works | Note |
+|---|---|---|
+| GitHub, *Raw* address | yes | not the file's page on github.com |
+| GitHub Pages | yes | |
+| Google Drive, share link | yes | shared with *Anyone with the link*; `aliasesUrl` must be a share link too |
+| A server of one's own | if it allows CORS | `Access-Control-Allow-Origin: *` |
+
 Cadence downloads the index at the user's first analysis after adding it, keeps a copy on the device,
 and looks at the address again **once a day**, at the next analysis (a file that has not changed costs
 the server's "not modified").
@@ -25,7 +39,7 @@ the server's "not modified").
 | `name` | **yes** | The name shown in Cadence: in the settings, in the loading line, beside a tune ("Bal (Bédou)"). Can change. |
 | `settings` | **yes** | The versions of the tunes (below): an object, setting id → setting. At least one. |
 | `aliases` | no | The tunes' names: an object, tune id → list of names, **the first one shown**, the others searched too. A tune with no name is shown as "*name* n° *tune id*". |
-| `aliasesUrl` | no | A file of names apart from the index (below), absolute or relative to the index's address (`"aliases.json"`). Its names come after those of `aliases`, when there are both. |
+| `aliasesUrl` | no | A file of names apart from the index (below), absolute or relative to the index's address (`"aliases.json"`) — on Google Drive, its own share link (Drive has no "beside"). Its names come after those of `aliases`, when there are both. |
 | `tuneUrl` | no | A tune's page: `{tune}` is replaced by the tune id. Without it, no link. |
 | `settingUrl` | no | A version's page: `{tune}` and `{setting}` replaced. Without it, the tune's page (`tuneUrl`) is used. |
 
@@ -89,8 +103,9 @@ Everything it can say:
 ## When the address is refused
 
 When the index is added, Cadence reads the file once and says what is wrong: an address that is a
-web page rather than the file, a file with no `settings`, an `id` missing or not an identifier, an
-`id` already installed, a `name` missing.
+web page rather than the file, a file that is not JSON (an archive, a recording), a Google Drive file
+not shared publicly, a file with no `settings`, an `id` missing or not an identifier, an `id` already
+installed, a `name` missing, a relative `aliasesUrl` in a file kept on Google Drive.
 
 ## What Cadence does with it
 

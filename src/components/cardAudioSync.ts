@@ -1,8 +1,7 @@
 import type { Attachment, EmbedEntry, FileAttachment } from '../types';
 import type { AudioSyncBinding } from './viewerShared';
 import type { FollowAudio } from '../session/scoreFollowClient';
-import { isFileEmbed } from '../services/embedService';
-import { typeFromUrl } from '../services/remoteFile';
+import { isFileEmbed, linkFileType } from '../services/embedService';
 
 // ── A card's score, following one of its recordings ──────────────────────────
 // The score viewer's "Audio sync" for a card's own ABC (2026-10-31, the user;
@@ -65,7 +64,7 @@ function isSoundType(mime: string): boolean {
  *  (the user), and fails at decoding if it is no sound after all. */
 function isSoundLink(entry: EmbedEntry): boolean {
   if (!isFileEmbed(entry) || NOT_SOUND_NAME.test(entry.url.split(/[?#]/)[0]!)) return false;
-  const guess = typeFromUrl(entry.url);
+  const guess = linkFileType(entry);
   return guess === '' || isSoundType(guess);
 }
 

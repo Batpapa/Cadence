@@ -21,6 +21,8 @@
 // `id` and `name` required; the two links and `aliasesUrl` optional. TheSession's file has no
 // such header: its descriptor is built in.
 
+import { driveFileIdOf } from '../../services/driveLink';
+
 export interface IndexFileSetting {
   tune_id: string;
   meter: string;
@@ -53,7 +55,10 @@ export type IndexFileProblem =
   | 'bad_id'
   /** An `id` Cadence keeps for itself ("card", "set") or already installed. */
   | 'id_taken'
-  | 'no_name';
+  | 'no_name'
+  /** A relative `aliasesUrl` in a file kept on Google Drive: Drive has no
+   *  « beside » — each file has its own link (driveLink.ts). */
+  | 'drive_relative_aliases';
 
 /** Ids Cadence uses itself: the cards' index, and a set's key (tuneRanking.ts). */
 const RESERVED_IDS = new Set(['card', 'cards', 'set']);
@@ -96,7 +101,8 @@ export function indexFileData(json: unknown): IndexFileData | null {
 /** What a file says it is — for an index the user adds. `taken`: the ids
  *  already installed (TheSession's, the other added ones). `base`: the file's
  *  own address, which a relative `aliasesUrl` is read from ("aliases.json",
- *  beside it). */
+ *  beside it) — except on Google Drive, where it must be the names file's own
+ *  share link. */
 export function indexFileHeader(json: unknown, taken: readonly string[], base?: string): IndexFileHeader | IndexFileProblem {
   if (indexFileData(json) === null) return 'no_settings';
   const raw = json as Record<string, unknown>;
@@ -107,6 +113,9 @@ export function indexFileHeader(json: unknown, taken: readonly string[], base?: 
   if (!name) return 'no_name';
   const link = (v: unknown) => (typeof v === 'string' && /^https?:\/\//.test(v) ? v : undefined);
   const tuneUrl = link(raw['tuneUrl']), settingUrl = link(raw['settingUrl']);
+  // Resolved against a Drive share link, « aliases.json » would name the
+  // index file itself (…/file/d/<its id>/aliases.json), read again as names.
+  if (typeof raw['aliasesUrl'] === 'string' && !link(raw['aliasesUrl']) && base && driveFileIdOf(base)) return 'drive_relative_aliases';
   const relative = typeof raw['aliasesUrl'] === 'string' && base ? (() => { try { return new URL(raw['aliasesUrl'] as string, base).href; } catch { return undefined; } })() : undefined;
   const aliasesUrl = link(relative ?? raw['aliasesUrl']);
   return { id, name, ...(tuneUrl ? { tuneUrl } : {}), ...(settingUrl ? { settingUrl } : {}), ...(aliasesUrl ? { aliasesUrl } : {}) };

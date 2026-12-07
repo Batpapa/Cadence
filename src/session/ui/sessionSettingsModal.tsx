@@ -29,6 +29,7 @@ import { recognitionIndexesOf, storedRecognitionIndexes, type RecognitionIndexCh
 import { CARD_INDEX } from '../recognition/indexedId';
 import { BUILT_IN_INDEXES, externalIndexOf, userIndexesOf } from '../recognition/externalIndex';
 import { indexFileHeader, type IndexFileProblem } from '../recognition/indexFile';
+import { driveFileIdOf, readableUrl } from '../../services/driveLink';
 import { forgetExternalIndex } from '../recognition/indexStore';
 import { fetchWithin, effectiveStatus, readJson, HttpError, NetworkFailure } from '../../services/networkRequest';
 
@@ -191,6 +192,7 @@ const problemText = (p: IndexFileProblem): string =>
   p === 'no_settings' ? t('sessions.indexes.add.problem.no_settings')
     : p === 'bad_id' ? t('sessions.indexes.add.problem.bad_id')
     : p === 'id_taken' ? t('sessions.indexes.add.problem.id_taken')
+    : p === 'drive_relative_aliases' ? t('sessions.indexes.add.problem.drive_relative_aliases')
     : t('sessions.indexes.add.problem.no_name');
 
 /** An index added from a link (2026-12-07): its file read once, to learn what
@@ -206,14 +208,33 @@ function AddIndexForm() {
     setBusy(true);
     setStatus({ text: t('sessions.indexes.add.reading'), tone: 'info' });
     try {
-      const res = await fetchWithin(link, ADD_INDEX_TIMEOUT_MS);
+      // A public Google Drive link is read through Drive's API (driveLink.ts),
+      // which answers 404 for a file not shared publicly (or gone).
+      const res = await fetchWithin(readableUrl(link), ADD_INDEX_TIMEOUT_MS);
+      if (driveFileIdOf(link) && (res.status === 404 || res.status === 403)) { setStatus({ text: t('sessions.indexes.add.problem.drive_private'), tone: 'error' }); return; }
       if (!res.ok) throw new HttpError(effectiveStatus(res), `Index file: ${res.status}`);
+      // A file that says it is something else (a zip, a recording) is refused
+      // before its body is read: a Drive link to an 800 MB archive was read
+      // whole, then called « a page » (2026-12-07). JSON, text, a generic
+      // octet-stream or no type at all still go on to be parsed.
+      const type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+      if (type && !/json|^text\/|octet-stream/.test(type)) {
+        void res.body?.cancel().catch(() => undefined);
+        setStatus({ text: t('sessions.indexes.add.problem.not_index_file'), tone: 'error' });
+        return;
+      }
       let json: unknown;
       try { json = await readJson(res); } catch (e) {
         // A page rather than a file: here, most likely the address of the
         // file's page (GitHub's, say) rather than of the file itself — not
-        // the network, as readJson takes it elsewhere.
-        if (e instanceof NetworkFailure && e.message === 'not_json') { setStatus({ text: t('sessions.indexes.add.problem.not_json'), tone: 'error' }); return; }
+        // the network, as readJson takes it elsewhere. Only when it IS a page:
+        // a plain text file, or anything read through Drive's API (which
+        // serves the file, never a page), is a file that is not an index.
+        if (e instanceof NetworkFailure && e.message === 'not_json') {
+          const page = type === 'text/html' && !driveFileIdOf(link);
+          setStatus({ text: page ? t('sessions.indexes.add.problem.not_json') : t('sessions.indexes.add.problem.not_index_file'), tone: 'error' });
+          return;
+        }
         throw e;
       }
       const taken = [...BUILT_IN_INDEXES, ...userIndexesOf(appState.value)].map(d => d.id);

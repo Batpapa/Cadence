@@ -3,6 +3,7 @@ import { cardVersionHashOf, isCardId } from './cardIndex';
 import { indexOfId, indexedId, localIdOf } from './indexedId';
 import { carriedSettingOf, externalIndexOf, indexStorageKey, type ExternalIndexDescriptor } from './externalIndex';
 import { aliasesFileData, indexFileData, withAliases, type IndexFileSetting } from './indexFile';
+import { readableUrl } from '../../services/driveLink';
 import { HttpError, NetworkFailure, RequestTimeoutError } from '../../services/networkErrors';
 
 // ── A downloaded index: fetch + IndexedDB cache + ABC strip ──────────────────
@@ -86,7 +87,7 @@ async function fetchMeta(d: ExternalIndexDescriptor): Promise<IndexMeta | null> 
   if (!d.metaUrl) return null;
   const guard = stallGuard(INDEX_STALL_MS);
   try {
-    const res = await fetch(d.metaUrl, { signal: guard.signal });
+    const res = await fetch(readableUrl(d.metaUrl), { signal: guard.signal });
     if (!res.ok) return null;
     return await res.json() as IndexMeta;
   } catch {
@@ -100,7 +101,8 @@ async function fetchMeta(d: ExternalIndexDescriptor): Promise<IndexMeta | null> 
  *  kept without its names would keep them missing until its next refresh. */
 async function fetchAliases(url: string, guard: ReturnType<typeof stallGuard>): Promise<Record<string, string[]>> {
   guard.touch();
-  const res = await fetch(url, { signal: guard.signal });
+  // A Drive link read through Drive's API (driveLink.ts), as the index's.
+  const res = await fetch(readableUrl(url), { signal: guard.signal });
   if (!res.ok) throw new HttpError(res.status, `Tune names download failed: ${res.status}`);
   let json: unknown;
   try { json = await res.json(); } catch { throw new NetworkFailure('not_json'); }
@@ -122,7 +124,9 @@ async function fetchIndex(d: ExternalIndexDescriptor, onProgress?: (p: IndexProg
 }
 
 async function readIndex(d: ExternalIndexDescriptor, guard: ReturnType<typeof stallGuard>, onProgress?: (p: IndexProgress) => void, contours?: ContourMaker): Promise<TuneIndexData> {
-  const res = await fetch(d.url, { signal: guard.signal });
+  // A public Google Drive link read through Drive's API (driveLink.ts): Drive's
+  // own addresses cannot be read by a page.
+  const res = await fetch(readableUrl(d.url), { signal: guard.signal });
   if (!res.ok) throw new HttpError(res.status, `Tune index download failed (${d.id}): ${res.status}`);
   if (!res.body) throw new NetworkFailure(`Tune index download failed (${d.id}): no body`);
 

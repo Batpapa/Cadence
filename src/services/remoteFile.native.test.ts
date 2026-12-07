@@ -135,3 +135,22 @@ describe('remote files in the app (native HTTP)', () => {
     await expect(p).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
+
+describe('a Google Drive link in the app', () => {
+  // Read through the WebView's own fetch, not native HTTP: the API key admits
+  // Cadence's origins, and a native request shows none (driveLink.ts).
+  it('goes through fetch, never through native HTTP', async () => {
+    const ID = '1--C1FaXnyAlw5JfOZPhHPe--QLJDrLcP';
+    const fetchMock = vi.fn(async (url: string) => url.includes('fields=name')
+      ? Response.json({ name: 'reel.mp3' })
+      : new Response(MP3_HEAD, { status: 200, headers: { 'content-type': 'audio/mpeg' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      expect(await probeRemoteFile(`https://drive.google.com/file/d/${ID}/view`)).toEqual({ name: 'reel.mp3', mimeType: 'audio/mpeg' });
+      expect(nativeGet).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

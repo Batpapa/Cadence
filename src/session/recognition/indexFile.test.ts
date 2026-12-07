@@ -145,6 +145,30 @@ describe('names in a file of their own', () => {
     expect(header).toMatchObject({ aliasesUrl: 'https://example.org/data/aliases.json' });
   });
 
+  it('must be its own share link for an index kept on Google Drive', () => {
+    const base = 'https://drive.google.com/file/d/1--C1FaXnyAlw5JfOZPhHPe--QLJDrLcP/view?usp=sharing';
+    expect(indexFileHeader({ ...FILE, aliasesUrl: 'aliases.json' }, [], base)).toBe('drive_relative_aliases');
+    const own = 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456/view?usp=sharing';
+    expect(indexFileHeader({ ...FILE, aliasesUrl: own }, [], base)).toMatchObject({ aliasesUrl: own });
+  });
+
+  it('reads a Drive index and its names through Drive\'s API', async () => {
+    const index = 'https://drive.google.com/file/d/1--C1FaXnyAlw5JfOZPhHPe--QLJDrLcP/view?usp=sharing';
+    const names = 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456/view?usp=sharing';
+    const d: ExternalIndexDescriptor = { id: 'ondrive', name: 'On Drive', url: index, aliasesUrl: names };
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      asked.push(url);
+      return new Response(JSON.stringify(url.includes('1AbCd')
+        ? { '1': ['From Drive'] }
+        : { settings: FILE.settings }));
+    });
+    const loaded = await loadExternalIndex(d);
+    expect(asked.every(u => u.startsWith('https://www.googleapis.com/drive/v3/files/') && u.includes('alt=media'))).toBe(true);
+    expect(asked).toHaveLength(2);
+    expect(loaded.indexData.aliases['1']).toEqual(['From Drive']);
+  });
+
   it('is downloaded with the index', async () => {
     const d: ExternalIndexDescriptor = { id: 'named', name: 'Named', url: 'https://example.org/named.json', aliasesUrl: 'https://example.org/names.json' };
     vi.stubGlobal('fetch', async (url: string) => new Response(JSON.stringify(

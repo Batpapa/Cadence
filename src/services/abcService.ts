@@ -3,8 +3,7 @@ import { resolveCardRef } from './cardRefService';
 import { isTuneset, hasTunesetScore } from './cardTypeService';
 import { sanitizeFileBase } from './attachmentNames';
 import { getTheme } from './themeService';
-import { isFileEmbed } from './embedService';
-import { typeFromUrl } from './remoteFile';
+import { isFileEmbed, linkFileType } from './embedService';
 
 // ── Primitives ────────────────────────────────────────────────────────────────
 // Shared with fileViewer.ts, which used to own private copies. Splitting and
@@ -86,7 +85,7 @@ export function isAbcFile(entry: { name: string; mimeType: string }): boolean {
  *  a card is not to send a request to learn whether it has a score. Its bytes
  *  come through abcLink.ts. */
 export function isAbcLink(a: Attachment): a is Extract<Attachment, { type: 'embed' }> {
-  return a.type === 'embed' && isFileEmbed(a) && typeFromUrl(a.url) === 'text/vnd.abc';
+  return a.type === 'embed' && isFileEmbed(a) && linkFileType(a) === 'text/vnd.abc';
 }
 
 /** Where a card's score sits among its attachments: its first ABC, attached

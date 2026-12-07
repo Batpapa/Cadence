@@ -1,6 +1,8 @@
 import type { EmbedEntry, LinkMode } from '../types';
 import { probeRemoteFile, checkLinkTarget, statusRefusal, RemoteFileError, REACH_TIMEOUT_MS, type RemoteRefusal } from './remoteFile';
 import { fetchWithin, isOffline } from './networkRequest';
+import { typeFromUrl } from './remoteFile';
+import { driveFileIdOf } from './driveLink';
 
 export type EmbedPlatform = 'youtube' | 'spotify' | 'deezer' | 'soundcloud';
 
@@ -28,6 +30,17 @@ export function linkMode(entry: EmbedEntry): LinkMode {
 export function embedAutoTitle(entry: EmbedEntry): string | undefined {
   if (linkMode(entry) !== 'embed') return undefined;
   return entry.autoTitle ?? entry.title;
+}
+
+/** The type a linked file's link says, from its URL's extension — or, for a
+ *  Google Drive link, which has none (driveLink.ts), from the file's name as
+ *  Drive gave it when the link was added (`autoTitle`): a score kept on Drive
+ *  is a score (abcService.ts's isAbcLink). '' when nothing says. */
+export function linkFileType(entry: EmbedEntry): string {
+  const byUrl = typeFromUrl(entry.url);
+  if (byUrl || !driveFileIdOf(entry.url)) return byUrl;
+  const name = embedAutoTitle(entry);
+  return name ? typeFromUrl(`https://drive.google.com/${encodeURIComponent(name)}`) : '';
 }
 
 /** Whether an embed is a FILE, opened by Cadence's own viewers (remoteFile.ts),

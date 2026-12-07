@@ -4,6 +4,7 @@ import { sniffHeif } from './heic';
 import { t } from './i18nService';
 import { isNative } from '../native/platform';
 import { isOffline, watchdog } from './networkRequest';
+import { driveContentUrl, driveFileIdOf, driveFileName } from './driveLink';
 
 // ── A file behind a link ─────────────────────────────────────────────────────
 // Since 2026-09-29 the "In-app player" side of a link is not only the four
@@ -69,7 +70,11 @@ export type RemoteRefusal =
   /** A platform's own service (oEmbed) did not answer, or answered that it is
    *  down (5xx, 429): the network's fault, never the address's — unlike a
    *  file's host, whose silence may well be a typo (the tester, 2026-12-06). */
-  | { why: 'unreachable' };
+  | { why: 'unreachable' }
+  /** A Google Drive link to a file Drive does not let Cadence read (2026-12-07,
+   *  driveLink.ts): not shared "to anyone with the link", or gone — Drive
+   *  says the same of both. In-app only: a tab opens it for its owner. */
+  | { why: 'drive-private' };
 
 export class RemoteFileError extends Error {
   constructor(readonly refusal: RemoteRefusal) {
@@ -91,6 +96,7 @@ export function refusalMessage(r: RemoteRefusal, maxBytes = MAX_REMOTE_FILE_BYTE
     case 'too-big':     return t('embed.file.tooBig', { size: formatBytes(r.bytes), max: formatBytes(maxBytes) });
     case 'offline':     return t('embed.err.offline');
     case 'unreachable': return t('embed.err.unreachable');
+    case 'drive-private': return t('embed.err.drivePrivate');
   }
 }
 
@@ -492,17 +498,33 @@ export async function probeRemoteFile(url: string, opts: {
   maxBytes?: number;
 } = {}): Promise<RemoteFileHead> {
   const maxBytes = opts.maxBytes ?? MAX_REMOTE_FILE_BYTES;
-  if (isNative()) return probeNative(url, opts.signal, maxBytes);
+  const drive = await driveTarget(url, opts.signal);
+  if (isNative() && !drive) return probeNative(url, opts.signal, maxBytes);
   const ctrl = new AbortController();
-  const res = await openResponse(url, opts.signal, ctrl, maxBytes);
-  const declared = declaredType(res, url);
+  const res = await openResponse(drive?.url ?? url, opts.signal, ctrl, maxBytes);
+  const declared = declaredType(res, drive?.typeUrl ?? url);
   if (!worthReading(declared)) { ctrl.abort(); throw new RemoteFileError({ why: 'unsupported' }); }
   const needsHead = GENERIC_TYPES.has(declared) || needsAudioSniff(declared);
   const head = needsHead ? await readHead(res, ctrl, SNIFF_BYTES) : new Uint8Array(0);
   if (!needsHead) ctrl.abort();
   const type = finalType(declared, head);
   if (!type) throw new RemoteFileError({ why: 'unsupported' });
-  return { name: fileNameOf(res, url), mimeType: type };
+  return { name: drive?.name ?? fileNameOf(res, url), mimeType: type };
+}
+
+/** A Google Drive link, read through Drive's API (driveLink.ts) — in the app
+ *  too, through the WebView's fetch: the key admits Cadence's origins, which
+ *  native HTTP does not show. Its name comes from Drive (the link has none,
+ *  nor an extension to tell a type by); `typeUrl` is that name as a path, for
+ *  declaredType. Null for any other link; a refusal when Drive will not let
+ *  Cadence read the file. */
+async function driveTarget(url: string, signal: AbortSignal | undefined): Promise<{ url: string; name?: string; typeUrl?: string } | null> {
+  const id = driveFileIdOf(url);
+  if (!id) return null;
+  if (isOffline()) throw new RemoteFileError({ why: 'offline' });
+  const name = await driveFileName(id, signal);
+  if (name === 'private') throw new RemoteFileError({ why: 'drive-private' });
+  return name ? { url: driveContentUrl(id), name, typeUrl: `https://drive.google.com/${encodeURIComponent(name)}` } : { url: driveContentUrl(id) };
 }
 
 export interface RemoteFile {
@@ -526,10 +548,11 @@ export async function fetchRemoteFile(url: string, opts: {
   maxBytes?: number;
 } = {}): Promise<RemoteFile> {
   const maxBytes = opts.maxBytes ?? MAX_REMOTE_FILE_BYTES;
-  if (isNative()) return fetchNative(url, { ...opts, maxBytes });
+  const drive = await driveTarget(url, opts.signal);
+  if (isNative() && !drive) return fetchNative(url, { ...opts, maxBytes });
   const ctrl = new AbortController();
-  const res = await openResponse(url, opts.signal, ctrl, maxBytes);
-  const declared = declaredType(res, url);
+  const res = await openResponse(drive?.url ?? url, opts.signal, ctrl, maxBytes);
+  const declared = declaredType(res, drive?.typeUrl ?? url);
   if (!worthReading(declared)) { ctrl.abort(); throw new RemoteFileError({ why: 'unsupported' }); }
   // The caller's cancel reaches the body too, not only the wait for the
   // headers (openResponse's own forwarding ends with them): a long recording
@@ -545,7 +568,7 @@ export async function fetchRemoteFile(url: string, opts: {
   const head = new Uint8Array(await blob.slice(0, SNIFF_BYTES).arrayBuffer());
   const mimeType = finalType(declared, head);
   if (!mimeType) throw new RemoteFileError({ why: 'unsupported' });
-  return { blob: new Blob([blob], { type: mimeType }), name: fileNameOf(res, url), lastModified: lastModifiedOf(res) };
+  return { blob: new Blob([blob], { type: mimeType }), name: drive?.name ?? fileNameOf(res, url), lastModified: lastModifiedOf(res) };
 }
 
 function lastModifiedOf(res: ResponseFacts): number | null {

@@ -23,8 +23,8 @@ import { splitFileName, renamedFileName } from '../services/attachmentNames';
 import { showEmbedModal } from './embedViewer';
 import { showAddFileModal } from './addFileModal';
 import { showAddLinkModal, showEditLinkModal } from './addLinkModal';
-import { detectPlatform, linkMode, safeExternalUrl, isFileEmbed } from '../services/embedService';
-import { fetchRemoteFile, remoteDisplayName, refusalMessage, typeFromUrl, RemoteFileError } from '../services/remoteFile';
+import { detectPlatform, linkMode, safeExternalUrl, isFileEmbed, linkFileType } from '../services/embedService';
+import { fetchRemoteFile, remoteDisplayName, refusalMessage, RemoteFileError } from '../services/remoteFile';
 import { resolveCardRef } from '../services/cardRefService';
 import { tunesetAbcEntry, tunesetAbcFileName, clampRepeat, MAX_REPEAT, tunesetAbcPlaceholder, isAbcFile, isAbcLink, cardScoreIndex } from '../services/abcService';
 import { fetchAbcLink } from '../services/abcLink';
@@ -493,7 +493,7 @@ function EmbedRowContent({ entry, onRemove, onEdit, editable, audioPresets, scor
   // URL since nothing of it is stored.
   const icon = mode === 'link' ? <ExternalLinkIcon size={12} />
     : platform ? platformIcon(platform)
-    : mimeIcon({ name: '', data: '', mimeType: typeFromUrl(entry.url) });
+    : mimeIcon({ name: '', data: '', mimeType: linkFileType(entry) });
   // A safe href only for an external link or a file — a platform's embed never
   // becomes one, and a scheme the browser would run as script never becomes
   // anything (see safeExternalUrl). An imported entry is the only way null

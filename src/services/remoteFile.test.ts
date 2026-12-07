@@ -166,6 +166,51 @@ describe('fetchRemoteFile', () => {
   });
 });
 
+describe('a Google Drive link', () => {
+  const ID = '1--C1FaXnyAlw5JfOZPhHPe--QLJDrLcP';
+  const LINK = `https://drive.google.com/file/d/${ID}/view?usp=sharing`;
+  /** Drive's API: the name at ?fields=name, the bytes at ?alt=media. */
+  function drive(name: string | null, bytes: Uint8Array<ArrayBuffer>, headers: Record<string, string> = {}) {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (!url.startsWith(`https://www.googleapis.com/drive/v3/files/${ID}?`)) return new Response(null, { status: 599 });
+      if (url.includes('fields=name')) return name === null ? new Response('{}', { status: 404 }) : Response.json({ name });
+      return new Response(bytes, { status: 200, headers });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('reads the file through the API, named and typed by the name Drive gives', async () => {
+    const fetchMock = drive('The Silver Spear.abc', new TextEncoder().encode('X:1'), { 'content-type': 'application/octet-stream' });
+    expect(await probeRemoteFile(LINK)).toEqual({ name: 'The Silver Spear.abc', mimeType: 'text/vnd.abc' });
+    expect(fetchMock.mock.calls.every(([url]) => String(url).startsWith('https://www.googleapis.com/'))).toBe(true);
+    const file = await fetchRemoteFile(LINK);
+    expect(file.name).toBe('The Silver Spear.abc');
+    expect(await file.blob.text()).toBe('X:1');
+  });
+
+  it('says a file Drive will not show must be shared, without asking for its bytes', async () => {
+    const fetchMock = drive(null, MP3_HEAD);
+    expect(await refusal(probeRemoteFile(LINK))).toEqual({ why: 'drive-private' });
+    expect(await refusal(fetchRemoteFile(LINK))).toEqual({ why: 'drive-private' });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('alt=media'))).toBe(false);
+  });
+
+  it('still reads the bytes when Drive gives no name, by what they are', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.includes('fields=name')
+      ? new Response('{}', { status: 500 })
+      : new Response(MP3_HEAD, { status: 200, headers: { 'content-type': 'audio/mpeg' } })));
+    expect((await probeRemoteFile(LINK)).mimeType).toBe('audio/mpeg');
+  });
+
+  it('is offline when the device is, before asking Drive anything', async () => {
+    const fetchMock = drive('a.mp3', MP3_HEAD);
+    vi.stubGlobal('navigator', { onLine: false });
+    expect(await refusal(probeRemoteFile(LINK))).toEqual({ why: 'offline' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('names and guesses', () => {
   it('adds the file extension to a label that has none', () => {
     expect(remoteDisplayName('Silver Spear', 'https://x.org/sets/s1.mp3')).toBe('Silver Spear.mp3');
