@@ -36,13 +36,18 @@ export function pickRecorderMime(): string {
  *
  *  This is also why converting these files to MP3 would not shrink them: MP3
  *  loses to Opus at equal rate. The lever on size is the rate and the channel
- *  count, both of which are set right here. */
+ *  count, both of which are set right here.
+ *
+ *  Stereo (a captured tab or screen, 2026-12-07 — sources.ts) gets twice the
+ *  budget: the 64 kbit/s was one channel's, and the source there is already
+ *  a lossy stream (YouTube's Opus or AAC, 128-160 kbit/s stereo), which a
+ *  second encoding at a low rate degrades audibly. ~58 MB an hour. */
+export function recorderBitrate(mime: string, channels: 1 | 2 = 1): number {
+  return (mime.includes('mp4') ? 96_000 : 64_000) * channels;
+}
+
 /** How long stop() waits for the recorder to say it has stopped. */
 const STOP_TIMEOUT_MS = 5000;
-
-export function recorderBitrate(mime: string): number {
-  return mime.includes('mp4') ? 96_000 : 64_000;
-}
 
 export class SessionFileRecorder {
   private recorder: MediaRecorder;
@@ -54,12 +59,12 @@ export class SessionFileRecorder {
   private pendingWrites: Promise<void>[] = [];
   readonly mimeType: string;
 
-  constructor(stream: MediaStream, recordingId: string) {
+  constructor(stream: MediaStream, recordingId: string, channels: 1 | 2 = 1) {
     this.recordingId = recordingId;
     this.mimeType = pickRecorderMime();
     this.recorder = new MediaRecorder(stream, {
       ...(this.mimeType ? { mimeType: this.mimeType } : {}),
-      audioBitsPerSecond: recorderBitrate(this.mimeType),
+      audioBitsPerSecond: recorderBitrate(this.mimeType, channels),
     });
     this.recorder.ondataavailable = (e: BlobEvent) => {
       console.debug(`[rec] chunk ${this.seq}: ${e.data.size} bytes`);

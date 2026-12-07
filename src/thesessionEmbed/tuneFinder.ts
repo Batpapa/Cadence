@@ -308,7 +308,7 @@ export class TuneFinder {
     // stream, not the raw track — see LiveStreamSource.recordingStream.
     // Without MediaRecorder the run is still analysed, just not playable.
     try {
-      this.recorder = new MemoryRecorder(source.recordingStream);
+      this.recorder = new MemoryRecorder(source.recordingStream, source.recordingChannels);
       this.recorder.start();
       this.active!.sound = this.recorder;
     } catch (err) {

@@ -306,7 +306,7 @@ export class LiveSession {
 
       // Recorder starts in the same frame as the worklet is now live.
       // recordingStream: graph-routed, NOT the raw track (silent-recording bug).
-      this.recorder = new SessionFileRecorder(this.source.recordingStream, this.sessionId);
+      this.recorder = new SessionFileRecorder(this.source.recordingStream, this.sessionId, this.source.recordingChannels);
       this.recorder.start();
       this.startedAt = Date.now();
       this.startAligner();

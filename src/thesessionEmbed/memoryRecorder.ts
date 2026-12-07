@@ -5,7 +5,8 @@ import { patchWebmDuration } from '../session/audio/webmDuration';
 // The analyser's recorder without the database: same mime choice, same
 // bitrate, same Duration repair, but the chunks stay in this page and go when
 // it does. Nothing of a performance is written anywhere on someone else's
-// site. 64 kbit/s mono is ~29 MB an hour.
+// site. 64 kbit/s mono is ~29 MB an hour (twice that for a shared tab, in
+// stereo: recorder.ts).
 //
 // The chunks are short (1 s, against the analyser's 5) because a detection
 // can be played as soon as it is closed, and what the recorder holds since
@@ -29,11 +30,11 @@ export class MemoryRecorder {
    *  rather than the Blob, so that two asks while it is being made share it. */
   private cached: { chunks: number; file: Promise<Blob> } | null = null;
 
-  constructor(stream: MediaStream) {
+  constructor(stream: MediaStream, channels: 1 | 2 = 1) {
     this.mime = pickRecorderMime();
     this.recorder = new MediaRecorder(stream, {
       ...(this.mime ? { mimeType: this.mime } : {}),
-      audioBitsPerSecond: recorderBitrate(this.mime),
+      audioBitsPerSecond: recorderBitrate(this.mime, channels),
     });
     this.recorder.ondataavailable = (e: BlobEvent) => {
       if (e.data.size > 0) this.chunks.push(e.data);

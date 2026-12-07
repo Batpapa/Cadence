@@ -112,6 +112,10 @@ export abstract class LiveStreamSource implements PcmSource {
   /** Whether a pause gives the microphone back — see suspend(). */
   protected get releasesOnPause(): boolean { return false; }
 
+  /** Channels of the recorded file (recordingStream), for the recorders'
+   *  bitrate: mono unless a subclass says otherwise — see open(). */
+  get recordingChannels(): 1 | 2 { return 1; }
+
   /** Paused with the microphone given back to the system. */
   get micReleased(): boolean { return this.released; }
 
@@ -204,7 +208,10 @@ export abstract class LiveStreamSource implements PcmSource {
     // 'explicit' is what makes it a real down-mix rather than a channel being
     // dropped, and it is this node's spec default — set here anyway so the
     // intent survives someone reading only these two lines.
-    this.recordingDest.channelCount = 1;
+    //
+    // Except for a captured tab or screen (2026-12-07, recordingChannels): a
+    // produced recording, not a room, where the down-mix was heard.
+    this.recordingDest.channelCount = this.recordingChannels;
     this.recordingDest.channelCountMode = 'explicit';
     this.recordingDest.channelInterpretation = 'speakers';
     src.connect(this.recordingDest);
@@ -491,6 +498,11 @@ export class DeviceAudioSource extends LiveStreamSource {
   }
 
   protected get label(): string { return 'device'; }
+
+  /** Stereo from the browser's share dialog (capture.ts says why). Not from
+   *  the Android app, whose capture is mono at the source (SystemAudioCapture
+   *  .java): a second channel would only be the first one again. */
+  get recordingChannels(): 1 | 2 { return isNative() ? 1 : 2; }
 
   stop(): void {
     super.stop();

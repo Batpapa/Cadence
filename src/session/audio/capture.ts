@@ -70,6 +70,12 @@ export async function openDeviceAudio(): Promise<MediaStream> {
     video: { frameRate: { max: 1 }, width: { max: 160 }, height: { max: 120 } },
     audio: {
       ...MUSIC_AUDIO_CONSTRAINTS,
+      // Stereo kept (2026-12-07): what is shared here is usually a produced
+      // recording, whose stereo image the mono down-mix flattened — and
+      // partly cancelled, a reverb's out-of-phase half — audibly against the
+      // same video heard straight from YouTube. The recognition still gets
+      // mono: its worklet down-mixes on its own (pcmWorklet.ts).
+      channelCount: 2,
       // The user has to keep hearing what they are sharing — `true` would
       // mute it locally while we record it, which looks exactly like a bug.
       suppressLocalAudioPlayback: false,

@@ -74,7 +74,7 @@ export class Take {
       // an iPhone): what was recorded until then is kept, as a stopped take.
       source.onEnded = () => void this.stop();
       source.onStall = (stalled) => { if (stalled) void this.stop(); };
-      this.recorder = new MemoryRecorder(source.recordingStream);
+      this.recorder = new MemoryRecorder(source.recordingStream, source.recordingChannels);
       this.recorder.start();
       this.startedAt = Date.now();
       void this.wake.start();
