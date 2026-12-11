@@ -62,6 +62,10 @@ export interface AnalysisOptions {
   /** Only each frame's this many loudest peaks kept (0: all): measured neutral at 60, and the
    *  analysis of 6 minutes then holds half the peaks. */
   maxPeaks?: number;
+  /** Each frame's energy wanted (false: zeros, for a window read only for its peaks: the
+   *  module's energy of a long window is a sum of its samples' squares, 8192 additions one after
+   *  the other, 4 % of the notes' decoding). */
+  energy?: boolean;
 }
 
 function median(v: Float64Array, n: number): number {
@@ -140,6 +144,7 @@ export function createAnalyser(rate: number, o: AnalysisOptions = {}, total = 0)
   for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N);
   const wantPeaks = o.peaks ?? true;
   const maxPeaks = o.maxPeaks ?? 0;
+  const wantEnergy = o.energy ?? true;
   const x = new Float64Array(N);
   const half = N / 2;
   // rings of the last 2 kt + 2 frames: magnitudes, and the spectra themselves (the phase is
@@ -224,7 +229,7 @@ export function createAnalyser(rate: number, o: AnalysisOptions = {}, total = 0)
       mag[k] = Math.sqrt(p);
       e += p;
     }
-    energy.push(e);
+    energy.push(wantEnergy ? e : 0);
     if (acf && f % acfEvery !== 0) for (let n = 0; n < ACF_N; n++) acf.push(lastAcf[n]!);
     else if (acf && ax && are && aim) {
       for (let k = 0; k <= half; k++) { const c = Math.cbrt(mag[k]!); ax[k] = c; if (k > 0 && k < half) ax[N - k] = c; }

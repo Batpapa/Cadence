@@ -51,6 +51,8 @@ export const SHORT_ANALYSIS = { size: SHORT_SIZE, hop: HOP, acf: ANALYSIS_DEFAUL
 export const LONG_ANALYSIS = {
   size: LONG_SIZE, hop: LONG_HOP, fluxLag: 0, hpssTime: Math.max(3, Math.round((ANALYSIS_DEFAULTS.hpssTime! * HOP) / LONG_HOP) | 1),
   hpssFreq: ANALYSIS_DEFAULTS.hpssFreq, maxPeaks: ANALYSIS_DEFAULTS.maxPeaks,
+  // (the front reads the long window's peaks only)
+  energy: false,
 };
 
 // salience.ts' tables (harmonic weights, cos^2 kernel, harmonic offsets in semitones)
@@ -170,6 +172,8 @@ export class StreamFront {
     this.susOdd = new SustainRemover(NS, NS, sustainSpanL, o.sustainFraction!, sustainStrideL);
     this.susAcf = new SustainRemover(ACF_N, 0, o.sustainSpan!, o.sustainFraction!, 100);
     this.susView = this.view ? new SustainRemover(VIEW_N, VIEW_LOW - ACF_LOW, TEN_S, 1, 100) : null;
+    // (the same rows, span, stride and step as the autocorrelation's: its medians, read once)
+    this.susView?.shareWith(this.susAcf);
     this.Eop = cfg.opinion ? new FrameRows(13, f64) : null;
     this.E.push(); this.P.push(); this.Eop?.push();
   }
@@ -312,6 +316,8 @@ export class StreamFront {
       c.fill(0);
       for (let k = 0; k < ACF_N; k++) c[(ACF_LOW + k) % 12] += r[k]!;
       this.clsAcf.push(c);
+      // the view of the same frame right after, while its medians are the autocorrelation's
+      if (this.susView) while (this.tView <= t) this.ownView(this.tView++, Ns);
     }
     if (this.susView) {
       while (this.tView < this.Sp && Math.min(this.susView.needs(this.tView), Ns) <= this.Sp) this.ownView(this.tView++, Ns);
@@ -333,18 +339,22 @@ export class StreamFront {
     this.salRaw.push();
     const out = this.salRaw.data, row = this.salRaw.at(j);
     const sp = this.pSpan.at(j), g0 = this.pSpan.data[sp]!, g1 = this.pSpan.data[sp + 1]!;
-    const fr = this.pFreq, mg = this.pMag;
+    if (g1 <= g0) return;
+    // (the frame's peaks are held together: their rows found once)
+    const fd = this.pFreq.data, fo = this.pFreq.at(g0) - g0, md = this.pMag.data, mo = this.pMag.at(g0) - g0;
+    this.pFreq.at(g1 - 1); this.pMag.at(g1 - 1);
     for (let g = g0; g < g1; g++) {
-      const mag = mg.data[mg.at(g)]!;
+      const mag = md[mo + g]!;
       if (mag < floorT) continue;
       const a = Math.sqrt(mag);
-      const m0 = 69 + 12 * Math.log2(fr.data[fr.at(g)]! / 440) - tuning;
+      const m0 = 69 + 12 * Math.log2(fd[fo + g]! / 440) - tuning;
       for (let h = 1; h <= H; h++) {
         const m = m0 - LGH[h]!;
         if (m < LOW - KERNEL) break;
         const lo = Math.max(LOW, Math.ceil(m - KERNEL)), hi = Math.min(HIGH, Math.floor(m + KERNEL));
+        const aw = a * WEIGHT[h]!;
         for (let k = lo; k <= hi; k++) {
-          const v = a * WEIGHT[h]! * KERN[Math.round((Math.abs(m - k) / KERNEL) * KT)]!;
+          const v = aw * KERN[Math.round((Math.abs(m - k) / KERNEL) * KT)]!;
           out[row + k - LOW] += v;
           if (h & 1) out[row + NS + k - LOW] += v;
         }

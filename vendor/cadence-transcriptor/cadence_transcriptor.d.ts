@@ -16,9 +16,10 @@
 * @param {boolean} want_peaks
 * @param {number} flux_lag
 * @param {number} max_peaks
+* @param {boolean} want_energy
 * @returns {Spectrum}
 */
-export function analyse(pcm: Float32Array, rate: number, size: number, hop: number, floor_db: number, fmin: number, fmax: number, hpss_time: number, hpss_freq: number, acf: boolean, acf_every: number, want_peaks: boolean, flux_lag: number, max_peaks: number): Spectrum;
+export function analyse(pcm: Float32Array, rate: number, size: number, hop: number, floor_db: number, fmin: number, fmax: number, hpss_time: number, hpss_freq: number, acf: boolean, acf_every: number, want_peaks: boolean, flux_lag: number, max_peaks: number, want_energy: boolean): Spectrum;
 /**
 * The analysis fed a chunk at a time: a frame is analysed as soon as its samples are in, its
 * peaks once the frames its harmonic mask reads are (hpss_time / 2 frames later). take()
@@ -41,8 +42,9 @@ export class Analyzer {
 * @param {boolean} want_peaks
 * @param {number} flux_lag
 * @param {number} max_peaks
+* @param {boolean} want_energy
 */
-  constructor(rate: number, size: number, hop: number, floor_db: number, fmin: number, fmax: number, hpss_time: number, hpss_freq: number, acf: boolean, acf_every: number, want_peaks: boolean, flux_lag: number, max_peaks: number);
+  constructor(rate: number, size: number, hop: number, floor_db: number, fmin: number, fmax: number, hpss_time: number, hpss_freq: number, acf: boolean, acf_every: number, want_peaks: boolean, flux_lag: number, max_peaks: number, want_energy: boolean);
 /**
 * More samples.
 * @param {Float32Array} chunk
@@ -258,9 +260,9 @@ export interface InitOutput {
   readonly __wbg_scorealigner_free: (a: number) => void;
   readonly __wbg_spectrum_free: (a: number) => void;
   readonly __wbg_tunesearch_free: (a: number) => void;
-  readonly analyse: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => number;
+  readonly analyse: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => number;
   readonly analyzer_finish: (a: number) => number;
-  readonly analyzer_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => number;
+  readonly analyzer_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => number;
   readonly analyzer_push: (a: number, b: number, c: number) => void;
   readonly analyzer_take: (a: number) => number;
   readonly scorealigner_begin: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;

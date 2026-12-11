@@ -8,7 +8,7 @@ import type { AlignJob } from './boundSuggestClient';
 // each run is recorded by the audio it read, and answers nothing.
 
 const { runs, gates, ratios } = vi.hoisted(() => ({
-  runs: [] as Array<{ settingId: string; size: number }>,
+  runs: [] as Array<{ settingId: string; size: number; key?: string; worker?: object; bpm?: number }>,
   gates: new Map<string, Promise<void>>(),
   /** What a tune's run says of how far it is, before its gate. */
   ratios: new Map<string, number>(),
@@ -17,14 +17,15 @@ const { runs, gates, ratios } = vi.hoisted(() => ({
 vi.mock('./scoreFollowClient', () => ({
   followSpan: async (
     audio: Blob, _score: number[], settingId: string, _from: number, _to: number,
-    _signal?: AbortSignal, onRatio?: (r: number) => void,
+    _signal?: AbortSignal, onRatio?: (r: number) => void, kept?: { worker: object; key: string }, bpm?: number,
   ) => {
-    runs.push({ settingId, size: audio.size });
+    runs.push({ settingId, size: audio.size, ...(kept ? { key: kept.key, worker: kept.worker } : {}), ...(bpm ? { bpm } : {}) });
     const r = ratios.get(settingId);
     if (r !== undefined) onRatio?.(r);
     await gates.get(settingId);
     return 'unsure';
   },
+  FollowWorker: class { take() { return null; } dispose() { /* nothing to stop */ } },
 }));
 vi.mock('./recognition/indexStore', () => ({ getSettingAbcMeta: async () => null }));
 vi.mock('../components/syncedScore', () => ({ scoreContour: async () => [], bareScore: (s: string) => s, meterOf: () => '4/4' }));
@@ -212,5 +213,45 @@ describe('BoundAligner at the end of an analysis', () => {
     expect(aligner.pending()).toBe(0);
     expect(jobsRun(from)).toEqual(['k1@80']);
     expect(answered).toEqual([]);
+  });
+});
+
+// One worker for all the tunes of an analysis (2026-12-11): the recording
+// opened there once, kept open while its key stays the same — moved on when
+// the aligner is given another recording, or when the recording grows (live).
+describe('BoundAligner, one worker for its tunes', () => {
+  it('hands every tune the same worker, the recording keyed by its version and size', async () => {
+    const { BoundAligner } = await import('./boundSuggestClient');
+    let audio = audioOf(30);
+    const aligner = new BoundAligner(async () => audio, () => 1000, () => [], () => {});
+    const from = runs.length;
+    aligner.offer([job('o1', 0), job('o2', 60)]);
+    await aligner.drain();
+    audio = audioOf(31);
+    aligner.offer([job('o3', 120)]);
+    await aligner.drain();
+    aligner.setAudio(async () => audioOf(31));
+    aligner.offer([job('o4', 180)]);
+    await aligner.drain();
+    const mine = runs.slice(from);
+    expect(new Set(mine.map(r => r.worker)).size).toBe(1);
+    expect(mine.map(r => r.key)).toEqual(['0|30', '0|30', '0|31', '1|31']);
+  });
+});
+
+// The tempo measured over a tune (2026-12-11): the alignment searches from it
+// alone, in crotchets a minute (a quaver a contour symbol); every candidate
+// where none was measured.
+describe('BoundAligner, at the measured tempo', () => {
+  it('asks each tune its tempo, over the recognition bounds, and aligns at 30 x its quavers a second', async () => {
+    const { BoundAligner } = await import('./boundSuggestClient');
+    const asked: string[] = [];
+    const tempo = (span: { start: number; end: number }) => { asked.push(`${span.start}-${span.end}`); return span.start === 0 ? 7.2 : null; };
+    const aligner = new BoundAligner(async () => audioOf(40), () => 1000, () => [], () => {}, () => {}, tempo);
+    const from = runs.length;
+    aligner.offer([job('t1', 0), job('t2', 60)]);
+    await aligner.drain();
+    expect(asked).toEqual(['0-50', '60-110']);
+    expect(runs.slice(from).map(r => r.bpm)).toEqual([216, undefined]);
   });
 });

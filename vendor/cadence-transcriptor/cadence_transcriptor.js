@@ -138,12 +138,13 @@ function passArrayF32ToWasm0(arg, malloc) {
 * @param {boolean} want_peaks
 * @param {number} flux_lag
 * @param {number} max_peaks
+* @param {boolean} want_energy
 * @returns {Spectrum}
 */
-export function analyse(pcm, rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, want_peaks, flux_lag, max_peaks) {
+export function analyse(pcm, rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, want_peaks, flux_lag, max_peaks, want_energy) {
     const ptr0 = passArrayF32ToWasm0(pcm, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.analyse(ptr0, len0, rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, want_peaks, flux_lag, max_peaks);
+    const ret = wasm.analyse(ptr0, len0, rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, want_peaks, flux_lag, max_peaks, want_energy);
     return Spectrum.__wrap(ret);
 }
 
@@ -249,9 +250,10 @@ export class Analyzer {
     * @param {boolean} want_peaks
     * @param {number} flux_lag
     * @param {number} max_peaks
+    * @param {boolean} want_energy
     */
-    constructor(rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, want_peaks, flux_lag, max_peaks) {
-        const ret = wasm.analyzer_new(rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, want_peaks, flux_lag, max_peaks);
+    constructor(rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, want_peaks, flux_lag, max_peaks, want_energy) {
+        const ret = wasm.analyzer_new(rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, want_peaks, flux_lag, max_peaks, want_energy);
         this.__wbg_ptr = ret >>> 0;
         return this;
     }

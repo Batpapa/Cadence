@@ -164,8 +164,9 @@ The JavaScript glue is the same for both builds.
 The Rust tests (`cargo test`, from `transcriptor/rust`) cover the analysis's chunking, the
 index search's scalar alignment and edge cases, and the score's alignment against the TypeScript
 it replaced (bit for bit); the SIMD kernels are covered by Cadence's tests
-(`indexSearchGolden.test.ts`, run on both builds; the score's alignment by `scoreFollow.test.ts`,
-`syncNotes.test.ts` and `transcribeAudio.test.ts`, on the SIMD build).
+(`indexSearchGolden.test.ts`, run on both builds; the analysis by `spectrumStreamWasm.test.ts`,
+the SIMD build against the scalar one, bit for bit; the score's alignment by
+`scoreFollow.test.ts`, `syncNotes.test.ts` and `transcribeAudio.test.ts`, on the SIMD build).
 
 The benches use a Node build:
 

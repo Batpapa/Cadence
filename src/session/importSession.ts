@@ -14,7 +14,7 @@ import type { IndexProgress } from './recognition/indexStore';
 import type { BoundAligner } from './boundSuggestClient';
 import type { FinishingState } from './ui/finishingModal';
 import { NoveltyStore, type TempoReading } from './liveTempo';
-import { withTempo, DetectionTempoCache } from './tempoSummary';
+import { withTempo, DetectionTempoCache, insideTempo } from './tempoSummary';
 import { detectionOfAlignKey } from './boundSuggest';
 
 // ── Import session orchestrator ───────────────────────────────────────────────
@@ -353,6 +353,9 @@ export class ImportSession {
           this.afterChange([], false);
         },
         () => this.reportFinishing(),
+        // each tune's tempo, measured on the novelty heard so far: the
+        // alignment's tempo search starts from it (boundSuggestClient.ts)
+        span => insideTempo(span, this.novelty)?.rate ?? null,
       );
       this.aligner.offer(this.tracker.toAlign());
     }).catch(() => { /* not loaded: the bounds stay the recogniser's */ });

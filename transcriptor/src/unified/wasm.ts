@@ -14,15 +14,15 @@ export interface WasmSpectrum {
 }
 export interface WasmAnalyzer { push(chunk: Float32Array): void; take(): WasmSpectrum; finish(): WasmSpectrum }
 /** The vendored Analyzer's constructor: rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq,
- *  acf, acf_every, want_peaks, flux_lag, max_peaks. */
+ *  acf, acf_every, want_peaks, flux_lag, max_peaks, want_energy. */
 export type WasmAnalyzerClass = new (rate: number, size: number, hop: number, floorDb: number, fmin: number, fmax: number, hpssTime: number, hpssFreq: number,
-  acf: boolean, acfEvery: number, peaks: boolean, fluxLag: number, maxPeaks: number) => WasmAnalyzer;
+  acf: boolean, acfEvery: number, peaks: boolean, fluxLag: number, maxPeaks: number, energy: boolean) => WasmAnalyzer;
 
 /** An AnalyserFactory over the WebAssembly Analyzer (spectrum.ts' defaults for what is not given). */
 export function wasmAnalyser(Analyzer: WasmAnalyzerClass): AnalyserFactory {
   return (rate: number, o: AnalysisOptions): StreamAnalyser => {
     const a = new Analyzer(rate, o.size ?? 2048, o.hop ?? 256, o.floorDb ?? 50, o.fmin ?? 60, o.fmax ?? 8000, o.hpssTime ?? 0, o.hpssFreq ?? 9,
-      !!o.acf, o.acfEvery ?? 1, o.peaks ?? true, o.fluxLag ?? 1, o.maxPeaks ?? 0);
+      !!o.acf, o.acfEvery ?? 1, o.peaks ?? true, o.fluxLag ?? 1, o.maxPeaks ?? 0, o.energy ?? true);
     const chunk = (s: WasmSpectrum): PeaksChunk => {
       try {
         const frames = s.frames();

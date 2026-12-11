@@ -165,10 +165,12 @@ export interface Detection {
    *  tempo readings inside it (liveTempo.ts, tempoSummary.ts's withTempo).
    *  Quavers, not beats: the beat is the metre's, and the metre is the shown
    *  tune's, which the user can change afterwards. Written when the analysis is
-   *  saved — an import, a re-analysis, a live recording with the tempo shown
-   *  (2026-11-01) — and absent where too little pulse was heard, on a detection
-   *  added by hand, and on every analysis made before. A bound moved
-   *  afterwards leaves it as it is. */
+   *  saved — an import, a re-analysis, a live recording: the recognition reads
+   *  the tempo whether it is shown or not (liveSession.ts, `tempo: true` since
+   *  2026-11-02; the tempo switch only shows it) — and absent where too little
+   *  pulse was heard, on a detection added by hand, and on every analysis made
+   *  before. A bound moved afterwards leaves it as it is. Since 2026-12-11 the
+   *  bound editor also aligns at it (boundSuggestClient.ts). */
   quaverRate?: number;
   /** false while the Viterbi detector could still revise this detection's
    *  bounds or existence as more windows arrive (see viterbiSegmenter.ts) —

@@ -1,4 +1,4 @@
-import { followSpan } from './scoreFollowClient';
+import { followSpan, FollowWorker } from './scoreFollowClient';
 import { withPickup } from './scoreFollow';
 import { passGeometry, suggestionsIn, withinReach, alignmentPlan, type PassMark, type NoSuggestion } from './boundSuggest';
 import { getSettingAbcMeta } from './recognition/indexStore';
@@ -30,7 +30,16 @@ export interface BoundSuggestion {
 
 /** What one detection's bounds are as stored, for what decides the result.
  *  `meter`: tells a pickup (withPickup), for numbering the passes. */
-interface Span { start: number; end: number | null; settingId: string; meter: string }
+interface Span {
+  start: number; end: number | null; settingId: string; meter: string;
+  /** The tempo it was played at, quavers a second (Detection.quaverRate):
+   *  the alignment's tempo search starts from it alone (2026-12-11, the
+   *  user's idea, measured on the bounds bench: the alignments twice as fast,
+   *  the bounds a little better — cost 1.51 against 1.52, 302 better and 16
+   *  worse against 299 and 15, two fewer ends off by more than 5 s). Every
+   *  candidate tempo is tried where none was measured. */
+  quaverRate?: number;
+}
 
 /** Answers already worked out in this page, by recording (its size: a
  *  session's audio does not change), setting, bounds and pauses. Nothing is
@@ -60,13 +69,16 @@ async function drawnScore(settingId: string): Promise<number[]> {
  *  worked out whatever `known` holds — the audio is other than its size
  *  says (BoundAligner.redo), the answer then taking the old one's place.
  *  `onRatio`: how far the work is, 0 to 1 — the stretches on either side of
- *  a pause one after the other. */
+ *  a pause one after the other. `kept`: the worker of a run of tunes on
+ *  `audio` (BoundAligner), and the recording's key there. */
 export async function suggestBounds(
   audio: Blob, det: Span, duration: number, signal?: AbortSignal, pauses: readonly number[] = [], fresh = false,
-  onRatio?: (r: number) => void,
+  onRatio?: (r: number) => void, kept?: { worker: FollowWorker; key: string },
 ): Promise<BoundSuggestion | null> {
   const end = det.end ?? duration;
-  const key = `${audio.size}|${det.settingId}|${det.start.toFixed(3)}|${end.toFixed(3)}|${pauses.join(',')}`;
+  // crotchets a minute, the alignment's unit: a quaver a contour symbol
+  const bpm = det.quaverRate ? Math.round(30 * det.quaverRate) : undefined;
+  const key = `${audio.size}|${det.settingId}|${det.start.toFixed(3)}|${end.toFixed(3)}|${pauses.join(',')}|${bpm ?? ''}`;
   if (!fresh && known.has(key)) return known.get(key)!;
   if (!det.settingId) return null;
   const score = await drawnScore(det.settingId);
@@ -77,7 +89,7 @@ export async function suggestBounds(
   const plan = alignmentPlan(det.start, end, duration, pauses);
   for (const [k, span] of plan.entries()) {
     const r = await followSpan(audio, score, det.settingId, span.from, span.to, signal,
-      onRatio && (x => onRatio((k + x) / plan.length)));
+      onRatio && (x => onRatio((k + x) / plan.length)), kept, bpm);
     const g = typeof r === 'string' ? null : passGeometry(withPickup(r, det.meter), r.from);
     if (!g) continue;
     aligned = true;
@@ -125,6 +137,12 @@ export class BoundAligner {
    *  analysis counts its tunes from (standing). */
   private ended = 0;
   private waiters: Array<() => void> = [];
+  /** One worker for all the tunes (scoreFollowClient.ts FollowWorker), the
+   *  recording opened there once; told another recording by its key —
+   *  `audioKey`, moved on with setAudio, and the recording's size (a live
+   *  one grows until it stops). */
+  private readonly follower = new FollowWorker();
+  private audioKey = 0;
 
   constructor(
     private audio: () => Promise<Blob | undefined>,
@@ -132,12 +150,17 @@ export class BoundAligner {
     private readonly pauses: () => readonly number[],
     private readonly onResult: (key: string, suggestion: { start: number | null; end: number | null } | null) => void,
     private readonly onProgress: () => void = () => {},
+    /** The tempo measured over a stretch of the recording, quavers a second,
+     *  or null — asked when its tune is taken in hand (the analysis has read
+     *  the tune by then). */
+    private readonly tempoOf: (span: { start: number; end: number }) => number | null = () => null,
   ) {}
 
   /** From now on, the recording comes from here — a live one's file, once
    *  stopped: its chunks are gone from the database. */
   setAudio(audio: () => Promise<Blob | undefined>): void {
     this.audio = audio;
+    this.audioKey++;
   }
 
   offer(jobs: readonly AlignJob[]): void {
@@ -183,10 +206,10 @@ export class BoundAligner {
         const blob = await Promise.race([this.audio(), letGo]);
         if (blob === LET_GO) continue;
         const s = blob ? await Promise.race([
-          suggestBounds(blob, job, this.duration(), hand.stop.signal, this.pauses(), job.fresh, (r) => {
+          suggestBounds(blob, { ...job, quaverRate: this.tempoOf(job) ?? undefined }, this.duration(), hand.stop.signal, this.pauses(), job.fresh, (r) => {
             hand.ratio = r;
             if (this.current === hand) this.progress();
-          }),
+          }, { worker: this.follower, key: `${this.audioKey}|${blob.size}` }),
           letGo,
         ]) : null;
         // Let go: no answer at all, as if never asked — its bounds stay the
@@ -256,6 +279,7 @@ export class BoundAligner {
     this.stopped = true;
     this.queue.length = 0;
     this.current?.stop.abort();
+    this.follower.dispose();
     for (const w of this.waiters.splice(0)) w();
   }
 }

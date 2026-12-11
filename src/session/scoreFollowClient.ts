@@ -100,20 +100,56 @@ interface WorkerEnd<T> { resolve(value: T): void; reject(error: Error): void }
  *  A worker error ends it as a rejection. `signal` stops the worker, and the
  *  promise then never settles (followAudio's doc). The one place a run is
  *  started, listened to and let go, for the four kinds of work below. */
+const newFollowWorker = (): Worker =>
+  new Worker(new URL('./recognition/scoreFollowWorker.ts', import.meta.url), { type: 'module' });
+
+/** One worker kept for a run of alignments on one recording — the bounds of
+ *  an analysis, tune after tune (BoundAligner, 2026-12-11) — instead of one
+ *  each: the worker, its WebAssembly module and the recording opened once
+ *  (the worker's `kept`: an MP3's frames read from its start for every tune
+ *  had each tune's stretch decoded in 0.9 to 2.1 s over an hour's import, the
+ *  worker's start 0.17 s more). One request at a time. A request stopped or
+ *  failed takes the worker with it — it may be mid-way through work nothing
+ *  can interrupt — and the next one starts another. */
+export class FollowWorker {
+  private worker: Worker | null = null;
+
+  /** The worker for the next request: the kept one, or a new one. */
+  take(): Worker {
+    return this.worker ??= newFollowWorker();
+  }
+
+  /** No more of this worker: stopped, or done with. */
+  dispose(): void {
+    this.worker?.terminate();
+    this.worker = null;
+  }
+}
+
 function runFollowWorker<T>(
   request: ScoreFollowRequest, signal: AbortSignal | undefined,
   handle: (msg: ScoreFollowResponse, end: WorkerEnd<T>) => void,
+  kept?: FollowWorker,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     // Stopped before it began — a bound alignment skipped while its score was
     // being drawn (finishingModal): nothing to start, and the abort below
     // would never come to stop it.
     if (signal?.aborted) return;
-    const worker = new Worker(new URL('./recognition/scoreFollowWorker.ts', import.meta.url), { type: 'module' });
-    signal?.addEventListener('abort', () => worker.terminate(), { once: true });
+    const worker = kept ? kept.take() : newFollowWorker();
+    const stop = () => { if (kept) kept.dispose(); else worker.terminate(); };
+    // A kept worker goes only with a request gone wrong; its handlers are
+    // the next request's to set.
+    const release = (ok: boolean) => {
+      signal?.removeEventListener('abort', stop);
+      if (!kept) worker.terminate();
+      else if (!ok) kept.dispose();
+      else { worker.onmessage = null; worker.onerror = null; }
+    };
+    signal?.addEventListener('abort', stop, { once: true });
     const end: WorkerEnd<T> = {
-      resolve: (value) => { worker.terminate(); resolve(value); },
-      reject: (error) => { worker.terminate(); reject(error); },
+      resolve: (value) => { release(true); resolve(value); },
+      reject: (error) => { release(false); reject(error); },
     };
     worker.onmessage = (e: MessageEvent<ScoreFollowResponse>) => handle(e.data, end);
     worker.onerror = (e) => { e.preventDefault(); end.reject(new Error(e.message)); };
@@ -217,8 +253,17 @@ export function followAudio(
 export function followSpan(
   audio: Blob, score: number[], settingId: string | undefined, from: number, to: number,
   signal?: AbortSignal, onRatio?: (r: number) => void,
+  /** A worker kept for a run of tunes on `audio`, and the recording's key
+   *  there — another key when the recording is another (FollowWorker). */
+  kept?: { worker: FollowWorker; key: string },
+  /** The stretch's measured tempo, crotchets a minute: the tempo search's
+   *  one candidate (the worker's request). */
+  bpm?: number,
 ): Promise<SessionFollow | FollowFailure> {
-  const request: ScoreFollowRequest = { type: 'follow', audio, score, settingId, from, to, samples: false };
+  const request: ScoreFollowRequest = {
+    type: 'follow', audio, score, settingId, from, to, samples: false,
+    ...(kept ? { keep: kept.key } : {}), ...(bpm ? { bpm } : {}),
+  };
   const ratio = overallRatio();
   return runFollowWorker<SessionFollow | FollowFailure>(request, signal, (msg, end) => {
     if (msg.type === 'progress') { onRatio?.(ratio(msg.stage, msg.ratio)); return; }
@@ -226,7 +271,7 @@ export function followSpan(
     if (msg.type === 'followed') end.resolve({ ...msg.result, from, seconds: to - from });
     else if (msg.type === 'failed') end.resolve(msg.reason);
     else end.reject(unexpected(msg));
-  });
+  }, kept?.worker);
 }
 
 /** The tempo's novelty of [from, to) of `audio` (liveTempo.ts), worked out in

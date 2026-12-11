@@ -58,6 +58,14 @@ export type FollowStage = 'scan' | 'locate' | 'decode' | 'listen' | 'tempo' | 'a
 export type ScoreFollowRequest =
   | {
     type: 'follow'; audio: Blob; score: number[]; settingId?: string; from: number; to: number | null; samples?: false;
+    /** The recording's key in a worker kept for a run of tunes on it
+     *  (scoreFollowClient.ts FollowWorker): opened once, kept open for the
+     *  next request with the same key. */
+    keep?: string;
+    /** The tempo the stretch was measured at (crotchets a minute, the
+     *  alignment's unit): the alignment's tempo search starts from it alone
+     *  rather than from every candidate (followScore.ts FOLLOW_DEFAULTS.bpms). */
+    bpm?: number;
     /** What [from, to) gave the engine, kept from an alignment of it: not
      *  decoded nor listened to again — another score on the same stretch
      *  (N3b: an edit aligned anew). No samples are sent then. */
@@ -112,12 +120,35 @@ async function syncAnalyser(): Promise<AnalyserFactory | undefined> {
   return (await initTranscriptor()) ? wasmAnalyser(Analyzer) : undefined;
 }
 
+type OpenAudio = Awaited<ReturnType<typeof openAudioInput>>;
+
+/** The recording kept open for a run of tunes on it (`keep`, BoundAligner,
+ *  2026-12-11). An MP3 is found its way into by reading its frames' headers
+ *  from its start (mediabunny's Mp3Demuxer keeps them, per opened file): a
+ *  worker per tune read an hour's worth again for each tune near the end of
+ *  an hour, its stretch's decoding going from 0.9 to 2.1 s over the
+ *  recording (the user's import of Korea, the chronos of 2026-12-11). Kept
+ *  open, they are read once. */
+let kept: { key: string; open: OpenAudio } | null = null;
+
+/** `audio` opened — the one kept when `keep` is its key; `owned` when the
+ *  caller is to dispose of it. */
+async function openFor(audio: Blob, keep: string | undefined): Promise<OpenAudio & { owned: boolean }> {
+  if (!keep) return { ...(await openAudioInput(audio)), owned: true };
+  if (kept?.key !== keep) {
+    kept?.open.input.dispose();
+    kept = null;
+    kept = { key: keep, open: await openAudioInput(audio) };
+  }
+  return { ...kept.open, owned: false };
+}
+
 /** Mono samples of [from, to) of a recording at its own rate — only that
  *  stretch is decoded, however long the recording. Halved (pairs averaged)
  *  until the rate is one the engine takes: a 96 kHz import. Null when the
- *  recording cannot be decoded here. */
-async function decodeSpan(audio: Blob, from: number, to: number, onRatio: (r: number) => void): Promise<{ pcm: Float32Array; rate: number } | null> {
-  const { mb, input } = await openAudioInput(audio);
+ *  recording cannot be decoded here. `keep`: see `kept`. */
+async function decodeSpan(audio: Blob, from: number, to: number, onRatio: (r: number) => void, keep?: string): Promise<{ pcm: Float32Array; rate: number } | null> {
+  const { mb, input, owned } = await openFor(audio, keep);
   try {
     const track = await input.getPrimaryAudioTrack();
     if (!track || !(await track.canDecode())) return null;
@@ -160,7 +191,7 @@ async function decodeSpan(audio: Blob, from: number, to: number, onRatio: (r: nu
     }
     return { pcm, rate };
   } finally {
-    input.dispose();
+    if (owned) input.dispose();
   }
 }
 
@@ -253,10 +284,11 @@ async function writeOut(pcm: Float32Array, rate: number, onRatio: (r: number) =>
 const PROGRESS_EVERY_MS = 80;
 
 /** The better of the drawn score's alignment and the index contour's (the
- *  header), over `features` — or null when neither aligns. */
+ *  header), over `features` — or null when neither aligns. `bpm`: the
+ *  tempo measured over the stretch, the tempo search's one candidate. */
 function alignBest(
   features: Float32Array, fps: number, score: number[], contour: Parameters<typeof contourToMidi>[0] | null,
-  progress: (stage: FollowStage, ratio: number) => void,
+  progress: (stage: FollowStage, ratio: number) => void, bpm?: number,
 ): FollowResult | null {
   const scores = [...(score.length >= 2 ? [score] : []), ...(contour ? [contourToMidi(contour)] : [])];
   // The alignments one after the other, their progress one forward run
@@ -267,7 +299,7 @@ function alignBest(
   const together = (x: number) => (x < 5 / 9 ? progress('tempo', x * 9 / 5) : progress('align', (x - 5 / 9) * 9 / 4));
   let result: FollowResult | null = null;
   for (let k = 0; k < scores.length; k++) {
-    const r = followScore(features, scores[k]!, { fps },
+    const r = followScore(features, scores[k]!, { fps, ...(bpm ? { bpms: [bpm] } : {}) },
       p => together((k + (p.stage === 'tempo' ? p.ratio / 2 : 0.5 + p.ratio / 2)) / scores.length));
     if (r && (!result || r.perFrame > result.perFrame)) result = r;
   }
@@ -368,7 +400,7 @@ ctx.onmessage = (e) => {
         const contour = msg.settingId ? await getSettingContour(msg.settingId).catch(() => null) : null;
         if (msg.score.length < 2 && !contour) { ctx.postMessage({ type: 'failed', reason: 'no_contour' }); return; }
         progress('listen', 1);
-        const result = alignBest(msg.features.values, msg.features.fps, msg.score, contour, progress);
+        const result = alignBest(msg.features.values, msg.features.fps, msg.score, contour, progress, msg.bpm);
         if (!result) { ctx.postMessage({ type: 'failed', reason: 'no_alignment' }); return; }
         ctx.postMessage({ type: 'followed', result, heard: msg.features }, [msg.features.values.buffer]);
         return;
@@ -381,7 +413,7 @@ ctx.onmessage = (e) => {
       // on the notes already decoded: its samples are for the player only.
       const wanted = msg.samples !== false;
       const decoding = scanned && !wanted ? Promise.resolve(null)
-        : decodeSpan(msg.audio, span.from, span.to, r => progress('decode', r)).then((d) => {
+        : decodeSpan(msg.audio, span.from, span.to, r => progress('decode', r), msg.keep).then((d) => {
           if (d && wanted) {
             const copy = d.pcm.slice();
             ctx.postMessage({ type: 'decoded', pcm: copy, rate: d.rate, from: span.from, to: span.to }, [copy.buffer]);
@@ -401,7 +433,7 @@ ctx.onmessage = (e) => {
         ? rollOf(scanned, span.from, span.to - span.from)
         : rollOf(notesOfPcm(decoded!.pcm, decoded!.rate, a, r => progress('listen', r)), 0, decoded!.pcm.length / decoded!.rate);
       progress('listen', 1);
-      const result = alignBest(features, SYNC_FPS, msg.score, contour, progress);
+      const result = alignBest(features, SYNC_FPS, msg.score, contour, progress, msg.bpm);
       if (!result) { ctx.postMessage({ type: 'failed', reason: 'no_alignment' }); return; }
       if (scanned) ctx.postMessage({ type: 'followed', result });
       else ctx.postMessage({ type: 'followed', result, heard: { values: features, fps: SYNC_FPS } }, [features.buffer]);

@@ -475,9 +475,10 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
       bufRef.current = makePeakBuffer(0, duration);
       ensureDecoded(...loupeDecodeWindow(origin.start, reach));
       setWaveTick(x => x + 1);
-      // From the bounds as stored, whatever the draft does meanwhile.
+      // From the bounds as stored, whatever the draft does meanwhile; at the
+      // tempo the analysis measured, as the analysis aligned it.
       if (suggesting) {
-        suggestBounds(blob, { start: origin.start, end: origin.end, settingId: ann.settingId, meter: ann.meter }, duration, stopSuggesting.signal, pauses)
+        suggestBounds(blob, { start: origin.start, end: origin.end, settingId: ann.settingId, meter: ann.meter, quaverRate: ann.quaverRate }, duration, stopSuggesting.signal, pauses)
           .then(s => { if (!cancelled) setSuggestion(s); })
           .catch(() => { if (!cancelled) setSuggestion(null); });
       }

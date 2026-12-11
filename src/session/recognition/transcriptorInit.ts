@@ -38,7 +38,7 @@ const CHUNK_SECONDS = 10;
 /** spectrum.ts's analyse, run by the module: the same options, the same result. */
 export function nativeAnalyse(pcm: Float32Array, rate: number, o: AnalysisOptions): Peaks {
   const a = new Analyzer(rate, o.size ?? 2048, o.hop ?? 256, o.floorDb ?? 50, o.fmin ?? 60, o.fmax ?? 8000,
-    o.hpssTime ?? 0, o.hpssFreq ?? 9, o.acf ?? false, o.acfEvery ?? 1, o.peaks ?? true, o.fluxLag ?? 1, o.maxPeaks ?? 0);
+    o.hpssTime ?? 0, o.hpssFreq ?? 9, o.acf ?? false, o.acfEvery ?? 1, o.peaks ?? true, o.fluxLag ?? 1, o.maxPeaks ?? 0, o.energy ?? true);
   const chunk = Math.round(CHUNK_SECONDS * rate);
   for (let i = 0; i < pcm.length; i += chunk) {
     a.push(pcm.subarray(i, i + chunk));

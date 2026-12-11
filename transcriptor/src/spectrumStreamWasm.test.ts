@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import init, { Analyzer, analyse, type Spectrum } from '../../vendor/cadence-transcriptor/cadence_transcriptor.js';
@@ -34,14 +34,16 @@ function signal(): Float32Array {
 }
 
 /** Analyzer's arguments after the rate: size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq,
- *  acf, acf_every, peaks, flux_lag, max_peaks — decoder.ts's analyseAudio (short, grid, long
- *  as transcriptorInit.ts's nativeAnalyse passes them), then every step at once. */
-type Args = [number, number, number, number, number, number, number, boolean, number, boolean, number, number];
+ *  acf, acf_every, peaks, flux_lag, max_peaks, energy — decoder.ts's analyseAudio (short, grid,
+ *  long as transcriptorInit.ts's nativeAnalyse passes them), the unified decoder's long window
+ *  (front.ts LONG_ANALYSIS: no energy), then every step at once. */
+type Args = [number, number, number, number, number, number, number, boolean, number, boolean, number, number, boolean];
 const SETS: [string, Args][] = [
-  ['short (analyseAudio)', [1024, 256, 50, 60, 8000, 0, 9, true, 1, false, 4, 0]],
-  ['grid (analyseAudio)', [2048, 256, 50, 60, 8000, 0, 9, false, 1, false, 4, 0]],
-  ['long (analyseAudio)', [8192, 1024, 50, 60, 8000, 3, 9, false, 1, true, 0, 60]],
-  ['everything', [1024, 256, 40, 100, 5000, 9, 7, true, 3, true, 2, 20]],
+  ['short (analyseAudio)', [1024, 256, 50, 60, 8000, 0, 9, true, 1, false, 4, 0, true]],
+  ['grid (analyseAudio)', [2048, 256, 50, 60, 8000, 0, 9, false, 1, false, 4, 0, true]],
+  ['long (analyseAudio)', [8192, 1024, 50, 60, 8000, 3, 9, false, 1, true, 0, 60, true]],
+  ['long (unified front)', [8192, 1024, 50, 60, 8000, 3, 9, false, 1, true, 0, 60, false]],
+  ['everything', [1024, 256, 40, 100, 5000, 9, 7, true, 3, true, 2, 20, true]],
 ];
 
 interface Plain { first: number; frames: number; start: Uint32Array; freq: Float32Array; mag: Float32Array; energy: Float32Array; flux: Float32Array; acf: Float32Array }
@@ -108,4 +110,26 @@ describe('the WebAssembly analysis taken a stretch at a time', () => {
       }
     }
   }
+});
+
+// Every SIMD step of rust/src/lib.rs does the scalar code's operations lane by lane: the build
+// without SIMD (scalar code only) must give the same analysis, bit for bit.
+describe('the WebAssembly analysis with and without SIMD', () => {
+  const VENDOR = resolve(__dirname, '../../vendor/cadence-transcriptor');
+  /** A module of its own (the glue keeps the first build it is given) running each set at once. */
+  async function run(wasm: string) {
+    vi.resetModules();
+    const glue = await import('../../vendor/cadence-transcriptor/cadence_transcriptor.js');
+    await glue.default(readFileSync(resolve(VENDOR, wasm)));
+    return SETS.map(([, args]) => concat([plain(glue.analyse(signal(), RATE, ...args))]));
+  }
+
+  it('gives the same frames, peaks and onset values', { timeout: 60_000 }, async () => {
+    const simd = await run('cadence_transcriptor_bg_simd.wasm');
+    const scalar = await run('cadence_transcriptor_bg.wasm');
+    for (let i = 0; i < SETS.length; i++) {
+      expect(simd[i]!.frames, SETS[i]![0]).toBeGreaterThan(0);
+      expect(simd[i], SETS[i]![0]).toEqual(scalar[i]);
+    }
+  });
 });
