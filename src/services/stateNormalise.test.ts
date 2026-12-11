@@ -96,7 +96,9 @@ describe('normaliseState — reference titles', () => {
 });
 
 describe('normaliseState — healing the lookup', () => {
-  it('writes the resolved id back so the O(n) guid scan happens at most once', () => {
+  it('points back by its id a reference found only by the guid of a card a bundle from before created', () => {
+    // card() gives each card a guid apart from its id: what such a bundle
+    // writes (services/cardGuid.ts).
     const s = state(
       card('t', { name: 'Cooley\'s' }),
       withAttachments('a', [ref({ id: 'stale-id', guid: 'guid-t', title: 'Cooley\'s' })]),
@@ -104,16 +106,17 @@ describe('normaliseState — healing the lookup', () => {
     normaliseState(s);
     const healed = s.cards['a']!.content.attachments[0] as CardReferenceAttachment;
     expect(healed.id).toBe('t');
-    expect(healed.guid).toBe('guid-t');
+    expect(healed.title).toBe('Cooley\'s');
   });
 
-  it('heals a guid too, when the id was what resolved', () => {
+  it('writes the guid every bundle from before reads: the id, on cards and references', () => {
     const s = state(
       card('t', { name: 'Cooley\'s', guid: 'real-guid' }),
       withAttachments('a', [ref({ id: 't', guid: 'stale-guid', title: 'Cooley\'s' })]),
     );
     normaliseState(s);
-    expect((s.cards['a']!.content.attachments[0] as CardReferenceAttachment).guid).toBe('real-guid');
+    expect(s.cards['t']!.guid).toBe('t');
+    expect((s.cards['a']!.content.attachments[0] as CardReferenceAttachment).guid).toBe('t');
   });
 
   it('heals an external id a migration changed under a still-resolving ref', () => {
@@ -165,7 +168,8 @@ describe('normaliseState — healing the lookup', () => {
     normaliseState(s);
     const untouched = s.cards['a']!.content.attachments[0] as CardReferenceAttachment;
     expect(untouched.id).toBe('gone');
-    expect(untouched.guid).toBe('also-gone');
+    // Its guid is its id's copy, as everywhere (services/cardGuid.ts).
+    expect(untouched.guid).toBe('gone');
   });
 });
 

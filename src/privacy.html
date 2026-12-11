@@ -32,8 +32,9 @@
   <p>Cadence asks for microphone access only when you start something that listens:</p>
   <ul>
     <li><strong>Tune analyser</strong> — a session you record live. Tune recognition and tempo detection run entirely
-    on-device (via <a href="https://github.com/TomWyllie/folkfriend" target="_blank" rel="noopener">FolkFriend</a>,
-    compiled to WebAssembly); the audio itself is never sent anywhere for that. Instead of the microphone, you can
+    on-device (Cadence's own audio analysis and tune search (derived from
+    <a href="https://github.com/TomWyllie/folkfriend" target="_blank" rel="noopener">FolkFriend</a>), compiled to
+    WebAssembly); the audio itself is never sent anywhere for that. Instead of the microphone, you can
     choose to analyse the sound the device is playing: on a computer, the browser asks you every time which tab,
     window or screen to share, and Cadence only takes its sound; on Android, see "Android App" below.</li>
     <li><strong>Recording onto a card</strong> — a recording you make as a card's attachment.</li>

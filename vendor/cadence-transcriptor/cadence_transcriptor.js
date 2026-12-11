@@ -18,6 +18,95 @@ function getStringFromWasm0(ptr, len) {
     return cachedTextDecoder.decode(getUint8Memory0().subarray(ptr, ptr + len));
 }
 
+const heap = new Array(128).fill(undefined);
+
+heap.push(undefined, null, true, false);
+
+function getObject(idx) { return heap[idx]; }
+
+let WASM_VECTOR_LEN = 0;
+
+const cachedTextEncoder = (typeof TextEncoder !== 'undefined' ? new TextEncoder('utf-8') : { encode: () => { throw Error('TextEncoder not available') } } );
+
+const encodeString = (typeof cachedTextEncoder.encodeInto === 'function'
+    ? function (arg, view) {
+    return cachedTextEncoder.encodeInto(arg, view);
+}
+    : function (arg, view) {
+    const buf = cachedTextEncoder.encode(arg);
+    view.set(buf);
+    return {
+        read: arg.length,
+        written: buf.length
+    };
+});
+
+function passStringToWasm0(arg, malloc, realloc) {
+
+    if (realloc === undefined) {
+        const buf = cachedTextEncoder.encode(arg);
+        const ptr = malloc(buf.length, 1) >>> 0;
+        getUint8Memory0().subarray(ptr, ptr + buf.length).set(buf);
+        WASM_VECTOR_LEN = buf.length;
+        return ptr;
+    }
+
+    let len = arg.length;
+    let ptr = malloc(len, 1) >>> 0;
+
+    const mem = getUint8Memory0();
+
+    let offset = 0;
+
+    for (; offset < len; offset++) {
+        const code = arg.charCodeAt(offset);
+        if (code > 0x7F) break;
+        mem[ptr + offset] = code;
+    }
+
+    if (offset !== len) {
+        if (offset !== 0) {
+            arg = arg.slice(offset);
+        }
+        ptr = realloc(ptr, len, len = offset + arg.length * 3, 1) >>> 0;
+        const view = getUint8Memory0().subarray(ptr + offset, ptr + len);
+        const ret = encodeString(arg, view);
+
+        offset += ret.written;
+        ptr = realloc(ptr, len, offset, 1) >>> 0;
+    }
+
+    WASM_VECTOR_LEN = offset;
+    return ptr;
+}
+
+function isLikeNone(x) {
+    return x === undefined || x === null;
+}
+
+let cachedInt32Memory0 = null;
+
+function getInt32Memory0() {
+    if (cachedInt32Memory0 === null || cachedInt32Memory0.byteLength === 0) {
+        cachedInt32Memory0 = new Int32Array(wasm.memory.buffer);
+    }
+    return cachedInt32Memory0;
+}
+
+let heap_next = heap.length;
+
+function dropObject(idx) {
+    if (idx < 132) return;
+    heap[idx] = heap_next;
+    heap_next = idx;
+}
+
+function takeObject(idx) {
+    const ret = getObject(idx);
+    dropObject(idx);
+    return ret;
+}
+
 let cachedFloat32Memory0 = null;
 
 function getFloat32Memory0() {
@@ -26,8 +115,6 @@ function getFloat32Memory0() {
     }
     return cachedFloat32Memory0;
 }
-
-let WASM_VECTOR_LEN = 0;
 
 function passArrayF32ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 4, 4) >>> 0;
@@ -60,20 +147,6 @@ export function analyse(pcm, rate, size, hop, floor_db, fmin, fmax, hpss_time, h
     return Spectrum.__wrap(ret);
 }
 
-let cachedInt32Memory0 = null;
-
-function getInt32Memory0() {
-    if (cachedInt32Memory0 === null || cachedInt32Memory0.byteLength === 0) {
-        cachedInt32Memory0 = new Int32Array(wasm.memory.buffer);
-    }
-    return cachedInt32Memory0;
-}
-
-function getArrayF32FromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return getFloat32Memory0().subarray(ptr / 4, ptr / 4 + len);
-}
-
 let cachedUint32Memory0 = null;
 
 function getUint32Memory0() {
@@ -81,6 +154,30 @@ function getUint32Memory0() {
         cachedUint32Memory0 = new Uint32Array(wasm.memory.buffer);
     }
     return cachedUint32Memory0;
+}
+
+function addHeapObject(obj) {
+    if (heap_next === heap.length) heap.push(heap.length + 1);
+    const idx = heap_next;
+    heap_next = heap[idx];
+
+    heap[idx] = obj;
+    return idx;
+}
+
+function passArrayJsValueToWasm0(array, malloc) {
+    const ptr = malloc(array.length * 4, 4) >>> 0;
+    const mem = getUint32Memory0();
+    for (let i = 0; i < array.length; i++) {
+        mem[ptr / 4 + i] = addHeapObject(array[i]);
+    }
+    WASM_VECTOR_LEN = array.length;
+    return ptr;
+}
+
+function getArrayF32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat32Memory0().subarray(ptr / 4, ptr / 4 + len);
 }
 
 function getArrayU32FromWasm0(ptr, len) {
@@ -93,7 +190,9 @@ const AnalyzerFinalization = (typeof FinalizationRegistry === 'undefined')
     : new FinalizationRegistry(ptr => wasm.__wbg_analyzer_free(ptr >>> 0));
 /**
 * The analysis fed a chunk at a time: a frame is analysed as soon as its samples are in, its
-* peaks once the frames its harmonic mask reads are.
+* peaks once the frames its harmonic mask reads are (hpss_time / 2 frames later). take()
+* hands out the frames completed so far and forgets them (a live session of hours keeps
+* only the rings, the frames not yet taken and under a window of samples).
 */
 export class Analyzer {
 
@@ -138,7 +237,16 @@ export class Analyzer {
         wasm.analyzer_push(this.__wbg_ptr, ptr0, len0);
     }
     /**
-    * The analysis of everything pushed.
+    * The frames completed since the previous take (possibly none), forgotten here.
+    * @returns {Spectrum}
+    */
+    take() {
+        const ret = wasm.analyzer_take(this.__wbg_ptr);
+        return Spectrum.__wrap(ret);
+    }
+    /**
+    * The pending frames completed (their mask reads the frames there are), then as take():
+    * the analysis of everything pushed when take() was never called.
     * @returns {Spectrum}
     */
     finish() {
@@ -153,7 +261,9 @@ const SpectrumFinalization = (typeof FinalizationRegistry === 'undefined')
     : new FinalizationRegistry(ptr => wasm.__wbg_spectrum_free(ptr >>> 0));
 /**
 * One analysis: per frame, energy and onset value; the autocorrelation (frames x 61) and
-* the peaks (frame t's from start[t] to start[t + 1]) when asked for.
+* the peaks (frame t's from start[t] to start[t + 1]) when asked for. From Analyzer::take,
+* the frames completed since the previous take, the first of them frame `first` of the
+* stream (start[] counted from their own first peak).
 */
 export class Spectrum {
 
@@ -241,6 +351,13 @@ export class Spectrum {
         }
     }
     /**
+    * @returns {number}
+    */
+    first() {
+        const ret = wasm.spectrum_first(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
     * @returns {Uint32Array}
     */
     start() {
@@ -281,6 +398,315 @@ export class Spectrum {
     }
 }
 
+const TuneSearchFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_tunesearch_free(ptr >>> 0));
+/**
+*/
+export class TuneSearch {
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        TuneSearchFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_tunesearch_free(ptr);
+    }
+    /**
+    * aliases_from_tune_id's JSON.
+    * @param {string} tune_id
+    * @returns {string}
+    */
+    aliases_of(tune_id) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(tune_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.tunesearch_aliases_of(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getInt32Memory0()[retptr / 4 + 0];
+            var r1 = getInt32Memory0()[retptr / 4 + 1];
+            deferred2_0 = r0;
+            deferred2_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+    * One setting at a time (the other way in).
+    * @param {string} id
+    * @param {string} tune_id
+    * @param {string} meter
+    * @param {string} mode
+    * @param {string} abc
+    * @param {string} dance
+    * @param {string} contour
+    * @param {string | undefined} [source]
+    */
+    add_setting(id, tune_id, meter, mode, abc, dance, contour, source) {
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(tune_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(meter, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passStringToWasm0(abc, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len4 = WASM_VECTOR_LEN;
+        const ptr5 = passStringToWasm0(dance, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len5 = WASM_VECTOR_LEN;
+        const ptr6 = passStringToWasm0(contour, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len6 = WASM_VECTOR_LEN;
+        var ptr7 = isLikeNone(source) ? 0 : passStringToWasm0(source, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len7 = WASM_VECTOR_LEN;
+        wasm.tunesearch_add_setting(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7);
+    }
+    /**
+    * @param {string} tune_id
+    * @param {(string)[]} names
+    */
+    set_aliases(tune_id, names) {
+        const ptr0 = passStringToWasm0(tune_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayJsValueToWasm0(names, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        wasm.tunesearch_set_aliases(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+    }
+    /**
+    * settings_from_tune_id's JSON; [] for a tune the index does not hold.
+    * @param {string} tune_id
+    * @returns {string}
+    */
+    settings_of(tune_id) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(tune_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.tunesearch_settings_of(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getInt32Memory0()[retptr / 4 + 0];
+            var r1 = getInt32Memory0()[retptr / 4 + 1];
+            deferred2_0 = r0;
+            deferred2_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+    * Adds an index (JSON text, FolkFriend's format). Call `finish` once every index is in.
+    * Returns the settings read, -1 when the text is not JSON.
+    * @param {string} text
+    * @returns {number}
+    */
+    add_index_json(text) {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.tunesearch_add_index_json(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
+    * FolkFriend's contour_to_abc; undefined where it panicked (no note, a foreign character).
+    * @param {string} contour
+    * @returns {string | undefined}
+    */
+    contour_to_abc(contour) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(contour, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.tunesearch_contour_to_abc(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getInt32Memory0()[retptr / 4 + 0];
+            var r1 = getInt32Memory0()[retptr / 4 + 1];
+            let v2;
+            if (r0 !== 0) {
+                v2 = getStringFromWasm0(r0, r1).slice();
+                wasm.__wbindgen_free(r0, r1 * 1, 1);
+            }
+            return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+    * Weighted query (research): one weight per contour symbol, 1.0 = FolkFriend's score.
+    * @param {string} contour
+    * @param {Float32Array} weights
+    * @returns {string}
+    */
+    query_weighted(contour, weights) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(contour, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passArrayF32ToWasm0(weights, wasm.__wbindgen_malloc);
+            const len1 = WASM_VECTOR_LEN;
+            wasm.tunesearch_query_weighted(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var r0 = getInt32Memory0()[retptr / 4 + 0];
+            var r1 = getInt32Memory0()[retptr / 4 + 1];
+            deferred3_0 = r0;
+            deferred3_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+    * Settings re-aligned after the n-gram pass, in the written key (default 4000).
+    * @param {number} n
+    */
+    set_num_repass(n) {
+        wasm.tunesearch_set_num_repass(this.__wbg_ptr, n);
+    }
+    /**
+    * The sources that win ties among equal scores, first first.
+    * @param {(string)[]} order
+    */
+    set_source_order(order) {
+        const ptr0 = passArrayJsValueToWasm0(order, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.tunesearch_set_source_order(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+    * Queries shorter than this many symbols find nothing (default 20).
+    * @param {number} n
+    */
+    set_min_query_length(n) {
+        wasm.tunesearch_set_min_query_length(this.__wbg_ptr, n);
+    }
+    /**
+    * @returns {number}
+    */
+    len() {
+        const ret = wasm.tunesearch_len(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+    */
+    constructor() {
+        const ret = wasm.tunesearch_new();
+        this.__wbg_ptr = ret >>> 0;
+        return this;
+    }
+    /**
+    * run_transcription_query's JSON: the first 20 tunes.
+    * @param {string} contour
+    * @returns {string}
+    */
+    query(contour) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(contour, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.tunesearch_query(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getInt32Memory0()[retptr / 4 + 0];
+            var r1 = getInt32Memory0()[retptr / 4 + 1];
+            deferred2_0 = r0;
+            deferred2_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+    * Ranks and inverted grams: the index is ready to be asked.
+    */
+    finish() {
+        wasm.tunesearch_finish(this.__wbg_ptr);
+    }
+    /**
+    * The same, the first `limit` tunes (at most 100).
+    * @param {string} contour
+    * @param {number} limit
+    * @returns {string}
+    */
+    query_n(contour, limit) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(contour, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.tunesearch_query_n(retptr, this.__wbg_ptr, ptr0, len0, limit);
+            var r0 = getInt32Memory0()[retptr / 4 + 0];
+            var r1 = getInt32Memory0()[retptr / 4 + 1];
+            deferred2_0 = r0;
+            deferred2_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+    * @param {string} tune_id
+    * @returns {boolean}
+    */
+    has_tune(tune_id) {
+        const ptr0 = passStringToWasm0(tune_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.tunesearch_has_tune(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
+    * @returns {boolean}
+    */
+    is_empty() {
+        const ret = wasm.tunesearch_is_empty(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+    * Transposed (setting, key) pairs re-aligned besides (default 1000).
+    * @param {number} n
+    */
+    set_extra(n) {
+        wasm.tunesearch_set_extra(this.__wbg_ptr, n);
+    }
+    /**
+    * The query against these tunes alone (TuneQuery.shortlist's mini index: no source
+    * order), the first 20 tunes; unknown tunes left out.
+    * @param {string} contour
+    * @param {(string)[]} tune_ids
+    * @returns {string}
+    */
+    shortlist(contour, tune_ids) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(contour, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passArrayJsValueToWasm0(tune_ids, wasm.__wbindgen_malloc);
+            const len1 = WASM_VECTOR_LEN;
+            wasm.tunesearch_shortlist(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var r0 = getInt32Memory0()[retptr / 4 + 0];
+            var r1 = getInt32Memory0()[retptr / 4 + 1];
+            deferred3_0 = r0;
+            deferred3_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+}
+
 async function __wbg_load(module, imports) {
     if (typeof Response === 'function' && module instanceof Response) {
         if (typeof WebAssembly.instantiateStreaming === 'function') {
@@ -317,6 +743,17 @@ function __wbg_get_imports() {
     imports.wbg = {};
     imports.wbg.__wbindgen_throw = function(arg0, arg1) {
         throw new Error(getStringFromWasm0(arg0, arg1));
+    };
+    imports.wbg.__wbindgen_string_get = function(arg0, arg1) {
+        const obj = getObject(arg1);
+        const ret = typeof(obj) === 'string' ? obj : undefined;
+        var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len1 = WASM_VECTOR_LEN;
+        getInt32Memory0()[arg0 / 4 + 1] = len1;
+        getInt32Memory0()[arg0 / 4 + 0] = ptr1;
+    };
+    imports.wbg.__wbindgen_object_drop_ref = function(arg0) {
+        takeObject(arg0);
     };
 
     return imports;

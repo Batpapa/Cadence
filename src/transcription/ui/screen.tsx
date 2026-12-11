@@ -368,42 +368,29 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
   };
 
   /** "Align the bars" (realign.tsx) — the editor's tool (2026-11-28, the
-   *  user: a wrench there, in view, where it was in the ⋯ menu). On the
-   *  draft: a corrected one — or an edit typed and not saved — is gone back
-   *  from first, asked (the corrections lost; not red, as "Back to the
-   *  draft": nothing of the recording goes), the viewer then opened again on
-   *  the editor's face, the tool running. Then a note is tapped on the score. */
+   *  user: a wrench there, in view, where it was in the ⋯ menu): a note is
+   *  tapped on the score. On whatever ABC is on screen since 2026-12-08 — the
+   *  draft, a correction, an edit being typed: nothing is transcribed again,
+   *  its own bar lines are laid out again. */
   alignRef.current = {
-    start: (end) => {
-      const corrected = transcriptionModuleOf(appState.value)?.transcriptions[id]?.abc !== undefined;
-      if (!corrected && viewerRef.current?.pendingText() == null) { pickEndRef.current = end; setPicking(true); return; }
-      // not running while asked
-      end();
-      confirmModal(
-        t('transcription.align.title'), t('transcription.align.corrected'), t('transcription.menu.revert'),
-        () => { dropPending.current = true; reopen.current = { tool: 'align' }; void revertToDraft(id).then(() => setEpoch(e => e + 1)); },
-        { destructive: false },
-      );
-    },
+    start: (end) => { pickEndRef.current = end; setPicking(true); },
     stop: () => { const end = pickEndRef.current; pickEndRef.current = null; end?.(); setPicking(false); },
   };
-  // The note tapped: the bars laid out through it, from the recording here,
-  // else from Drive for this once (a tap is a gesture: the token can be had).
+  // The note tapped: the bars laid out through it, timed on the recording
+  // here, else from Drive for this once (a tap is a gesture: the token can be
+  // had) — in the ABC the score tapped was drawn from: an edit being typed,
+  // else the one stored.
   onPickRef.current = (rank) => {
     alignRef.current.stop();
-    // An edit typed meanwhile: the score tapped is drawn from it, not from the
-    // draft the transcriber reproduces (the review of 2026-11-28).
-    // Saved as typed, it may be a correction already.
-    if (viewerRef.current?.pendingText() != null || transcriptionModuleOf(appState.value)?.transcriptions[id]?.abc !== undefined) {
-      alertModal(t('transcription.align.title'), t('transcription.align.edited'));
-      return;
-    }
     // A transfer under way: Drive's copy cannot be had for now — said, not a
     // tap that does nothing.
     if (!audio && !temp && (busySync || tempProgress !== null)) { alertModal(t('transcription.align.title'), t('transcription.align.wait')); return; }
+    const now = transcriptionModuleOf(appState.value)?.transcriptions[id];
+    if (!now) return;
+    const abc = viewerRef.current?.pendingText() ?? currentAbc(now);
     void (audio ? Promise.resolve(audio) : fetchTemp()).then(blob => {
-      // the draft on screen replaced: nothing of the old one to write back
-      if (blob) runRealign(id, blob, rank, () => { dropPending.current = true; reopen.current = {}; setEpoch(e => e + 1); });
+      // the ABC on screen replaced: the edit it was drawn from not written back
+      if (blob) runRealign(id, blob, abc, rank, () => { dropPending.current = true; reopen.current = {}; setEpoch(e => e + 1); });
     });
   };
 

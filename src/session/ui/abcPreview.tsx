@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { getSettingAbcMeta, getSettingAbcMetaSync, onTuneIndexCached, type SettingAbcMeta } from '../recognition/indexStore';
-import { cardGuidOf, isCardId } from '../recognition/cardIndex';
+import { cardIdOf, isCardId } from '../recognition/cardIndex';
 import { theSessionNumberOf } from '../recognition/indexedId';
 import { tuneLinkOf } from '../recognition/externalIndex';
 import { theSessionKeyToAbc, findSettingInScore } from '../../services/theSessionService';
@@ -191,19 +191,21 @@ export function TuneFacts({ dance, meter, settingId, keyOffset }: { dance: strin
  *  predating the `generatedBy` marker is never passed over for a label. */
 async function cardScorePreview(settingId: string, givenCardId: string | undefined, ctx: AppContext | undefined, audioSync?: AudioSyncBinding, keyOffset?: number | null) {
   if (!ctx) return null;
-  // A version of a card's own ABC (cardIndex.ts, "card:<guid>:<hash>", or
-  // "card:<guid>" named by hand): no `S:` to look for, the card is the one its
-  // guid names, and the version is the block whose text the resolver gives
+  // A version of a card's own ABC (cardIndex.ts, "card:<id>:<hash>", or
+  // "card:<id>" named by hand): no `S:` to look for, the card is the one its
+  // id names, and the version is the block whose text the resolver gives
   // (cardIndexSource.ts) — the version itself, or the score as it is now once
   // that version has been edited away. Before this, the id read as NaN and
   // every card detection opened that one block alone (reported 2026-11-16).
-  const guid = cardGuidOf(settingId);
-  const cardId = guid !== null ? Object.values(getContext().user.cards).find(c => c.guid === guid)?.id : givenCardId;
+  const ownId = cardIdOf(settingId);
+  const cardId = ownId ?? givenCardId;
   if (!cardId) return null;
-  const card = getContext().user.cards[cardId];
+  const cards = getContext().user.cards;
+  // Own properties only: the id comes from stored or received data.
+  const card = Object.hasOwn(cards, cardId) ? cards[cardId] : undefined;
   const id = theSessionNumberOf(settingId) ?? NaN;
-  const wanted = guid !== null ? (await getSettingAbcMeta(settingId))?.abc : undefined;
-  if (!card || (guid === null ? !Number.isFinite(id) : !wanted)) return null;
+  const wanted = ownId !== null ? (await getSettingAbcMeta(settingId))?.abc : undefined;
+  if (!card || (ownId === null ? !Number.isFinite(id) : !wanted)) return null;
   // Resolved FIRST, on a copy. `findSettingInScore` reads the `S:` line out of
   // the ABC text, so a score kept outside the blob — `data` empty — carried no
   // setting it could find: the card's own score was silently swapped for the
@@ -231,7 +233,7 @@ async function cardScorePreview(settingId: string, givenCardId: string | undefin
       delete att.external;
     } catch { /* left as it was; findSettingInScore simply will not match it */ }
   }
-  const target = guid !== null ? findVersionInScore(resolved, wanted!) : findSettingInScore(resolved, id);
+  const target = ownId !== null ? findVersionInScore(resolved, wanted!) : findSettingInScore(resolved, id);
   if (!target) return null;
   const entry = resolved.content.attachments[target.attachmentIndex];
   if (!entry || entry.type !== 'file') return null;

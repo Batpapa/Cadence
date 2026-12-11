@@ -150,13 +150,9 @@ function withPitch(alt: DetectionAlternate, pitch: number | undefined): Detectio
   return pitch === undefined ? alt : { ...alt, pitch };
 }
 
-/** Exported for AlternatesPopover.tsx — reused to color a raw meanScore
- *  (Detection.meanScore/DetectionAlternate.meanScore) the same way
- *  the confidence badge colors `ann.bucket`, even though that badge's own
- *  bucket is actually computed from `confidence` (a different, win-rate-
- *  style metric — see its own doc). Same 0-1 thresholds, reused as a rough
- *  but consistent visual grammar across both metrics, not a claim they're
- *  the same number. */
+/** The stored `bucket` of a confidence — still written (here and by
+ *  SessionSummary's merge), no longer shown: the badge, the picker and the
+ *  timeline read certainty.ts since 2026-12-10. */
 export function bucketOf(confidence: number, cfg: DetectionTemporalConfig): Detection['bucket'] {
   if (confidence >= cfg.bucketHighConfidence) return 'high';
   if (confidence >= cfg.bucketMediumConfidence) return 'medium';
@@ -191,6 +187,11 @@ export class IncrementalViterbiSegmenter {
   step(win: WindowResult): DetectionEvent[] {
     this.windows.push(win);
     return this.recompute(false);
+  }
+
+  /** The windows fed so far, in order (not to be written). */
+  windowList(): readonly WindowResult[] {
+    return this.windows;
   }
 
   /** No more windows will ever arrive — everything still standing is final. */
@@ -244,6 +245,7 @@ export class IncrementalViterbiSegmenter {
       // even for a segment that never technically closed.
       end: openEnded && !finalized ? null : seg.endTime,
       confidence: seg.confidence,
+      // LEGACY until 2027-01-11 — Detection.bucket, not read since 2026-12-11 (display reads certaintyOf): stop writing it.
       bucket: bucketOf(seg.confidence, this.cfg),
       meanScore: seg.averageProbability,
       evidence,

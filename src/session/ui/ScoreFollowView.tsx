@@ -7,7 +7,8 @@ import {
 import { AudioPlayer, stopCurrentAudio, type AudioPlayerHooks, type Region } from '../../components/audioPlayer';
 import { scoreContour, bareScore, meterOf } from '../../components/syncedScore';
 import type { ScoreEditor } from '../../components/scoreEditor';
-import { MATCH_GOOD, MATCH_USABLE, withPickup } from '../scoreFollow';
+import { withPickup } from '../scoreFollow';
+import { ALIGNMENT_SCALE, CARD_SCALE, type QualityScale } from '../../components/followColour';
 import { signedKeyOffset } from '../model';
 import { keyGapText } from '../keyName';
 import type { AudioSyncState, AudioSyncView } from '../../components/viewerShared';
@@ -101,7 +102,8 @@ export function settingOfVersion(abc: string): string | undefined {
 }
 
 // How far the alignment can be trusted: scoreFollow.ts's MATCH_GOOD and
-// MATCH_USABLE — below the latter no following at all (2026-10-29, the user):
+// MATCH_USABLE, a card recording's CARD_MATCH_GOOD and CARD_MATCH_USABLE
+// (scaleOf) — below the usable line no following at all (2026-10-29, the user):
 // a cursor that may be anywhere is worse than none, and the score is left to
 // scroll by hand.
 
@@ -123,9 +125,21 @@ function coverOf(f: SessionFollow, target: FollowTarget): number {
   return span > 0 ? (f.end - f.times[0]!) / span : 1;
 }
 
+/** The lines an alignment is judged and coloured against: a card's recording
+ *  has its own, lower (scoreFollow.ts CARD_MATCH_USABLE / CARD_MATCH_GOOD,
+ *  2026-12-08) — its verdict, its words and its colours on one scale. */
+export function scaleOf(target: FollowTarget): QualityScale {
+  return target.kind === 'recording' ? CARD_SCALE : ALIGNMENT_SCALE;
+}
+
+/** The share of notes on the score below which an alignment is not followed. */
+function usableLine(target: FollowTarget): number {
+  return scaleOf(target).usable;
+}
+
 /** Whether an alignment is worth following, short of being forced. */
 function followable(f: SessionFollow, target: FollowTarget): boolean {
-  return f.match >= MATCH_USABLE && coverOf(f, target) >= USABLE_COVER;
+  return f.match >= usableLine(target) && coverOf(f, target) >= USABLE_COVER;
 }
 
 /** An alignment worth following, or null. `forced`: any there is (the
@@ -174,9 +188,10 @@ export function alignedVerdict(f: SessionFollow, target: FollowTarget, shown = 0
     };
   }
   const percent = Math.round(f.match * 100);
-  if (f.match < MATCH_USABLE) return { kind: 'none', title: `${t('sessions.follow.quality.poor')} · ${stats}`, percent, keyGap };
-  const word = f.match >= MATCH_GOOD ? t('sessions.follow.quality.good') : t('sessions.follow.quality.fair');
-  return { kind: 'aligned', title: `${word} · ${stats}`, percent, keyGap };
+  const scale = scaleOf(target);
+  if (f.match < scale.usable) return { kind: 'none', title: `${t('sessions.follow.quality.poor')} · ${stats}`, percent, keyGap, scale };
+  const word = f.match >= scale.good ? t('sessions.follow.quality.good') : t('sessions.follow.quality.fair');
+  return { kind: 'aligned', title: `${word} · ${stats}`, percent, keyGap, scale };
 }
 
 /** A promise settled from outside: the player asks for its samples at once,
@@ -385,7 +400,7 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
     <div ref={rootRef} class={`flex-1 min-h-0 flex flex-col${page ? '' : ' -mx-4 -mt-3.5'}`}>
       <AudioPlayer
         hooks={{ ...hooks, region }}
-        score={score ? { abc: score.abc, meter: score.meter, follow, maxHeight: 'none', fill: true, face: face.value, tools, tint, keyShift: shift, below: page ? undefined : below, editor } : undefined}
+        score={score ? { abc: score.abc, meter: score.meter, follow, maxHeight: 'none', fill: true, face: face.value, tools, tint, quality: scaleOf(target), keyShift: shift, below: page ? undefined : below, editor } : undefined}
       />
     </div>
   );

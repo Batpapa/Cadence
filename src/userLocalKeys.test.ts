@@ -21,6 +21,8 @@ const DEVICE_KEYS = new Set([
   'cadence_install_offer_seen', 'cadence_play_offer_seen', 'cadence_playback_volume', 'cadence_voice_volume',
   'cadence_analysis_view', 'cadence_analysis_study', 'cadence_analysis_tempo',
   'cadence_keep_recordings', 'cadence_play_along_offset_ms',
+  // The microphone's and the device sound's learned level (session/micLevel.ts).
+  'cadence_sound_level',
   // Keyed by a recording's or a page's own id (UUIDs), not by a user.
   'cadence_live_backup_discarded', 'cadence_recovery_attempt:', 'cadence_finder_runs:',
   'cadence_standalone_analyser_left', 'cadence_standalone_transcription_left',

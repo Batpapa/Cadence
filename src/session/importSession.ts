@@ -5,7 +5,8 @@ import { RecognitionClient } from './recognitionClient';
 import { describeFailure } from '../services/networkRequest';
 import { saveSessionMeta, saveSessionAudio } from './db';
 import { keepRecordings } from './keepRecordings';
-import { ANALYSIS_SAMPLE_RATE, FF_PCM_WINDOW, HOP_S_IMPORT, IMPORT_MIN_S } from './sessionConfig';
+import { ANALYSIS_SAMPLE_RATE, HOP_S_IMPORT, IMPORT_MIN_S } from './sessionConfig';
+import { FOLLOW_HOP } from '../../transcriptor/src/unified/recipe.ts';
 import type { Analysis, Detection, WindowResult, DetectionEvent, DetectionAlternate, TunesetRecord } from './model';
 import { withSets } from './tunesets';
 import { DetectionTracker } from './detectionState';
@@ -14,11 +15,7 @@ import type { BoundAligner } from './boundSuggestClient';
 import type { FinishingState } from './ui/finishingModal';
 import { NoveltyStore, type TempoReading } from './liveTempo';
 import { withTempo, DetectionTempoCache } from './tempoSummary';
-
-/** How long the end of an import waits for the bounds still being put on
- *  their passes — a second or two each, measured — before saving without
- *  them. */
-const ALIGN_DRAIN_MAX_MS = 20_000;
+import { detectionOfAlignKey } from './boundSuggest';
 
 // ── Import session orchestrator ───────────────────────────────────────────────
 // Turns a user-provided audio file into a full Cadence session: the original
@@ -113,6 +110,11 @@ export class ImportSession {
   /** Raw per-window results — the detectionTemporalConfig.ts calibration dump. */
   readonly windows: WindowResult[] = [];
   private cancelRequested = false;
+  /** What the recognition worker said went wrong, once it did: the analysis
+   *  then stops and fails — nothing saved, a re-analysis leaving the analysis
+   *  it re-ran as it was — rather than saving what the decoder had heard
+   *  before it threw as if it were the whole file (2026-12-08 review). */
+  private recognitionFailure: string | null = null;
   /** Backs the ETA in onWindow() — see the RateSample/estimateEtaS doc above. */
   private rateSamples: RateSample[] = [];
   /** Actual analyzed length (worker's own sample-accurate clock) — can exceed
@@ -178,13 +180,13 @@ export class ImportSession {
   /** The tempo readings so far, one a second of the file (liveTempo.ts) —
    *  what each detection's tempo is taken from when the analysis is saved
    *  (2026-11-01, the user: an import and a re-analysis give every detection
-   *  its tempo). Always followed, shown or not, as by a live recording: the
-   *  cost is a second extraction of the features, some 7 % of an import
-   *  (experiments/tempo). */
+   *  its tempo). Always followed, shown or not, as by a live recording. Read
+   *  since 2026-12-08 off the decoder's own notes (the roll of its settled
+   *  notes: unifiedRecognition.ts), at almost no cost. */
   readonly tempo: TempoReading[] = [];
   /** Their novelty, frame by frame: each detection's own tempo is read in it
    *  (tempoSummary.ts's insideTempo), at the save and on the feed. */
-  readonly novelty = new NoveltyStore(ANALYSIS_SAMPLE_RATE / FF_PCM_WINDOW);
+  readonly novelty = new NoveltyStore(ANALYSIS_SAMPLE_RATE / FOLLOW_HOP);
   readonly tempoCache = new DetectionTempoCache();
 
   /** Closed annotations — what a partial keep after cancellation would retain. */
@@ -205,11 +207,18 @@ export class ImportSession {
         onCardsUnreachable: count => { this.cardsUnreachable = count; this.cb.onCardsUnreachable?.(count); },
         onWindow: result => this.onWindow(result),
         onDetections: events => this.applyEvents(events),
-        onError: message => this.cb.onError?.(message),
-        onTempo: (reading, novelty, at) => { this.tempo.push(reading); this.novelty.write(at, novelty); },
-      }, { hopS: HOP_S_IMPORT, tempo: true });
+        onError: message => {
+          this.recognitionFailure ??= message;
+          this.source?.stop();
+          this.cb.onError?.(message);
+        },
+        onTempo: reading => { this.tempo.push(reading); },
+        onNovelty: (values, at) => { this.novelty.write(at, values); },
+        // A file: the same reading and windows as a live recording of the
+        // same audio (unifiedRecognition.ts).
+      }, { hopS: HOP_S_IMPORT, tempo: true, file: true });
       const version = await this.recognition.ready;
-      console.debug(`[import] engine ready (FolkFriend ${version})`);
+      console.debug(`[import] engine ready (index search: ${version})`);
 
       // cancel() only has anything to actually stop() once `source` exists
       // (see its own doc) — a cancel requested during initializing/decoding
@@ -247,6 +256,8 @@ export class ImportSession {
       this.setPhase('analyzing');
       this.startAligner();
       await this.source.start(this.recognition); // resolves when fully emitted or stopped
+      // Not asked to stop: a worker that died would never answer.
+      if (this.recognitionFailure !== null) throw new Error(this.recognitionFailure);
 
       const { events, tFinal } = await this.recognition.stop();
       this.analyzedDurationS = tFinal;
@@ -259,9 +270,14 @@ export class ImportSession {
 
       this.applyEvents(events, true);
       // The last detections, finalized only now: a second or two each.
+      // Waited for to the last, however long (2026-12-11, the user): the
+      // modal shows how it goes, and its buttons let a tune go, or all of
+      // them — a bound not refined is only a bound left as the recognition
+      // put it (the bound editor refines it on opening).
+      this.finishingFrom = this.aligner?.endedSoFar() ?? 0;
       this.finishing = true;
       this.reportFinishing();
-      await this.aligner?.drain(ALIGN_DRAIN_MAX_MS);
+      await this.aligner?.drain();
       this.reportFinishing();
       return await this.save();
     } catch (err) {
@@ -282,9 +298,31 @@ export class ImportSession {
 
   /** In the end of the analysis (start's), so the screen hears of it. */
   private finishing = false;
+  /** The aligner's count of jobs done when the end began: its tunes are
+   *  counted from there (finishingModal's "tune i of n"). */
+  private finishingFrom = 0;
 
   private reportFinishing(): void {
-    if (this.finishing) this.cb.onFinishing?.({ aligning: this.aligner?.pending() ?? 0 });
+    if (!this.finishing) return;
+    const at = this.aligner?.standing(this.finishingFrom) ?? null;
+    this.cb.onFinishing?.({
+      aligning: at && {
+        index: at.index,
+        total: at.total,
+        ratio: at.ratio,
+        tune: detectionOfAlignKey(this.getDetections(), at.job.key) ?? null,
+        skip: () => this.aligner?.skip(at.job.key),
+        skipAll: () => this.skipAllBounds(),
+      },
+    });
+  }
+
+  /** « Tout passer » at the end: the tunes not yet put on their passes keep
+   *  the recognition's bounds, and the analysis is saved now. */
+  private skipAllBounds(): void {
+    this.alignerOff = true;
+    this.aligner?.dispose();
+    this.reportFinishing();
   }
 
   /** The bounds put on the tunes' passes as the analysis
@@ -313,8 +351,8 @@ export class ImportSession {
         (key, suggestion) => {
           this.tracker.setSuggestion(key, suggestion);
           this.afterChange([], false);
-          this.reportFinishing();
         },
+        () => this.reportFinishing(),
       );
       this.aligner.offer(this.tracker.toAlign());
     }).catch(() => { /* not loaded: the bounds stay the recogniser's */ });

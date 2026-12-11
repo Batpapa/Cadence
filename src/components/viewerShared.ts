@@ -2,6 +2,7 @@ import type { Attachment, FileEntry, ScoreFace } from '../types';
 import { isAbcFile } from '../services/abcService';
 import type { AudioPresetsBinding } from '../services/audioPresets';
 import type { ScoreEditor } from './scoreEditor';
+import type { QualityScale } from './followColour';
 import type { ComponentType } from 'preact';
 
 /** A tool of the editor's face (2026-11-28, the user: a wrench, a list of
@@ -241,8 +242,10 @@ export interface AudioSyncBinding {
  *  it in full, for the tooltip. */
 export type AudioSyncState =
   | { kind: 'aligning'; ratio: number; title: string; again?: boolean }
-  | { kind: 'aligned'; title: string; percent: number; keyGap?: number }
-  | { kind: 'none'; title: string; percent?: number; keyGap?: number };
+  | { kind: 'aligned'; title: string; percent: number; keyGap?: number; scale?: QualityScale }
+  | { kind: 'none'; title: string; percent?: number; keyGap?: number; scale?: QualityScale };
+// `scale`: the lines `percent` is coloured against (followColour.ts) — a card
+// recording's own; absent, an alignment's (ALIGNMENT_SCALE).
 // `keyGap`: how many semitones above the score as shown the recording plays
 // it (2026-11-07, the user: the gap is said wherever audio and score meet),
 // -5 to +6; absent or 0 when they agree. `again`: aligned anew after an edit

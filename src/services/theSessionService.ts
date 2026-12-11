@@ -330,7 +330,6 @@ export function tuneResultToCard(tune: TuneResult): Card {
     : settings.map(s => ({ type: 'file' as const, ...settingToAbcFile(s, tune), generatedBy: 'thesession' as const })) as Attachment[];
   return {
     id: generateId(),
-    guid: generateId(),
     name: tune.name,
     defaultImportance: theSessionImportance(tune),
     tags,
@@ -418,9 +417,9 @@ export function applyTheSessionAbc(card: Card, tune: TuneResult): void {
 
 /** Turns an already-imported card into the TheSession version of the same
  *  tune, in place: everything the source owns — name, tags, notes, score,
- *  importance, type and `externalId` — comes from `tune`, while `id` and
- *  `guid` stay, so decks, review history and every reference to this card
- *  survive the change of source.
+ *  importance, type and `externalId` — comes from `tune`, while `id` stays,
+ *  so decks, review history and every reference to this card survive the
+ *  change of source.
  *
  *  In place rather than by replacement (`s.cards[id] = …`) because the bulk
  *  runner hands fields a card, not the map it lives in; the wipe-then-assign
@@ -428,9 +427,9 @@ export function applyTheSessionAbc(card: Card, tune: TuneResult): void {
  *  be a leftover of a source this card no longer has. */
 export function applyTheSessionMigration(card: Card, tune: TuneResult): void {
   const fetched = tuneResultToCard(tune);
-  const { id, guid } = card;
+  const { id } = card;
   for (const key of Object.keys(card)) delete (card as unknown as Record<string, unknown>)[key];
-  Object.assign(card, fetched, { id, guid });
+  Object.assign(card, fetched, { id });
 }
 
 export interface MemberSearchResult {
@@ -613,7 +612,7 @@ function applyPreferredSetting(card: Card, tune: TuneResult, settingId: number):
  *  user's own choice and no import gets to overwrite it.
  *
  *  `existing` should be the live cards map; when it already holds this set, its
- *  id and guid are kept so decks, review history and references stay attached.
+ *  id is kept so decks, review history and references stay attached.
  *
  *  `defaultRepeat` is required rather than defaulted here: TheSession records
  *  no repeats at all, so the number is entirely the reader's convention, and a
@@ -656,13 +655,12 @@ export async function buildSetCards(
     .map(s => byTuneId.get(s.tuneId))
     .filter((c): c is Card => !!c)
     .map(c => ({
-      id: c.id, guid: c.guid, externalId: c.externalId, title: c.name,
+      id: c.id, externalId: c.externalId, title: c.name,
       repeat: keptRepeats.get(c.id) ?? defaultRepeat,
     }));
 
   const setCard: Card = {
     id: previous?.id ?? generateId(),
-    guid: previous?.guid ?? generateId(),
     // Replaced on the first normalisation by the tunes joined with " / " —
     // computedName is on, so this is only what it is called until then.
     name: set.name,

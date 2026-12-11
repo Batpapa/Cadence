@@ -40,7 +40,7 @@ export async function createCard(record: TranscriptionRecord, name: string, deck
   if (key) tags.push(keyTag(key));
   const id = generateId();
   const card: Card = {
-    id, guid: generateId(), name, defaultImportance: 1, tags, type: CARD_TYPE_TUNE,
+    id, name, defaultImportance: 1, tags, type: CARD_TYPE_TUNE,
     content: { notes: '', attachments },
   };
   await mutateWithRule(s => {

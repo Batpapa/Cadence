@@ -3,12 +3,14 @@ import { describeFailure, HttpError, NetworkFailure, RequestTimeoutError } from 
 import { noteTuneIndexCached, type IndexProgress } from './recognition/indexStore';
 import type { WindowResult, DetectionEvent } from './model';
 import type { TempoReading } from './liveTempo';
+import type { TakeLevel } from '../../transcriptor/src/unified/takeLevel.ts';
 import type { RecognitionSink } from './audio/sources';
 import { DEBUG_LIVE_AUDIO } from './sessionConfig';
 import type { CardIndexTune } from './recognition/cardIndex';
+import type { LiveLook } from './recognition/screenDetections';
 import { BUILT_IN_INDEXES, type ExternalIndexDescriptor } from './recognition/externalIndex';
 
-// ── Main-thread wrapper around the FolkFriend recognition worker ──────────────
+// ── Main-thread wrapper around the recognition worker (ffWorker.ts) ───────────
 // Implements RecognitionSink: PCM sources (mic worklet, decoded file) feed it
 // interchangeably — the worker only ever sees a stream of chunks.
 
@@ -47,15 +49,26 @@ export interface RecognitionCallbacks {
   /** Once the cards are read: how many were left out of this recognition
    *  because their ABC is on Drive, out of reach (0 when none). */
   onCardsUnreachable?: (count: number) => void;
+  /** A window read, in order, and its notes as ABC for the screen. */
   onWindow?: (result: WindowResult, abc: string | null) => void;
+  /** Live: the same window by its index — what the recording keeps, and what
+   *  a crash recovery replays (unifiedRecognition.ts). */
+  onKeptWindow?: (result: WindowResult, index: number) => void;
   onDetections?: (events: DetectionEvent[]) => void;
+  /** Live: what the tune trackers' look said, about once a second, before
+   *  the detections of the same look — for the cards only, never stored. */
+  onLook?: (look: LiveLook) => void;
   onError?: (message: string) => void;
   /** #17: a real live-capture gap was caught up on (worklet path only) — how
    *  many seconds of silence got padded in to keep pace with wall-clock time. */
   onLiveGap?: (seconds: number) => void;
   /** About once a second, with `tempo` on (liveTempo.ts). */
-  /** `novelty`: the curve since the last reading, from frame `at` on. */
-  onTempo?: (reading: TempoReading, novelty: Float32Array, at: number) => void;
+  onTempo?: (reading: TempoReading) => void;
+  /** With `tempo` on: the novelty each detection's tempo is read in, from
+   *  frame `at` (1024 samples at 48 kHz) on. */
+  onNovelty?: (values: Float32Array, at: number) => void;
+  /** Live: the take's sound level so far, every few seconds (micLevel.ts). */
+  onLevel?: (take: TakeLevel) => void;
 }
 
 export interface RecognitionOptions {
@@ -64,6 +77,9 @@ export interface RecognitionOptions {
   /** Follow the tempo of the audio too (liveTempo.ts): a reading a second of
    *  signal, through `onTempo`. */
   tempo?: boolean;
+  /** A file's samples (an import, a re-analysis); else a live recording —
+   *  the same reading of the sound either way (unifiedRecognition.ts). */
+  file?: boolean;
 }
 
 /** The worker's failure as an error of this page: typed again when it was the
@@ -78,7 +94,7 @@ function workerFailure(message: string, network: WorkerNetworkFailure | undefine
 export class RecognitionClient implements RecognitionSink {
   private worker: Worker;
   private cb: RecognitionCallbacks;
-  /** Resolves with the FolkFriend version once WASM + index are loaded. */
+  /** Resolves with the index search's version once WASM + index are loaded. */
   readonly ready: Promise<string>;
   private ackQueue: (() => void)[] = [];
   private stopDone: ((r: { events: DetectionEvent[]; tFinal: number }) => void) | null = null;
@@ -125,12 +141,16 @@ export class RecognitionClient implements RecognitionSink {
         case 'cards-wait':    this.workerStep = null; this.sayInit(); break;
         case 'ready':         noteTuneIndexCached(); resolveReady(msg.version); break;
         case 'window':        this.cb.onWindow?.(msg.result, msg.abc); break;
+        case 'kept-window':   this.cb.onKeptWindow?.(msg.result, msg.index); break;
         case 'annotations':   this.cb.onDetections?.(msg.events); break;
+        case 'look':          this.cb.onLook?.(msg.look); break;
         case 'pcm-ack':       this.ackQueue.shift()?.(); break;
         case 'stopped':       this.stopDone?.({ events: msg.events, tFinal: msg.tFinal }); this.stopDone = null; break;
         case 'live-gap':      if (DEBUG_LIVE_AUDIO) console.log(`[live] gap comble par le worker : ${msg.seconds.toFixed(1)}s de silence`);
           this.cb.onLiveGap?.(msg.seconds); break;
-        case 'tempo':         this.cb.onTempo?.(msg.reading, msg.novelty, msg.at); break;
+        case 'tempo':         this.cb.onTempo?.(msg.reading); break;
+        case 'novelty':       this.cb.onNovelty?.(msg.values, msg.at); break;
+        case 'level':         this.cb.onLevel?.(msg.take); break;
         // The worker cannot write to the page console usefully on its own (its
         // lines land in a separate context), so it ships them here.
         case 'debug':         console.log(`[live] worker: ${msg.line}`); break;
@@ -151,7 +171,7 @@ export class RecognitionClient implements RecognitionSink {
     // loads the index. A failure to gather sends none rather than stalling.
     const sources = recognitionSources?.() ?? null;
     this.send({
-      type: 'init', sampleRate, hopS: options.hopS, tempo: options.tempo,
+      type: 'init', sampleRate, hopS: options.hopS, tempo: options.tempo, file: options.file,
       cards: sources?.cards ?? false, indexes: sources?.indexes ?? [...BUILT_IN_INDEXES], sourceOrder: sources?.sourceOrder ?? [],
     });
     if (sources?.cards) {

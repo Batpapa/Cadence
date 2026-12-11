@@ -243,6 +243,8 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
     onAddManualAlternate: (id, tune) => { live.addManualAlternate(id, tune); setDetections(live.getDetections()); },
     onRemoveManualAlternate: (id, tuneId) => { live.removeManualAlternate(id, tuneId); setDetections(live.getDetections()); },
     getLatestDetection: (id) => live.getDetections().find(a => a.id === id),
+    // The trackers' evidence bars and the provisional name (in memory only).
+    liveLook: ann => live.lookFor(ann),
     // Shown with the "BPM" switch (DetectionCard reads it).
     tempoOf: ann => live.tempoCache.get(ann, live.novelty),
     onTempo: ann => showDetectionTempo(ann, { novelty: () => live.novelty, cache: live.tempoCache }),

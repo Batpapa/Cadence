@@ -1,8 +1,8 @@
 // FolkFriend's cleaned energies as the decoder's extra class view (decoder.ts's ClassView). The
 // decoder knows nothing of FolkFriend: it reads any view of the 12 classes, frame by frame. This
 // file is the adapter — FolkFriend's format and the settings its cleaned energies are read with.
-// The caller runs FolkFriend (in Cadence: src/session/recognition/folkfriendView.ts) and folds its
-// output here.
+// The caller runs FolkFriend and folds its output here. Not used by the app since the decoder
+// unification (2026-12-08): kept for the benches and experiments/score-follow/lib/unifiedFeatures.mjs.
 
 import type { ClassView } from './decoder.ts';
 

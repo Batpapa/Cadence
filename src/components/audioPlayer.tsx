@@ -10,7 +10,7 @@ import { AudioEngine, type AudioEffects } from './audioEngine';
 import { SyncedScore, passStartsOf } from './syncedScore';
 import type { ScoreEditor } from './scoreEditor';
 import { localMatch, type FollowResult } from '../session/scoreFollow';
-import { qualityColour, faded } from './followColour';
+import { qualityColour, faded, type QualityScale } from './followColour';
 import { CustomSelect } from './customSelect';
 import { NodeSlot } from './nodeSlot';
 import { StarIcon, PencilIcon, TrashIcon, CheckIcon, PlusIcon, AddClipIcon, CrossIcon, ResetIcon, ChevronDownIcon, TuningForkIcon } from './icons';
@@ -69,9 +69,9 @@ const AHEAD_ALPHA = 0.35;
 
 /** A bar's two fills, played and still to play, for a share of notes on the
  *  score (followColour.ts) — null outside the aligned span. */
-function barFillsOf(share: number | null): { played: string; ahead: string } | null {
+function barFillsOf(share: number | null, scale?: QualityScale): { played: string; ahead: string } | null {
   if (share === null) return null;
-  const played = `color-mix(in oklab, ${qualityColour(share)} ${Math.round(QUALITY_TINT * 100)}%, var(--color-accent))`;
+  const played = `color-mix(in oklab, ${qualityColour(share, scale)} ${Math.round(QUALITY_TINT * 100)}%, var(--color-accent))`;
   return { played, ahead: faded(played, AHEAD_ALPHA) };
 }
 
@@ -460,6 +460,9 @@ export interface PlayerScore {
    *  on the score): the whole waveform is tinted with it — a poor one reads
    *  as poor everywhere (2026-10-29, the user). */
   tint?: number;
+  /** The lines the waveform's colours read a share against (followColour.ts):
+   *  a card recording's own; absent, an alignment's. */
+  quality?: QualityScale;
   /** Semitones the score is drawn moved by, before the player's own
    *  transposition: the score viewer's (fileViewer.ts). */
   keyShift?: number;
@@ -557,12 +560,13 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
   // the aligned span, the waveform's own colours.
   const barCount = status.kind === 'ready' ? status.waveform.length : 0;
   const tint = score?.tint;
+  const quality = score?.quality;
   const levels = useMemo(() => {
     if (!barCount) return [];
-    if (!follow) return tint === undefined ? [] : Array.from({ length: barCount }, () => barFillsOf(tint));
+    if (!follow) return tint === undefined ? [] : Array.from({ length: barCount }, () => barFillsOf(tint, quality));
     const centres = Array.from({ length: barCount }, (_, i) => ((i + 0.5) / barCount) * duration);
-    return localMatch(follow, centres, LOCAL_MATCH_HALF_S).map(barFillsOf);
-  }, [follow, tint, barCount, duration]);
+    return localMatch(follow, centres, LOCAL_MATCH_HALF_S).map(share => barFillsOf(share, quality));
+  }, [follow, tint, quality, barCount, duration]);
   const levelsRef = useRef(levels);
   levelsRef.current = levels;
   // Painted at once: the alignment may land while paused, when the frame

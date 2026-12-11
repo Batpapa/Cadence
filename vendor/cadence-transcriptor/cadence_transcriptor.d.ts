@@ -21,7 +21,9 @@
 export function analyse(pcm: Float32Array, rate: number, size: number, hop: number, floor_db: number, fmin: number, fmax: number, hpss_time: number, hpss_freq: number, acf: boolean, acf_every: number, want_peaks: boolean, flux_lag: number, max_peaks: number): Spectrum;
 /**
 * The analysis fed a chunk at a time: a frame is analysed as soon as its samples are in, its
-* peaks once the frames its harmonic mask reads are.
+* peaks once the frames its harmonic mask reads are (hpss_time / 2 frames later). take()
+* hands out the frames completed so far and forgets them (a live session of hours keeps
+* only the rings, the frames not yet taken and under a window of samples).
 */
 export class Analyzer {
   free(): void;
@@ -47,14 +49,22 @@ export class Analyzer {
 */
   push(chunk: Float32Array): void;
 /**
-* The analysis of everything pushed.
+* The frames completed since the previous take (possibly none), forgotten here.
+* @returns {Spectrum}
+*/
+  take(): Spectrum;
+/**
+* The pending frames completed (their mask reads the frames there are), then as take():
+* the analysis of everything pushed when take() was never called.
 * @returns {Spectrum}
 */
   finish(): Spectrum;
 }
 /**
 * One analysis: per frame, energy and onset value; the autocorrelation (frames x 61) and
-* the peaks (frame t's from start[t] to start[t + 1]) when asked for.
+* the peaks (frame t's from start[t] to start[t + 1]) when asked for. From Analyzer::take,
+* the frames completed since the previous take, the first of them frame `first` of the
+* stream (start[] counted from their own first peak).
 */
 export class Spectrum {
   free(): void;
@@ -75,6 +85,10 @@ export class Spectrum {
 */
   freq(): Float32Array;
 /**
+* @returns {number}
+*/
+  first(): number;
+/**
 * @returns {Uint32Array}
 */
   start(): Uint32Array;
@@ -87,6 +101,121 @@ export class Spectrum {
 */
   frames(): number;
 }
+/**
+*/
+export class TuneSearch {
+  free(): void;
+/**
+* aliases_from_tune_id's JSON.
+* @param {string} tune_id
+* @returns {string}
+*/
+  aliases_of(tune_id: string): string;
+/**
+* One setting at a time (the other way in).
+* @param {string} id
+* @param {string} tune_id
+* @param {string} meter
+* @param {string} mode
+* @param {string} abc
+* @param {string} dance
+* @param {string} contour
+* @param {string | undefined} [source]
+*/
+  add_setting(id: string, tune_id: string, meter: string, mode: string, abc: string, dance: string, contour: string, source?: string): void;
+/**
+* @param {string} tune_id
+* @param {(string)[]} names
+*/
+  set_aliases(tune_id: string, names: (string)[]): void;
+/**
+* settings_from_tune_id's JSON; [] for a tune the index does not hold.
+* @param {string} tune_id
+* @returns {string}
+*/
+  settings_of(tune_id: string): string;
+/**
+* Adds an index (JSON text, FolkFriend's format). Call `finish` once every index is in.
+* Returns the settings read, -1 when the text is not JSON.
+* @param {string} text
+* @returns {number}
+*/
+  add_index_json(text: string): number;
+/**
+* FolkFriend's contour_to_abc; undefined where it panicked (no note, a foreign character).
+* @param {string} contour
+* @returns {string | undefined}
+*/
+  contour_to_abc(contour: string): string | undefined;
+/**
+* Weighted query (research): one weight per contour symbol, 1.0 = FolkFriend's score.
+* @param {string} contour
+* @param {Float32Array} weights
+* @returns {string}
+*/
+  query_weighted(contour: string, weights: Float32Array): string;
+/**
+* Settings re-aligned after the n-gram pass, in the written key (default 4000).
+* @param {number} n
+*/
+  set_num_repass(n: number): void;
+/**
+* The sources that win ties among equal scores, first first.
+* @param {(string)[]} order
+*/
+  set_source_order(order: (string)[]): void;
+/**
+* Queries shorter than this many symbols find nothing (default 20).
+* @param {number} n
+*/
+  set_min_query_length(n: number): void;
+/**
+* @returns {number}
+*/
+  len(): number;
+/**
+*/
+  constructor();
+/**
+* run_transcription_query's JSON: the first 20 tunes.
+* @param {string} contour
+* @returns {string}
+*/
+  query(contour: string): string;
+/**
+* Ranks and inverted grams: the index is ready to be asked.
+*/
+  finish(): void;
+/**
+* The same, the first `limit` tunes (at most 100).
+* @param {string} contour
+* @param {number} limit
+* @returns {string}
+*/
+  query_n(contour: string, limit: number): string;
+/**
+* @param {string} tune_id
+* @returns {boolean}
+*/
+  has_tune(tune_id: string): boolean;
+/**
+* @returns {boolean}
+*/
+  is_empty(): boolean;
+/**
+* Transposed (setting, key) pairs re-aligned besides (default 1000).
+* @param {number} n
+*/
+  set_extra(n: number): void;
+/**
+* The query against these tunes alone (TuneQuery.shortlist's mini index: no source
+* order), the first 20 tunes; unknown tunes left out.
+* @param {string} contour
+* @param {(string)[]} tune_ids
+* @returns {string}
+*/
+  shortlist(contour: string, tune_ids: (string)[]): string;
+}
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -94,18 +223,41 @@ export interface InitOutput {
   readonly memory: WebAssembly.Memory;
   readonly __wbg_analyzer_free: (a: number) => void;
   readonly __wbg_spectrum_free: (a: number) => void;
+  readonly __wbg_tunesearch_free: (a: number) => void;
   readonly analyse: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => number;
   readonly analyzer_finish: (a: number) => number;
   readonly analyzer_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => number;
   readonly analyzer_push: (a: number, b: number, c: number) => void;
+  readonly analyzer_take: (a: number) => number;
   readonly spectrum_acf: (a: number, b: number) => void;
   readonly spectrum_energy: (a: number, b: number) => void;
+  readonly spectrum_first: (a: number) => number;
   readonly spectrum_flux: (a: number, b: number) => void;
   readonly spectrum_frames: (a: number) => number;
   readonly spectrum_freq: (a: number, b: number) => void;
   readonly spectrum_mag: (a: number, b: number) => void;
   readonly spectrum_start: (a: number, b: number) => void;
+  readonly tunesearch_add_index_json: (a: number, b: number, c: number) => number;
+  readonly tunesearch_add_setting: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => void;
+  readonly tunesearch_aliases_of: (a: number, b: number, c: number, d: number) => void;
+  readonly tunesearch_contour_to_abc: (a: number, b: number, c: number, d: number) => void;
+  readonly tunesearch_finish: (a: number) => void;
+  readonly tunesearch_has_tune: (a: number, b: number, c: number) => number;
+  readonly tunesearch_is_empty: (a: number) => number;
+  readonly tunesearch_len: (a: number) => number;
+  readonly tunesearch_new: () => number;
+  readonly tunesearch_query: (a: number, b: number, c: number, d: number) => void;
+  readonly tunesearch_query_n: (a: number, b: number, c: number, d: number, e: number) => void;
+  readonly tunesearch_query_weighted: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+  readonly tunesearch_set_aliases: (a: number, b: number, c: number, d: number, e: number) => void;
+  readonly tunesearch_set_extra: (a: number, b: number) => void;
+  readonly tunesearch_set_min_query_length: (a: number, b: number) => void;
+  readonly tunesearch_set_num_repass: (a: number, b: number) => void;
+  readonly tunesearch_set_source_order: (a: number, b: number, c: number) => void;
+  readonly tunesearch_settings_of: (a: number, b: number, c: number, d: number) => void;
+  readonly tunesearch_shortlist: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
   readonly __wbindgen_malloc: (a: number, b: number) => number;
+  readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
   readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
   readonly __wbindgen_free: (a: number, b: number, c: number) => void;
 }

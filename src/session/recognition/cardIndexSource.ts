@@ -14,7 +14,7 @@ import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import { fetchAbcLink, peekAbcLink } from '../../services/abcLink';
 import { kvGet, kvSet } from '../db';
 import { isTune } from '../../services/cardTypeService';
-import { abcVersionHash, cardGuidOf, cardTuneId, cardVersionHashOf, type CardIndexTune, type CardIndexVersion } from './cardIndex';
+import { abcVersionHash, cardIdOf, cardTuneId, cardVersionHashOf, type CardIndexTune, type CardIndexVersion } from './cardIndex';
 import { setCardSettingResolver, type SettingAbcMeta } from './indexStore';
 import { indexedTuneIdOf } from './externalIndex';
 import { setRecognitionSources } from '../recognitionClient';
@@ -192,22 +192,23 @@ export async function cardIndexTunes(
   // or a link is still recognised, with fewer versions.
   onUnreachable?.([...unreachable].filter(card => !byCard.get(card)?.length).length);
   return [...byCard].filter(([, versions]) => versions.length > 0)
-    .map(([card, versions]) => ({ guid: card.guid, indexTuneId: indexTuneOf(card), name: card.name, versions }));
+    .map(([card, versions]) => ({ cardId: card.id, indexTuneId: indexTuneOf(card), name: card.name, versions }));
 }
 
 function metaOf(abc: string, card: Card): SettingAbcMeta {
   const block = parseAbcBlock(abc);
   return {
     abc, meter: meterOf(block.meter), mode: abcKeyToMode(block.key), dance: danceOf(block.rhythm, card),
-    tune_id: indexTuneOf(card) ?? cardTuneId(card.guid),
+    tune_id: indexTuneOf(card) ?? cardTuneId(card.id),
   };
 }
 
 /** The tune card a card setting id belongs to, or null (gone, or no longer a
  *  tune). */
 function cardOfSetting(settingId: string, cards: Record<string, Card>): Card | null {
-  const guid = cardGuidOf(settingId);
-  const card = guid ? Object.values(cards).find(c => c.guid === guid) : undefined;
+  const id = cardIdOf(settingId);
+  // Own properties only: the id comes from stored or received data.
+  const card = id !== null && Object.hasOwn(cards, id) ? cards[id] : undefined;
   return card && isTune(card) ? card : null;
 }
 
@@ -216,7 +217,7 @@ function cardOfSetting(settingId: string, cards: Record<string, Card>): Card | n
 function knownVersion(settingId: string, card: Card): SettingAbcMeta | null {
   const hash = cardVersionHashOf(settingId);
   const known = hash ? versionsByHash.get(hash) : undefined;
-  return known && known.card.guid === card.guid ? metaOf(known.abc, card) : null;
+  return known && known.card.id === card.id ? metaOf(known.abc, card) : null;
 }
 
 /** The card's score — its first ABC, attached or linked, what the score
@@ -245,10 +246,10 @@ function carriedVersion(settingId: string, state: AppState): SettingAbcMeta | nu
   const abc = carriedVersions(state).get(settingId);
   if (!abc) return null;
   const block = parseAbcBlock(abc);
-  const guid = cardGuidOf(settingId);
+  const cardId = cardIdOf(settingId);
   return {
     abc, meter: meterOf(block.meter), mode: abcKeyToMode(block.key), dance: block.rhythm.toLowerCase(),
-    tune_id: guid ? cardTuneId(guid) : settingId,
+    tune_id: cardId ? cardTuneId(cardId) : settingId,
   };
 }
 

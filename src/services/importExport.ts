@@ -164,12 +164,6 @@ function migrateRawCards(cards: unknown[], from: number): void {
       }
     }
   }
-  if (from < 5) {
-    for (const raw of cards) {
-      const card = raw as Record<string, unknown>;
-      if (!card['guid']) card['guid'] = generateId();
-    }
-  }
   if (from < 6) {
     for (const raw of cards) {
       const card = raw as Record<string, unknown>;
@@ -213,23 +207,21 @@ function isPlaceholderId(v: unknown): boolean {
  *  giving it a small negative "id" (e.g. -1, -2…) — real ids (crypto.randomUUID())
  *  never start with "-", so a placeholder can never collide with or be mistaken
  *  for a genuine one (e.g. a card re-imported from an actual Cadence export).
- *  Replaces every placeholder card id with a real id/guid, then rewrites any
- *  "card" attachment pointing at that placeholder to the real id/guid. */
+ *  Replaces every placeholder card id with a real id, then rewrites any "card"
+ *  attachment pointing at that placeholder to the real id. */
 function resolvePlaceholderIds(cards: unknown[]): void {
-  const idMap = new Map<string, { id: string; guid: string }>();
+  const idMap = new Map<string, string>();
   for (const raw of cards) {
     if (!isRecord(raw) || !isPlaceholderId(raw['id'])) continue;
     const id = generateId();
-    const guid = generateId();
-    idMap.set(String(raw['id']), { id, guid });
+    idMap.set(String(raw['id']), id);
     raw['id'] = id;
-    raw['guid'] = guid;
   }
   if (idMap.size === 0) return;
   const remap = (ref: unknown) => {
     if (!isRecord(ref)) return;
     const target = idMap.get(String(ref['id']));
-    if (target) { ref['id'] = target.id; ref['guid'] = target.guid; }
+    if (target) ref['id'] = target;
   };
   for (const raw of cards) {
     if (!isRecord(raw)) continue;
@@ -284,12 +276,14 @@ function sanitizeAttachment(raw: unknown): unknown {
   return raw;
 }
 
-/** The three fields every card reference must carry, whatever role it plays —
+/** The two fields every card reference must carry, whatever role it plays —
  *  an attachment or one of a tuneset's tunes. `externalId` is left alone: it's
- *  optional, and an absent one simply skips that resolution step. */
+ *  optional, and an absent one simply skips that resolution step. A guid, read
+ *  by nothing since 2026-12-08 (services/cardGuid.ts), is dropped: the
+ *  normalisation writes its own. */
 function sanitizeCardRef(raw: Record<string, unknown>): Record<string, unknown> {
   if (typeof raw['id'] !== 'string') raw['id'] = '';
-  if (typeof raw['guid'] !== 'string') raw['guid'] = '';
+  delete raw['guid'];
   if (typeof raw['title'] !== 'string') raw['title'] = '';
   // Optional, and only meaningful inside a set. Anything that is not a number
   // is dropped rather than coerced — clampRepeat already reads absent as one
@@ -312,7 +306,9 @@ function sanitizeCard(raw: unknown): Card {
   }
   delete content['externalId'];
   if (typeof card['id'] !== 'string' || !card['id']) card['id'] = generateId();
-  if (typeof card['guid'] !== 'string' || !card['guid']) card['guid'] = generateId();
+  // Read by nothing since 2026-12-08 (services/cardGuid.ts): the
+  // normalisation writes its own, the card's id.
+  delete card['guid'];
   if (typeof card['name'] !== 'string') card['name'] = '';
   if (typeof card['defaultImportance'] !== 'number') card['defaultImportance'] = 1;
   if (!Array.isArray(card['tags'])) card['tags'] = [];
@@ -344,7 +340,7 @@ function sanitizeCard(raw: unknown): Card {
   return card as unknown as Card;
 }
 
-/** Fallback for "card" attachments still without a real id/guid after
+/** Fallback for "card" attachments still without a real id after
  *  `resolvePlaceholderIds` (e.g. the AI didn't use a placeholder id) — matches
  *  against the other cards in the same batch by exact name instead. Cards
  *  already carrying real ids (e.g. re-imported from a genuine Cadence export) are untouched. */
@@ -358,7 +354,7 @@ function resolveLocalCardRefs(cards: Card[]): void {
     for (const ref of refs) {
       if (ref.id) continue;
       const target = byName.get(ref.title);
-      if (target && target !== c) { ref.id = target.id; ref.guid = target.guid; }
+      if (target && target !== c) ref.id = target.id;
     }
   }
 }

@@ -696,7 +696,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     // waveform's tint uses the same scale — on the tab's text, and under it
     // when it is the one on, in place of the accent.
     const colour = !s || s.kind === 'aligning' ? null
-      : s.percent !== undefined ? qualityColour(s.percent / 100) : 'var(--color-danger)';
+      : s.percent !== undefined ? qualityColour(s.percent / 100, s.scale) : 'var(--color-danger)';
     // While it aligns, the tab is its progress bar (below): in the accent,
     // over no fill of its own.
     const aligning = s?.kind === 'aligning';

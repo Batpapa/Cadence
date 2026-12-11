@@ -65,6 +65,14 @@ export interface LiveFollowOptions {
   switchPenalty: number;
   /** How far back the position is read, in frames. */
   lagFrames: number;
+  /** Frames by which a frame's features come after the frame itself (beyond
+   *  the frame: the feed's own lateness, not its delivery's): the position is
+   *  stamped that much earlier. */
+  latencyFrames: number;
+  /** Coming into the tune at one of its first `headSpan` quavers costs
+   *  `headBonus` less than `enterPenalty`: a tune is started from its top. */
+  headBonus: number;
+  headSpan: number;
   /** Frames the raw verdict must hold before the cursor shows, and before it
    *  goes: a cursor that blinks is worse than one a moment late. */
   showFrames: number;
@@ -80,7 +88,18 @@ export const LIVE_FOLLOW_DEFAULTS: LiveFollowOptions = {
   minRatio: 0.45,
   maxRatio: 2.2,
   durWeight: 2,
-  otherPenalty: 1.2,
+  // 2026-12-08, the unified decoder (decoder unification, step 3): the feed is
+  // no longer FolkFriend's take_features but the decoder's own (half our
+  // salience rows, half its class posteriors at their octave profiles: the
+  // "F5" feed, liveFollowWorker.ts), and five settings moved with it, measured
+  // together on 7 pub sessions (340 stretches) and the cello: otherPenalty
+  // 1.2 -> 0.8, wrongPenalty 2.5 -> 1.5, enterPenalty 15 -> 25, lagFrames
+  // 3 -> 5, and the head of the tune (headBonus). The cursor on the right
+  // quaver as often as with FolkFriend (73.7 %), a cursor shown where no tune
+  // is played 63.7 % of that time instead of 80.2, the p90 error 239 ms
+  // instead of 261, the cello's opening followed 90 % of the time instead of
+  // 29. otherPenalty trades the two: 0.9 gave 74.6 % of ghosts for 73.6 right.
+  otherPenalty: 0.8,
   noiseFloor: Math.log(0.01 + 2 / MIDI_NUM),
   octaveWeight: 0.6,
   // The first take from the app (2026-11-01, the user, Man of Aran played
@@ -101,7 +120,8 @@ export const LIVE_FOLLOW_DEFAULTS: LiveFollowOptions = {
   // Lover, 511 quavers) a wrong first guess takes longer to correct (3.3 s
   // to acquire instead of 1.2), and a cursor lingers about a second on a
   // tune that stops under an accompaniment that goes on.
-  wrongPenalty: 2.5,
+  // 1.5 since the unified decoder's feed (2026-12-08, above).
+  wrongPenalty: 1.5,
   quietPenalty: 2,
   // Since leaving costs 40, a stop under loud noise (a fifth of the music's
   // energy over every pitch) was never left: half a second at 0.1. A note
@@ -124,8 +144,9 @@ export const LIVE_FOLLOW_DEFAULTS: LiveFollowOptions = {
   // time: at 15 (and LiveCursor's confirmSeconds 0.4) the cursor is on the
   // right note 71 % of the time instead of 61 and jumps back 130 times
   // instead of 864 (Anglade, 20 tunes), 45 % and 227 instead of 37 % and
-  // 1996 (the pub afternoon).
-  enterPenalty: 15,
+  // 1996 (the pub afternoon). 25 since the unified decoder's feed (2026-12-08,
+  // above): fewer ghosts (-3.4 points) at the same quavers.
+  enterPenalty: 25,
   // 40, not 4: see wrongPenalty above.
   exitPenalty: 40,
   // 15, not 2 (2026-11-01): « far more in time played fast than slow » (the
@@ -139,7 +160,22 @@ export const LIVE_FOLLOW_DEFAULTS: LiveFollowOptions = {
   // pubs (Anglade, 12 tunes) 82 % instead of 79, p90 error 135 ms instead of
   // 178; synthetic runs unchanged. 30 and 60: the same as 15.
   switchPenalty: 15,
-  lagFrames: 3,
+  // 5 since the unified decoder's feed (2026-12-08, above).
+  lagFrames: 5,
+  // Told by whoever feeds the follower (liveFollowWorker.ts: half a frame
+  // with the decoder's rows, whose own delay its clock already leaves out:
+  // +0.5 took a -9 ms shift away and gained half a point of right quavers,
+  // +1 overshot).
+  latencyFrames: 0,
+  // 10 over the first 4 quavers (2026-12-08, the user's approval of this prior
+  // for the Play-along: when in doubt, a tune is started from its beginning).
+  // The cello (an A part whose bars 5-7 repeat bars 1-3): the follower sat on
+  // bars 5-7 for 7 s while bars 1-3 were played, the notes being the same;
+  // nothing but the head of the tune tells them apart that early. 91 % of
+  // its frames right instead of 84, first right at 2.9 s instead of 6.8. In
+  // pubs: neutral on the quaver (+0.2 at most), 1 to 1.5 points of ghosts.
+  headBonus: 10,
+  headSpan: 4,
   // 15 over 5: a little fewer cursors outside the tune, no later acquisition.
   showFrames: 15,
   // 20 over 33: a cursor left on a stopped tune 12 % of the time outside it
@@ -163,8 +199,9 @@ export interface LiveEstimate {
    *  (0 ≤ quaver < quavers). Null while the tune is not heard there — also
    *  for a moment inside `follow`, which LiveCursor rides out. */
   quaver: number | null;
-  /** Seconds from the first frame the position is for — `lagFrames` before
-   *  the end of the last frame heard, or where the tune was come back into. */
+  /** Seconds from the first frame the position is for — `lagFrames` (and
+   *  `latencyFrames`) before the end of the last frame heard, or where the
+   *  tune was come back into. */
   at: number;
   /** The local tempo, quavers per second, over the last `rateSeconds`. */
   rate: number;
@@ -235,6 +272,8 @@ export class LiveFollower {
   private curI = -1;
   private away = 0;
   private v = 0;
+  /** The null model's value: the path that stays outside the tune all along. */
+  private nv = 0;
 
   /** `score`: MIDI pitches, one per quaver of a pass (scoreFollow.ts). */
   constructor(score: number[], options: Partial<LiveFollowOptions> = {}) {
@@ -292,9 +331,17 @@ export class LiveFollower {
    *  negative (VersionWatch). */
   get value(): number { return this.v; }
 
-  /** One more frame of pitch energies (MIDI_NUM values, FolkFriend's
-   *  `take_features`), and where the score now stands. `level`: the mean
-   *  square of the frame's samples, when there are samples to measure. */
+  /** The log-likelihood of the frames heard if no tune were played at all —
+   *  every frame scored as "outside the tune" — so that `value` minus this,
+   *  over a stretch, says how much better the score explains the music than
+   *  nothing does (the live recognition's tune trackers, tuneTracker.ts).
+   *  Read only: the follower itself never uses it. */
+  get nullValue(): number { return this.nv; }
+
+  /** One more frame of pitch energies (MIDI_NUM values, MIDI 48 up: the
+   *  unified decoder's Play-along rows since 2026-12-08, FolkFriend's
+   *  `take_features` before), and where the score now stands. `level`: the
+   *  mean square of the frame's samples, when there are samples to measure. */
   push(frame: ArrayLike<number>, level?: number): LiveEstimate {
     const { opt, rows, ringB, ringF, C, O, M, mArg, L } = this;
     const N = this.quavers;
@@ -356,6 +403,7 @@ export class LiveFollower {
     const stay = O[f % ringB]!;
     const leave = this.eBest - opt.exitPenalty;
     const oNow = (leave > stay ? leave : stay) + other;
+    this.nv += other;
     O[T1 % ringB] = oNow;
     this.oFrom[T1 % ringF] = leave > stay ? this.eArg : -1;
 
@@ -375,6 +423,7 @@ export class LiveFollower {
         const prev = i === 0 ? N - 1 : i - 1;
         const row = rows[i]!;
         const cT = C[cNow + row]!;
+        const enterAt = opt.enterPenalty - (i < opt.headSpan ? opt.headBonus : 0);
         let b = -Infinity, bk = 0, bs = 0;
         for (let k = 1; k <= kTop; k++) {
           const sb = (T1 - k) % ringB;
@@ -384,7 +433,7 @@ export class LiveFollower {
           let e = best[at]!, src = h;
           const m = M[at]! - opt.switchPenalty;
           if (m > e) { e = m; src = mArg[at]!; }
-          const o = O[sb]! - opt.enterPenalty;
+          const o = O[sb]! - enterAt;
           if (o > e) { e = o; src = H; }
           if (e === -Infinity) continue;
           const v = e + cT - C[sb * MIDI_NUM + row]!;
@@ -420,7 +469,7 @@ export class LiveFollower {
       this.run = 0;
     }
     if (this.state !== 'follow') { this.curI = -1; this.away = 0; }
-    const lagAt = (T1 - opt.lagFrames) / opt.fps;
+    const lagAt = (T1 - opt.lagFrames - opt.latencyFrames) / opt.fps;
     if (!inTune || this.state !== 'follow') {
       return { state: this.state, quaver: null, at: lagAt, rate: 0, bpm: 0, match: null };
     }
@@ -498,7 +547,7 @@ export class LiveFollower {
         if (t === pc) hit++;
       }
     }
-    return { quaver, at: u / opt.fps, rate, match: heard ? hit / heard : null };
+    return { quaver, at: (u - opt.latencyFrames) / opt.fps, rate, match: heard ? hit / heard : null };
   }
 }
 

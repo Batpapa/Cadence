@@ -97,9 +97,11 @@ describe('what the AI is shown', () => {
     const v = smartView(s, false);
     expect(v.analyses.map(a => a.name)).toEqual(['New', 'Old']);
     expect(v.analyses[1]).toMatchObject({ duration: 3600, source: 'live', folder: '2026' });
+    // The confidence the app shows (certainty.ts): the user's word is certain; the
+    // other, sigmoid(-4.5 + 7 x 1 + 2.5 ln 1) = 0.92 (no alternate, no window).
     expect(v.analyses[1]!.detections).toEqual([
-      { tune: "O'neill's", externalId: 'thesession:1', dance: 'jig', start: 11, end: 71, confidence: 0.82, confirmed: true, liked: true },
-      { tune: 'The Kesh', externalId: 'thesession:55', dance: 'jig', start: 300, end: 360, confidence: 0.82, rated: 'hard' },
+      { tune: "O'neill's", externalId: 'thesession:1', dance: 'jig', start: 11, end: 71, confidence: 1, confirmed: true, liked: true },
+      { tune: 'The Kesh', externalId: 'thesession:55', dance: 'jig', start: 300, end: 360, confidence: 0.92, rated: 'hard' },
     ]);
   });
 

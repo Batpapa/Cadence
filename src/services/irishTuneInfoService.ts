@@ -255,7 +255,6 @@ export function tuneToCard(tune: TuneDetail, audioFile?: FileEntry | null): Card
   const attachments: Attachment[] = audioFile ? [{ type: 'file', ...audioFile }] : [];
   return {
     id: generateId(),
-    guid: generateId(),
     name: tune.name,
     defaultImportance: 1,
     tags,

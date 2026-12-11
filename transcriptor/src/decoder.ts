@@ -103,8 +103,10 @@ function classStep(from: number, to: number): number {
  *  recogniser's windows too (« Moteur unique »): ONE regime for writing ABC and for recognising.
  *  cutCost 2 -> 1.5: transcription as good (sessions tokens 66.8 -> 67.4, tuneset 84.0 -> 84.2),
  *  the right tune first in 91.8 -> 92.3 % of the windows; an extra class view at 0.2 (when one is
- *  given — in Cadence FolkFriend's cleaned energies, folkfriendView.ts): 92.3 -> 93.2 %, the gain
- *  in the least clear windows (79.0 -> 82.4 %), transcription unchanged within the judges' noise. */
+ *  given — FolkFriend's cleaned energies, folkfriendView.ts): 92.3 -> 93.2 %, the gain in the
+ *  least clear windows (79.0 -> 82.4 %), transcription unchanged within the judges' noise. Since
+ *  2026-12-08 Cadence hears with the unified decoder (unified/, which reads these settings and
+ *  has its own view: recipe.ts); the extra view here serves the benches and the experiments. */
 export const DEFAULTS: DecoderOptions = {
   radius: 3, threshold: 0.5, pitchWeight: 0.25, cutCost: 1.5, onsetGain: 0.9, repeatCost: 8, repeatGain: 0.5,
   intervalWeight: 0, floor: 0.01, restLevel: 0.1, restSlope: 2, levelPct: 0.95, voicingFrom: 'energy',

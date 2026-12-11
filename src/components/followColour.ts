@@ -1,4 +1,6 @@
-import { MATCH_GOOD, MATCH_USABLE, LIVE_MATCH_GOOD, LIVE_MATCH_USABLE } from '../session/scoreFollow';
+import {
+  MATCH_GOOD, MATCH_USABLE, LIVE_MATCH_GOOD, LIVE_MATCH_USABLE, CARD_MATCH_GOOD, CARD_MATCH_USABLE,
+} from '../session/scoreFollow';
 
 // ── The colour of an alignment's quality ─────────────────────────────────────
 // One continuous scale for how well a score holds on a recording — the
@@ -7,11 +9,13 @@ import { MATCH_GOOD, MATCH_USABLE, LIVE_MATCH_GOOD, LIVE_MATCH_USABLE } from '..
 // little below MATCH_USABLE, amber halfway to MATCH_GOOD, green from it on;
 // mixed in between, in the theme's own three colours.
 
-/** The two lines a share is read against: an alignment's (the default), or the
- *  Play-along's, whose features run on another scale (see scoreFollow.ts). */
+/** The two lines a share is read against: an alignment's (the default), the
+ *  Play-along's, whose features run on another scale, or a card recording's,
+ *  whose verdict has lines of its own (see scoreFollow.ts). */
 export interface QualityScale { good: number; usable: number }
 export const ALIGNMENT_SCALE: QualityScale = { good: MATCH_GOOD, usable: MATCH_USABLE };
 export const LIVE_SCALE: QualityScale = { good: LIVE_MATCH_GOOD, usable: LIVE_MATCH_USABLE };
+export const CARD_SCALE: QualityScale = { good: CARD_MATCH_GOOD, usable: CARD_MATCH_USABLE };
 
 /** Steps the scale is drawn in: finer would be invisible, and each step is a
  *  string a frame compares. */

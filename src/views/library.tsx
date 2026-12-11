@@ -827,7 +827,7 @@ export function LibraryView() {
               }
               card.tunes = (setCard.tunes ?? []).map(ref => {
                 const twin = replacedInRun.get(ref.id);
-                return twin ? { ...ref, id: twin.id, guid: twin.guid } : ref;
+                return twin ? { ...ref, id: twin.id } : ref;
               });
             } },
           ],

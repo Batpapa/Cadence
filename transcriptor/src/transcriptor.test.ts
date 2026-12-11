@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { transcribeNotes, asClassNotes, resample, RATE, type Note } from './decoder.ts';
-import { recognitionContour } from './recognition.ts';
+import { contourOf } from './recognition.ts';
 import { classView, CLEAN_VIEW } from './folkfriendView.ts';
 
 /** Harmonic tones (MIDI pitch, start s, length s): 6 partials falling as 1/h, a 5 ms attack,
@@ -67,24 +67,24 @@ describe('transcribeNotes', () => {
   });
 });
 
-describe('recognitionContour', () => {
-  it('writes a window as FolkFriend\'s query, one pitch class a quaver', () => {
-    // a reel's bar twice over at 110 crotchets a minute: quavers, then a crotchet
-    const bar: [number, number][] = [[62, 1], [66, 1], [69, 1], [66, 1], [62, 1], [66, 1], [69, 2]];
-    const q = 60 / 110 / 2;
-    const tune: [number, number, number][] = [];
-    let t = 0.3;
-    for (let r = 0; r < 4; r++) for (const [p, n] of bar) { tune.push([p, t, n * q]); t += n * q; }
-    const { contour, tuning } = recognitionContour(synth(tune, t + 0.3), RATE);
+describe('contourOf', () => {
+  /** FolkFriend's frames a second: the notes' durations are counted in them. */
+  const FPS = 48000 / 1024;
+
+  it('writes notes as FolkFriend\'s query, one pitch class a quaver', () => {
+    // a reel's bar four times over at 110 crotchets a minute: quavers, then a crotchet
+    const bar: [number, number][] = [[2, 1], [6, 1], [9, 1], [6, 1], [2, 1], [6, 1], [9, 2]];
+    const q = (60 / 110 / 2) * FPS;
+    const notes: [number, number, number][] = [];
+    for (let r = 0; r < 4; r++) for (const [c, n] of bar) notes.push([c, n * q, 1]);
     // D F# A: c = 'a' + 2, F# 'g', A 'j'; the crotchet as two quavers of its class
-    expect(contour).toBe('cgjgcgjj'.repeat(4));
-    expect(Math.abs(tuning)).toBeLessThan(0.05);
+    expect(contourOf(notes)).toBe('cgjgcgjj'.repeat(4));
   });
 
-  it('gives nothing to query in silence', () => {
-    // (white noise alone does give ghost notes — the voicing is read against the window's
-    // own level; on the bar-noise recording of the bench, no detection all the same)
-    expect(recognitionContour(new Float32Array(3 * RATE), RATE).contour).toBe('');
+  it('gives nothing to query for 3 notes or fewer, nor for notes too short or of no power', () => {
+    expect(contourOf([[2, 13, 1], [6, 13, 1], [9, 13, 1]])).toBe('');
+    // 4 notes, but one too short (under 3 frames) and one of no power
+    expect(contourOf([[2, 13, 1], [6, 13, 1], [9, 2, 1], [11, 13, 0]])).toBe('');
   });
 });
 

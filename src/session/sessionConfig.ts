@@ -47,7 +47,10 @@ export const ANALYSIS_WINDOW_S = 10;
  *  (~700 MB/h decoded) is what IMPORT_WARN_MINUTES guards against. */
 export const ANALYSIS_SAMPLE_RATE = 48000;
 
-/** The rates FolkFriend accepts (`set_sample_rate` refuses anything else). */
+/** The rates FolkFriend accepts (`set_sample_rate` refuses anything else). Its
+ *  engine no longer hears the audio (2026-12-08), and the app ships none of it
+ *  since 2026-12-09 (transcriptor/README.md); a capture outside this range
+ *  still gets a 48 kHz context (sources.ts, playAlongClient.ts). */
 export const FF_SAMPLE_RATE_MIN = 3952;
 export const FF_SAMPLE_RATE_MAX = 66974;
 
@@ -102,14 +105,13 @@ export const IMPORT_MIN_S = 20;
 /** Signal seconds per chunk streamed from FileSource to the worker. */
 export const FILE_CHUNK_S = 1;
 
-/** PCM windows fed to FolkFriend (SPEC_WINDOW_SIZE in ff_config.rs). */
-export const FF_PCM_WINDOW = 1024;
-
-// ── FolkFriend detector parameters ────────────────────────────────────────────
-// The WASM engine is a generic detector: its own defaults are upstream
-// FolkFriend's, and the values that suit Cadence are set HERE, by the caller
-// (ffWorker.ts at init; experiments/noise-study reads the same constants so the
-// test fixtures are generated with exactly what the app runs).
+// ── Index search parameters ──────────────────────────────────────────────────
+// The index search is Cadence's own since 2026-12-09, derived from FolkFriend's
+// WASM engine, which only searched the index from 2026-12-08 (the unified
+// decoder hears the audio); FolkFriend's defaults are upstream's, and the
+// values that suit Cadence are set HERE, by the caller (folkfriendQuery.ts's
+// configureForQuery; experiments/noise-study reads the same constants).
+// Measured when FolkFriend still decoded the windows too.
 //
 // CURRENT OPTIMUM, from the 2026-09-13 ranking study
 // (the ranking study's campaign notes (outside the repo)). Together with
@@ -126,20 +128,26 @@ export const FF_PCM_WINDOW = 1024;
  *  FRAMES, so a faster candidate tempo (a finer grid) always fits better: it
  *  overshoots. Same audio, when allowed to go faster the right tune's rank got
  *  worse 97 times for 20 better (p ≈ 1e-13). Capping at 180 gained 70 net rank-1
- *  windows. Widening to 320 was measured too: no effect. */
+ *  windows. Widening to 320 was measured too: no effect.
+ *  FolkFriend's own decoder only: the app no longer sets it (the FolkFriend
+ *  module it shipped had no decoder from 2026-12-08, and it ships none since
+ *  2026-12-09); kept for
+ *  experiments/noise-study, which reads it from this file. */
+// ts-prune-ignore-next
 export const FF_TEMPO_MIN_BPM = 60;
+// ts-prune-ignore-next
 export const FF_TEMPO_MAX_BPM = 180;
 
-/** Settings re-aligned by Needleman-Wunsch after the n-gram pass. Engine
- *  default 2000. A tune with many settings is reported with its BEST one, so
+/** Settings re-aligned by Needleman-Wunsch after the n-gram pass.
+ *  FolkFriend's default 2000. A tune with many settings is reported with its BEST one, so
  *  aligning more settings raises the right tune's score: +58 net rank-1 windows
  *  for 7 lost, no effect on noise, query ×1.5 (scalar build). 8000 gains 2 more
  *  tunes for 1 more false positive at ×2.4 — not worth it yet. Lowering it loses
  *  real detections (see ff_config.rs). */
 export const FF_QUERY_REPASS_SIZE = 4000;
 
-/** Contours shorter than this many symbols (quavers) are not queried. Engine
- *  default 0. Scores are normalised by the shorter sequence, so a very short
+/** Contours shorter than this many symbols (quavers) are not queried.
+ *  FolkFriend's default 0. Scores are normalised by the shorter sequence, so a very short
  *  contour finds a chance alignment somewhere in 55 000 settings; a slower tempo
  *  cap makes noise transcribe to such contours (lower quartile 37 → 12 symbols).
  *  At 20, not one window carrying the right tune was emptied, and noise scored

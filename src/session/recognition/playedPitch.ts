@@ -26,9 +26,10 @@ import { localIdOf } from './indexedId';
 // detection, the pitch stays within 5.8 cents (p99). Research record outside the
 // repo (recognition-research/JOURNAL.md, sections 17-17.2).
 
-/** Raw any-key query record fields this needs (FolkFriend fork): the
- *  transposition is 0-11 above the setting as written, `other_keys` the tune's
- *  other aligned (setting, transposition, score) pairs, best first. */
+/** Raw any-key query record fields this needs (the index search's answer,
+ *  FolkFriend's JSON): the transposition is 0-11 above the setting as written,
+ *  `other_keys` the tune's other aligned (setting, transposition, score) pairs,
+ *  best first. */
 export interface RawKeyedRecord {
   setting_id: string;
   setting: { tune_id: string };
@@ -75,8 +76,8 @@ export function settingOffset(a: string, b: string): number {
   return best > 6 ? best - 12 : best;
 }
 
-/** A tune's settings as [settingId, contour] — from the engine (FolkFriendWASM
- *  .settings_from_tune_id) in the worker. */
+/** A tune's settings as [settingId, contour] — from the index search
+ *  (TuneSearch.settings_of, folkfriendQuery.ts) in the worker. */
 export type SettingsOf = (tuneId: string) => Array<[string, string]>;
 
 /** Per-session cache of the tunes' main settings and of setting offsets. */

@@ -94,10 +94,12 @@ export interface EmbedEntry {
 /** A pointer to another card, independent of the role that pointer plays.
  *  Two roles carry it today: an attachment (a mention, alongside files and
  *  embeds) and a tuneset's `tunes` list (the set's definition). Resolution
- *  order is id → guid → externalId — see resolveCardRef. */
+ *  order is id → externalId — see resolveCardRef. */
 export interface CardRef {
-  id: string;          // local UUID — fast path
-  guid: string;        // stable guid — cross-device
+  id: string;          // the card's id: the same on every device, kept through export and import
+  /** Read by nothing since 2026-12-08: a copy of `id`, written by
+   *  stateNormalise for the bundles that still resolve by it (cardGuid.ts). */
+  guid?: string;
   externalId?: string; // TheSession etc. — portable
   title: string;       // snapshot of card name, fallback if unresolved
   /** How many times this tune is played HERE. A property of the tune's place in
@@ -190,8 +192,13 @@ export type FileAttachment = Extract<Attachment, { type: 'file' }>;
 export type ResolvableFile = FileEntry & { external?: ExternalFile };
 
 export interface Card {
+  /** The card's one identity: a UUID, the same on every device (the state
+   *  travels whole through Drive) and kept through export and import. */
   id: string;
-  guid: string;
+  /** Read by nothing since 2026-12-08: a copy of `id`, written by
+   *  stateNormalise for the bundles that still read it (cardGuid.ts). It was a
+   *  second UUID, born with the id and never apart from it. */
+  guid?: string;
   name: string;
   defaultImportance: number; // default: 1
   tags: string[];

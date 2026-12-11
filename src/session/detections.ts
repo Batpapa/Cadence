@@ -1,6 +1,6 @@
 import type { Card } from '../types';
 import { analyserModuleOf, type Analysis, type Detection } from './model';
-import { cardGuidOf, cardTuneId } from './recognition/cardIndex';
+import { cardIdOf, cardTuneId } from './recognition/cardIndex';
 import { indexedTuneIdOf } from './recognition/externalIndex';
 
 // ── "Detected in": the sessions where a card's tune was recognised ────────────
@@ -37,19 +37,20 @@ export function indexTuneId(card: Card): string | null {
 }
 
 /** The tune id a detection of this card carries: TheSession's when the card is
- *  a TheSession tune, else the card's own, `card:<guid>` — what the recogniser
+ *  a TheSession tune, else the card's own, `card:<id>` — what the recogniser
  *  names a tune card by when it found it from the card's ABC (cardIndex.ts). */
 export function detectionTuneId(card: Card): string {
-  return indexTuneId(card) ?? cardTuneId(card.guid);
+  return indexTuneId(card) ?? cardTuneId(card.id);
 }
 
-/** The card a detection's tune id names: by its guid for a card's own tune
- *  (`card:<guid>`, whatever the card has become since), else the card with
+/** The card a detection's tune id names: by its id for a card's own tune
+ *  (`card:<id>`, whatever the card has become since), else the card with
  *  that tune id as its external id ("thesession:55") — the first in `cards`
  *  order, as `findByExternalId(tuneId)` answers it. */
 export function cardOfTuneId(tuneId: string, cards: Record<string, Card>): Card | undefined {
-  const guid = cardGuidOf(tuneId);
-  if (guid !== null) return Object.values(cards).find(c => c.guid === guid);
+  const id = cardIdOf(tuneId);
+  // Own properties only: the id comes from stored or received data.
+  if (id !== null) return Object.hasOwn(cards, id) ? cards[id] : undefined;
   return Object.values(cards).find(c => c.externalId === tuneId);
 }
 
@@ -59,7 +60,7 @@ export function cardOfTuneId(tuneId: string, cards: Record<string, Card>): Card 
 export function cardsByExternalTuneId(cards: Record<string, Card>): (tuneId: string) => Card | undefined {
   const byTune = new Map<string, Card>();
   for (const card of Object.values(cards)) {
-    const own = cardTuneId(card.guid);
+    const own = cardTuneId(card.id);
     if (!byTune.has(own)) byTune.set(own, card);
     // Its external id as is, as cardOfTuneId compares it.
     const ext = card.externalId;
@@ -84,7 +85,7 @@ export function cardsByExternalTuneId(cards: Record<string, Card>): (tuneId: str
 export function findCardDetections(card: Card, sessions: Record<string, Analysis>): CardDetectionGroup[] {
   // Its TheSession tune, and its own tune id (cardIndex.ts): a card linked to
   // TheSession after it had been recognised from its ABC has detections of both.
-  const tuneIds = new Set([cardTuneId(card.guid)]);
+  const tuneIds = new Set([cardTuneId(card.id)]);
   const theSession = indexTuneId(card);
   if (theSession !== null) tuneIds.add(theSession);
 

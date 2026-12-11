@@ -19,7 +19,6 @@ export function buildTunesetCard(
 ): Card {
   return {
     id: opts.newId(),
-    guid: opts.newId(),
     // Replaced on the first normalisation anyway — computedName is on.
     name: tunes.map(c => c.name).join(TUNESET_NAME_SEPARATOR),
     defaultImportance: 1,
@@ -27,7 +26,7 @@ export function buildTunesetCard(
     type: CARD_TYPE_TUNESET,
     computedName: true,
     tunes: tunes.map(c => ({
-      id: c.id, guid: c.guid, externalId: c.externalId, title: c.name,
+      id: c.id, externalId: c.externalId, title: c.name,
       ...(opts.defaultRepeat > 1 ? { repeat: opts.defaultRepeat } : {}),
     })),
     content: { notes: '', attachments: opts.attachments },

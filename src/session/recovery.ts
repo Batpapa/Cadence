@@ -1,4 +1,5 @@
 import { patchWebmDuration } from './audio/webmDuration';
+import { repairLiveRecording } from './audio/webmGapRepair';
 import {
   listDraftSessions, collectChunks, collectChunkCopies, clearChunks, saveSessionAudio, saveSessionMeta, loadSessionAudio,
   loadSessionWindows, deleteSessionWindows, deleteSession,
@@ -60,10 +61,59 @@ export function recomputeDetections(
   return tracker.list();
 }
 
+/** How long the interrupted recording surely ran, pauses excluded, in ms —
+ *  for the hole repair's guard (webmGapRepair.ts), which must not fill a
+ *  pause: the elapsed time its draft was last written with, or the moment its
+ *  last window was read (liveSession.ts's `wallMs`, the same clock), whichever
+ *  is later. Null when neither is known — a draft from before either was
+ *  written: the recording is then not repaired, as there is nothing to hold
+ *  its timeline to.
+ *
+ *  Not the chunk count × timeslice: a page hidden flushes a short chunk
+ *  (recorder.ts, flushWhenHidden), so that count runs ahead of the recording,
+ *  and a guard set too far would let a pause through. */
+function surelyRecordedMs(session: Analysis, windows: readonly WindowResult[] | undefined): number | null {
+  let ms = Number.isFinite(session.duration) && session.duration > 0 ? session.duration * 1000 : 0;
+  for (const w of windows ?? []) {
+    const wallMs = (w as { wallMs?: unknown }).wallMs;
+    if (typeof wallMs === 'number' && Number.isFinite(wallMs)) ms = Math.max(ms, wallMs);
+  }
+  return ms > 0 ? ms : null;
+}
+
+/** The recording put together from its chunks AS STORED, its holes filled,
+ *  or null — not a WebM, no holes, nothing to hold its timeline to, the
+ *  repair not sure of itself — for the usual path. The chunks are read a
+ *  slice at a time by the repair, never copied: what it returns is bytes of
+ *  its own (the iPhone rule, collectChunkCopies), so it may be kept once they
+ *  are cleared. */
+async function repairedOrphanAudio(
+  session: Analysis, mimeType: string, windows: readonly WindowResult[] | undefined,
+): Promise<Blob | null> {
+  if (!mimeType.includes('webm')) return null;
+  const recordedMs = surelyRecordedMs(session, windows);
+  if (recordedMs === null) return null;
+  const stored = await collectChunks(session.id);
+  if (stored.length === 0) return null;
+  // The recording ran on past that moment, up to the crash, but no more than
+  // about a window's hop while its windows kept being read: the next would
+  // have been. Chunks running further — the recognition had fallen behind —
+  // fail the guard, and the recording goes the usual path.
+  return repairLiveRecording(new Blob(stored, { type: mimeType }), recordedMs + ANALYSIS_HOP_S * 1000);
+}
+
 async function finalizeOrphan(session: Analysis): Promise<void> {
-  // Copies: the file is saved and the chunks cleared below (collectChunkCopies).
-  const chunks = await collectChunkCopies(session.id);
   const mimeType = session.mimeType || 'audio/webm';
+  const windows = await loadSessionWindows(session.id);
+  // Its holes filled first, as a stop would have (recorder.ts) — before any
+  // copy is made, so the two are never in memory together. The bounds are
+  // not put on the passes again here: a recovery puts none on them at all
+  // (it replays the windows only), so none were read in the unrepaired
+  // chunks.
+  const repaired = session.discardAudio ? null : await repairedOrphanAudio(session, mimeType, windows);
+  // Copies: the file is saved and the chunks cleared below (collectChunkCopies).
+  // Not needed once repaired — only counted.
+  const chunks = repaired ? await collectChunks(session.id) : await collectChunkCopies(session.id);
   // Chunk count × timeslice is a better duration estimate than wall-clock
   // deltas here — it isn't thrown off by a backgrounded/suspended tab. But it
   // only holds while one chunk is one timeslice: a recording put back from its
@@ -83,7 +133,9 @@ async function finalizeOrphan(session: Analysis): Promise<void> {
   //
   // Missing too when it was started not to be kept (keepRecordings.ts): the
   // chunks go below with the rest of the draft.
-  if (chunks.length > 0 && !session.discardAudio) {
+  if (repaired) {
+    await saveSessionAudio(session.id, repaired);
+  } else if (chunks.length > 0 && !session.discardAudio) {
     let blob = new Blob(chunks, { type: mimeType });
     if (mimeType.includes('webm')) {
       try {
@@ -93,7 +145,6 @@ async function finalizeOrphan(session: Analysis): Promise<void> {
     await saveSessionAudio(session.id, blob);
   }
 
-  const windows = await loadSessionWindows(session.id);
   const annotations = windows
     ? recomputeDetections(windows, ANALYSIS_HOP_S, session.confirmations)
     // Fallback for a draft persisted before this replay mechanism existed

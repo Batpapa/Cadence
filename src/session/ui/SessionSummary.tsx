@@ -26,6 +26,7 @@ import { tuneName } from './tuneNames';
 import { alternatePickFields, withManualAlternate, manualAlternateRemovalFields, insertionIndex } from '../model';
 import { samePlayedPitch } from '../recognition/pitchSplit';
 import { bucketOf } from '../recognition/viterbiSegmenter';
+import { certaintyOf } from '../recognition/certainty';
 import { DETECTION_TEMPORAL_CONFIG } from '../recognition/detectionTemporalConfig';
 import { DetectionCard, type DetectionCardOptions } from './DetectionCard';
 import { DetectionSeekBar } from './DetectionSeekBar';
@@ -78,6 +79,7 @@ import { repinSetReview, recutSetClip, setReviewId, type Span } from './tunesetS
 // tick counter; what an edit leaves to do afterwards (ratings, clips) reads the
 // analysis as it is now through `current`, since `session` is the one before.
 
+/** The timeline's bands, by certainty (certainty.ts, as the cards' badges). */
 const BUCKET_SEGMENT: Record<Detection['bucket'], string> = {
   high: 'rgb(var(--color-success-ch) / 0.75)',
   medium: 'rgb(var(--color-warn-ch) / 0.75)',
@@ -1193,6 +1195,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
                 survivor.confidence = Math.max(survivor.confidence, gone.confidence);
                 // The recogniser's own thresholds: a copy written here on
                 // 2026-07-16 (0.7/0.5) never followed them when they moved.
+                // LEGACY until 2027-01-11 — Detection.bucket, not read since 2026-12-11 (display reads certaintyOf): stop writing it.
                 survivor.bucket = bucketOf(survivor.confidence, DETECTION_TEMPORAL_CONFIG);
                 // The note of the one merged away is the user's writing: kept,
                 // under the survivor's, rather than lost with the detection.
@@ -1530,7 +1533,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
               // where it starts.
               width: `${((end - ann.start) / session.duration) * 100}%`,
               minWidth: '2px',
-              backgroundColor: BUCKET_SEGMENT[ann.bucket],
+              backgroundColor: BUCKET_SEGMENT[certaintyOf(ann).level],
               backgroundImage: HATCH[i % 2],
               ...(isCurrent ? { boxShadow: 'inset 0 0 0 1.5px var(--color-primary)' } : {}),
             }}

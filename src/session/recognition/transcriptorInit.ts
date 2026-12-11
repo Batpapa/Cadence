@@ -1,7 +1,7 @@
 import init, { Analyzer } from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
 import { useAnalysis } from '../../../transcriptor/src/decoder.ts';
 import type { AnalysisOptions, Peaks } from '../../../transcriptor/src/spectrum.ts';
-import { supportsSimd } from './folkfriendInit';
+import { supportsSimd } from './simdSupport';
 
 // ── The transcription's spectral analysis in WebAssembly ─────────────────────
 // transcriptor/src/spectrum.ts's analysis, the same steps compiled from Rust (transcriptor/rust,

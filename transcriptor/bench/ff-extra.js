@@ -12,11 +12,13 @@ const corpora = require(`${BENCH}/lib/corpora`);
 const { userItems } = require(`${BENCH}/lib/user`);
 const [corpus, tag = 'ffx'] = process.argv.slice(2);
 const X = JSON.parse(process.env.EXTRA || '{"drone":469,"stride":47,"topk":5}');
-const VENDOR = path.join(__dirname, '../../vendor/folkfriend');
+// FolkFriend's whole engine, the fork's `full` build (the app ships none of it since 2026-12-09, and the
+// module it shipped from 2026-12-08 had no audio path).
+const VENDOR = `${WS}/folkfriend-src/rust/pkg-full`;
 
 (async () => {
   const mod = await import(pathToFileURL(path.join(VENDOR, 'folkfriend.js')).href);
-  await mod.default(fs.readFileSync(path.join(VENDOR, 'folkfriend_bg_simd.wasm')));
+  await mod.default(fs.readFileSync(path.join(VENDOR, 'folkfriend_bg.wasm')));
   process.env.FLUTE_EVERY = '1';
   const items = corpus === 'tuneset' ? corpora.tunesetItems() : corpus === 'session' ? corpora.sessionItems() : corpus === 'dotted' ? corpora.dottedItems() : corpus === 'flute' ? corpora.fluteItems() : userItems();
   for (let i = 0; i < items.length; i++) {

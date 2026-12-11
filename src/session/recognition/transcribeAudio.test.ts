@@ -1,9 +1,6 @@
-import { describe, expect, it, beforeAll } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import abcjs from 'abcjs';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import init from '../../../vendor/folkfriend/folkfriend.js';
-import { transcribeAudio, writeTune, type TranscribeSettings } from './transcribeAudio';
+import { transcribeAudio, writeTune, alignBars, type TranscribeSettings } from './transcribeAudio';
 
 // The transcription end to end, in Node, on scenes whose truth is known: tunes written
 // here in a little ABC (explicit accidentals, no key signature), played by harmonic tones whose
@@ -74,10 +71,6 @@ const scenes = {
   // Antton's waltz in five (Valse5T.zip), its first part as written
   fiveTime: { abc: 'c2c BG | F2E DC | c2c BG | F2E DC | E2E DE | C2C A,C | D2D CD | D5', quaversPerS: 5, bar: 5, beat: 5 },
 } as const;
-
-beforeAll(async () => {
-  await init(readFileSync(resolve(__dirname, '../../../vendor/folkfriend/folkfriend_bg_simd.wasm')));
-});
 
 /** Each scene transcribed once. */
 const heard = new Map<string, string | null>();
@@ -167,35 +160,28 @@ describe('transcribeAudio: what the user said of the recording (the Transcriptio
   }, T);
 });
 
-describe('writeTune: "Align the bars" (the Transcription module, 2026-11-28)', () => {
+describe('alignBars: "Align the bars" (the Transcription module; through the audio sync since 2026-12-08)', () => {
   // the reel, whose bars the transcriber lays half a bar out (the last test below): the user
   // taps its first note
   const pcm = () => play(scenes.reel.abc, scenes.reel);
   const draftOf = (abc: string) => ['X: 1', 'T: Reel', abc.trim()].join('\n');
-
-  it('the bars laid out through the note tapped, the same notes; kept as the setting', () => {
-    const audio = pcm();
+  const transcribedDraft = (audio: Float32Array) => {
     const first = writeTune(audio, RATE);
-    if (!first || first === 'changed') throw new Error('not transcribed');
-    expect(body(first.abc).startsWith('D2 FA dAFA|')).toBe(false);
-    const aligned = writeTune(audio, RATE, () => {}, {}, { draft: draftOf(first.abc), symbol: 0 });
-    if (!aligned || aligned === 'changed') throw new Error('not aligned');
-    expect(body(aligned.abc).startsWith('D2 FA dAFA|')).toBe(true);
-    // the notes as they were, quaver by quaver: only how they are written moved with the bar
-    // lines (a note across a new one tied, "D3" become "D-D2"), and the last note, held to the
-    // end of its bar, which is another bar now
-    const quavers = (abc: string) => {
-      const out: string[] = [];
-      for (const m of body(abc).matchAll(/([_^=]?[A-Ga-gz][,']*)(\d*)/g)) for (let k = 0; k < Number(m[2] || 1); k++) out.push(m[1]!);
-      while (out.length > 1 && out[out.length - 1] === out[out.length - 2]) out.pop();
-      return out.slice(0, -1).join(' ');
-    };
-    expect(quavers(aligned.abc)).toBe(quavers(first.abc));
-    // the instant kept writes the same bars again (transcribing again keeps it)
-    expect(aligned.downbeat).toBeGreaterThan(0);
-    const again = writeTune(audio, RATE, () => {}, { downbeat: aligned.downbeat });
-    expect(again !== 'changed' && again?.abc).toBe(aligned.abc);
-  }, T);
+    if (!first) throw new Error('not transcribed');
+    return draftOf(first.abc);
+  };
+  const aligned = (audio: Float32Array, draft: string, symbol: number) => {
+    const r = alignBars(audio, RATE, draft, symbol);
+    if (r === 'unreadable') throw new Error('unreadable');
+    return r;
+  };
+  /** The notes written, quaver by quaver: what a new bar line must not change (a note across
+   *  one tied, "D3" become "D-|D2"). */
+  const quavers = (abc: string) => {
+    const out: string[] = [];
+    for (const m of body(abc).matchAll(/([_^=]?[A-Ga-gz][,']*)(\d*)/g)) for (let k = 0; k < Number(m[2] || 1); k++) out.push(m[1]!.replace(/[_^=]/, ''));
+    return out.join(' ');
+  };
 
   /** The notes and rests of the score as the viewer counts them (abcViewer.ts symbolRank):
    *  abcjs's elements of the first voice, with where each starts, in quavers, and the bar
@@ -216,43 +202,71 @@ describe('writeTune: "Align the bars" (the Transcription module, 2026-11-28)', (
     return { notes, bars };
   };
 
-  it('the score drawn and the transcriber count the same notes (a tap is found back)', () => {
+  it('the bars laid out through the note tapped, the notes as written; the instant kept', () => {
     const audio = pcm();
-    const first = writeTune(audio, RATE);
-    if (!first || first === 'changed') throw new Error('not transcribed');
-    const draft = draftOf(first.abc);
+    const draft = transcribedDraft(audio);
+    expect(body(draft).startsWith('D2 FA dAFA|')).toBe(false);
+    const a = aligned(audio, draft, 0);
+    expect(body(a.abc).startsWith('D2 FA dAFA|')).toBe(true);
+    expect(header(a.abc, 'T')).toBe(' Reel');
+    expect(quavers(a.abc)).toBe(quavers(draft));
+    // the first note, played 0.3 s in
+    expect(Math.abs(a.downbeat! - 0.3)).toBeLessThan(0.1);
+    // the instant kept: transcribing again lays the bars through it too
+    const again = writeTune(audio, RATE, () => {}, { downbeat: a.downbeat });
+    expect(body(again!.abc).startsWith('D2 FA dAFA|')).toBe(true);
+  }, T);
+
+  it('the score drawn and the alignment count the same notes (a tap is found back)', () => {
+    const audio = pcm();
+    const draft = transcribedDraft(audio);
     const count = engraved(draft).notes.length;
     expect(count).toBeGreaterThan(50);
-    // the last note the score draws is one the transcriber wrote, the one after is not
-    expect(writeTune(audio, RATE, () => {}, {}, { draft, symbol: count - 1 })).not.toBe('changed');
-    expect(writeTune(audio, RATE, () => {}, {}, { draft, symbol: count })).toBe('changed');
+    // the last note the score draws is one it counts, the one after is not
+    expect(alignBars(audio, RATE, draft, count - 1)).not.toBe('unreadable');
+    expect(alignBars(audio, RATE, draft, count)).toBe('unreadable');
   }, T);
 
   it('a note tapped in the middle: the whole tune laid out again, before it too, every bar full', () => {
     const audio = pcm();
-    const first = writeTune(audio, RATE);
-    if (!first || first === 'changed') throw new Error('not transcribed');
-    const draft = draftOf(first.abc);
-    // the second time through (64 quavers a time), its second bar's first note, "B": its
-    // first note is the first time's last, held (repeated notes merged, the last test below)
+    const draft = transcribedDraft(audio);
+    // the second time through (64 quavers a time), its second bar's first note
     const { notes } = engraved(draft);
     const rank = notes.findIndex(at => at === notes[0]! + 64 + 8);
     expect(rank).toBeGreaterThan(0);
-    const aligned = writeTune(audio, RATE, () => {}, {}, { draft, symbol: rank });
-    if (!aligned || aligned === 'changed') throw new Error('not aligned');
-    expect(body(aligned.abc).startsWith('D2 FA dAFA|')).toBe(true);
-    const { bars, notes: after } = engraved(draftOf(aligned.abc));
+    const a = aligned(audio, draft, rank);
+    expect(body(a.abc).startsWith('D2 FA dAFA|')).toBe(true);
+    const { bars, notes: after } = engraved(a.abc);
     const end = after[after.length - 1]!;
-    // every bar between two bar lines eight quavers long, to the end of the tune
     for (let k = 1; k < bars.length; k++) if (bars[k]! <= end) expect(bars[k]! - bars[k - 1]!).toBe(8);
   }, T);
 
-  it('a draft the transcriber no longer writes: said, nothing aligned', () => {
+  it('an edited draft is aligned as it is, the edits kept (nothing transcribed again)', () => {
     const audio = pcm();
-    const first = writeTune(audio, RATE);
-    if (!first || first === 'changed') throw new Error('not transcribed');
-    expect(writeTune(audio, RATE, () => {}, {}, { draft: draftOf(first.abc.replace('D2', 'E2')), symbol: 0 })).toBe('changed');
-    expect(writeTune(audio, RATE, () => {}, {}, { draft: draftOf(first.abc), symbol: 100000 })).toBe('changed');
+    const draft = transcribedDraft(audio);
+    // a note changed, a roll added on another: the recording still plays this ABC
+    const edited = draft.replace(/\bdAFA\b/, 'dAGA').replace(/\bBEED\b/, 'B~EED');
+    const a = aligned(audio, edited, 0);
+    expect(body(a.abc).startsWith('D2 FA dAGA|')).toBe(true);
+    expect(body(a.abc)).toContain('~E');
+    expect(quavers(a.abc)).toBe(quavers(edited));
+    expect(a.downbeat).toBeDefined();
+  }, T);
+
+  it('an ABC the recording does not play: its bars a bar\'s length apart from the note tapped, no instant kept', () => {
+    const audio = pcm();
+    const other = draftOf(['M:4/4', 'L:1/8', 'K:G', 'G2 BG dGBG | c2 ec BcAF | G2 BG dGBG | AGFE D4 |]'].join('\n'));
+    const a = aligned(audio, other, 1);
+    expect(a.downbeat).toBeUndefined();
+    expect(body(a.abc).startsWith('G2| BGdG BG c2|')).toBe(true);
+    const { bars, notes } = engraved(a.abc);
+    const end = notes[notes.length - 1]!;
+    for (let k = 1; k < bars.length; k++) if (bars[k]! <= end) expect(bars[k]! - bars[k - 1]!).toBe(8);
+  }, T);
+
+  it('an ABC it cannot lay bars out in: said, nothing written', () => {
+    const audio = pcm();
+    expect(alignBars(audio, RATE, draftOf('M:4/4\nL:1/8\nK:D\nV:1\nD2FA dAFA|\nV:2\nD8|'), 0)).toBe('unreadable');
   }, T);
 });
 

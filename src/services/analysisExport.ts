@@ -8,6 +8,7 @@ import { buildZip, type ZipEntry } from './zip';
 import { safeFileName } from './attachmentNames';
 import { theSessionNumberOf } from '../session/recognition/indexedId';
 import { titleOrUnnamed } from '../session/unnamedTune';
+import { certaintyOf, certaintyPercent } from '../session/recognition/certainty';
 
 // ── Read-only exports of an analysis ─────────────────────────────────────────
 // The .cds package (sessionShareService.ts) exists to travel BACK into Cadence:
@@ -97,6 +98,15 @@ function analysisFacts(session: Analysis): Array<[label: string, value: string]>
   ];
 }
 
+/** The confidence the app shows (certainty.ts: the chance the detection names
+ *  the right tune, since 2026-12-10; before, the mean window score), in whole
+ *  percents rounded down as the badge writes it — 100 only for the user's own
+ *  word (confirmed, or added by hand). */
+function confidencePercent(d: Detection): number {
+  if (d.manual || d.userConfirmed) return 100;
+  return Math.floor(Math.min(certaintyOf(d).p, 0.999999) * 100);
+}
+
 export interface TextReportOptions {
   /** The full report — times, confidence, meter, marks. Without it, the short
    *  setlist people paste into a chat: "- Morrison's (jig)", one line per tune
@@ -136,7 +146,7 @@ export function analysisTextReport(session: Analysis, { detailed = false, nameOf
   dets.forEach((d, i) => {
     if (brk[i]) out.push('');
     const marks = [
-      d.userConfirmed ? 'confirmed' : `${Math.round(d.confidence * 100)}%`,
+      d.userConfirmed ? 'confirmed' : d.manual ? '100%' : certaintyPercent(certaintyOf(d).p),
       d.liked ? 'liked' : '',
     ].filter(Boolean).join('  ');
     out.push(`${hms(d.start)} - ${hms(endOf(d, session))}  ${label(d).padEnd(width + 2)}${marks}`.trimEnd());
@@ -208,7 +218,7 @@ export function analysisCsv(session: Analysis, nameOf: NameOf = rawName, setBrea
       nameOf(d),
       d.dance,
       d.meter,
-      String(Math.round(d.confidence * 100)),
+      String(confidencePercent(d)),
       d.userConfirmed ? 'yes' : '',
       d.liked ? 'yes' : '',
       tempo ? String(Math.round(tempo.value)) : '',

@@ -67,18 +67,31 @@ type StretchNode = AudioWorkletNode & {
   latency(): Promise<number>;
 };
 
-type StretchFactory = (ctx: BaseAudioContext) => Promise<StretchNode>;
+/** `moduleUrl`: where the library's AudioWorklet module is, when set — its
+ *  own hook (createNode.moduleUrl); unset, it builds one from a Blob. */
+type StretchFactory = ((ctx: BaseAudioContext) => Promise<StretchNode>) & { moduleUrl?: string };
 let stretchFactory: Promise<StretchFactory> | null = null;
 
-/** The library, loaded as the very file it ships. It builds its AudioWorklet
- *  module from its own functions' source text (`${Module}`), which a bundler's
- *  minifier would rewrite — renamed variables that no longer exist once that
- *  text runs alone in the worklet. Through a Blob URL it stays untouched, and
- *  is part of the bundle: nothing for the service worker to miss offline. */
+/** The library's file again, emitted as is by webpack: its AudioWorklet
+ *  module. Loaded in a worklet, the file registers its processor itself (its
+ *  "AudioWorklet side"), so nothing there depends on its source text. */
+const STRETCH_WORKLET_URL = new URL('../../node_modules/signalsmith-stretch/SignalsmithStretch.mjs', import.meta.url).href;
+
+/** The library, loaded as the very file it ships. Left to itself it builds its
+ *  AudioWorklet module from its own functions' source text (`${Module}`) into
+ *  a Blob URL — and /e/OS's Chromium refuses every worklet module from a blob:
+ *  URL (2026-12-09, session/audio/pcmForwarder.worklet.js): no sound at all
+ *  there. Hence `moduleUrl`, the library's own way to name a file instead.
+ *
+ *  The page side still comes through a Blob URL, as it always has (an import,
+ *  which that Chromium allows): the file the library ships, untouched by the
+ *  bundler's minifier, which would rewrite the source text the library reads
+ *  were `moduleUrl` ever unset. */
 function loadStretch(): Promise<StretchFactory> {
   stretchFactory ??= (async () => {
     const url = URL.createObjectURL(new Blob([signalsmithStretchSource], { type: 'text/javascript' }));
     const mod = await import(/* webpackIgnore: true */ url) as { default: StretchFactory };
+    mod.default.moduleUrl = STRETCH_WORKLET_URL;
     return mod.default;
   })();
   return stretchFactory;

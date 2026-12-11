@@ -4,7 +4,7 @@ Application de répétition espacée générale, avec des outils pour musiciens 
 **Le cœur de l'application est 100 % côté client.** :
 TypeScript + Preact + Tailwind + webpack, un petit serveur (Render). Les données de
 chaque utilisateur local vivent dans IndexedDB, avec une synchronisation Google Drive
-optionnelle. Tout le reste — analyse de sessions enregistrées (FolkFriend/WASM), partitions
+optionnelle. Tout le reste — analyse audio (notre décodeur unique et notre recherche dans l'index, TS + WASM ; la recherche est dérivée de FolkFriend, GPL-3.0), partitions
 ABC, import TheSession / irishtune.info — tourne dans le navigateur.
 
 ~175 fichiers TS/TSX, 46 fichiers de tests.
@@ -37,7 +37,7 @@ npm run dev        # webpack serve, port 3002
 npm test           # vitest run
 npx tsc --noEmit   # typage
 npm run build      # production
-npx ts-prune       # exports morts (seul résiduel attendu : vendor/folkfriend initSync)
+npx ts-prune       # exports morts (aucun résiduel attendu)
 ```
 
 **Avant de dire qu'une tâche est finie** : `tsc`, `npm test`, `npm run build` et `ts-prune`
@@ -98,7 +98,7 @@ propres. Les 2 warnings de taille de bundle au build sont normaux et préexistan
 | `src/views/` | écrans (accueil, bibliothèque, carte, révision, modules) |
 | `src/session/` | analyseur de sessions : audio, reconnaissance, UI, stockage propre |
 | `src/trending/` | module tendances |
-| `transcriptor/` | décodeur de notes (transcription cachée, et la reconnaissance depuis le 26-11 ; le décodeur FolkFriend ne sert plus dans l'app, seulement dans les bancs pour comparer) : sources TS + Rust, banc, `README.md`. Les notes de recherche sont HORS dépôt (`../transcription-bench/transcriptor-journal.md`, `../recognition-research/JOURNAL.md`) : ne jamais en remettre dans le dépôt. Cadence importe `transcriptor/src` tel quel (imports en `.ts` : `rewriteRelativeImportExtensions` + `extensionAlias` de webpack) ; le WASM livré est dans `vendor/cadence-transcriptor/`. Les moteurs de reconnaissance : `src/session/recognition/windowEngine.ts` |
+| `transcriptor/` | décodeur de notes. Depuis le 08-12, **un seul décodeur pour toute l'appli** (`transcriptor/src/unified/`) : play-along, reconnaissance et BPM en direct, imports, synchro audio, bornes, enregistrement d'une carte, transcription. Un seul paramétrage et **une seule lecture du son, sans avance**, partout : un fichier se lit exactement comme le direct (le direct donne donc exactement le résultat d'un import). Le décodeur est à latence adaptative : le début et la hauteur d'une note sont définitifs ~0,16 s après son début, sa fin ~0,15 s après sa fin. La recherche dans l'index est la nôtre (Rust, `transcriptor/rust/src/search/`, dérivée de FolkFriend, GPL-3.0, reproduite à l'identique ; côté TS `folkfriendQuery.ts`) ; le format d'index reste celui de FolkFriend. Sources TS + Rust, banc, `README.md`. Les notes de recherche sont HORS dépôt (`../transcription-bench/transcriptor-journal.md`, `../recognition-research/JOURNAL.md`) : ne jamais en remettre dans le dépôt. Cadence importe `transcriptor/src` tel quel (imports en `.ts` : `rewriteRelativeImportExtensions` + `extensionAlias` de webpack) ; le WASM livré est dans `vendor/cadence-transcriptor/`. La reconnaissance : `src/session/recognition/unifiedRecognition.ts` (fenêtres, une seule voie), `tuneTracker.ts` (suiveurs de morceaux, affichage seulement) et `screenDetections.ts` (ce que montre l'écran) ; la certitude affichée (badge, variantes, barres du direct), calculée à l'affichage : `certainty.ts` ; le play-along : `playAlongPipeline.ts` ; synchro, bornes et carte : `syncNotes.ts` ; transcription : `transcribeAudio.ts` |
 | `src/i18n/` | `en.json` + `fr.json`, à garder synchrones |
 | `src/types.ts` | modèle de données, et les commentaires qui disent ce qui est gelé |
 

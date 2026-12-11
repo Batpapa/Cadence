@@ -4,8 +4,11 @@
 // the score's cursor can follow the real recording instead of the synth.
 //
 // Inputs
-//   features — FolkFriend's per-frame pitch energies (`take_features`): frames ×
-//              48, MIDI 48..95, one frame per 1024 samples at 48 kHz.
+//   features — per-frame pitch energies: frames × 48, MIDI 48..95, one frame
+//              per 1024 samples at 48 kHz. Since 2026-12-08 the roll of the
+//              unified decoder's notes (recognition/syncNotes.ts); until then
+//              FolkFriend's features. The Play-along's follower (liveFollow.ts)
+//              reads the decoder's own rows.
 //   score    — MIDI pitches, one per quaver, repeats unfolded: exactly the
 //              recognition index's `contour` of the setting, one pass of the tune.
 //
@@ -21,15 +24,15 @@
 // README there. Synthetic renders with drift, swing, cuts, accompaniment and
 // noise: median onset error 8 ms.
 
-import { ANALYSIS_SAMPLE_RATE, FF_PCM_WINDOW } from './sessionConfig';
+import { ANALYSIS_SAMPLE_RATE } from './sessionConfig';
+import { FOLLOW_HOP } from '../../transcriptor/src/unified/recipe.ts';
 
+/** Pitches per feature frame (`features` is frames × this), from MIDI_LOW. */
 const MIDI_LOW = 48;
 const MIDI_NUM = 48;
-/** Pitches per feature frame: `features` is frames × this. */
-export const FEATURE_PITCHES = MIDI_NUM;
 /** Feature frames per second at the analysis rate — the default; a
- *  recording decoded at its own rate has rate / FF_PCM_WINDOW. */
-export const FOLLOW_FPS = ANALYSIS_SAMPLE_RATE / FF_PCM_WINDOW;
+ *  recording decoded at its own rate has rate / FOLLOW_HOP. */
+export const FOLLOW_FPS = ANALYSIS_SAMPLE_RATE / FOLLOW_HOP;
 
 /** The index's contour alphabet, MIDI_LOW first (ff_config::CONTOUR_TO_QUERY_CHAR). */
 const CONTOUR_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV';
@@ -65,7 +68,7 @@ export interface FollowOptions {
    *  in `transposes`. */
   findKey: boolean;
   /** Feature frames per second: the sample rate the features were made at,
-   *  over FF_PCM_WINDOW. */
+   *  over FOLLOW_HOP. */
   fps: number;
 }
 
@@ -312,8 +315,8 @@ function alignAt(
  *  MATCH_USABLE it is not followed at all — set between the right score in
  *  a noisy pub and a wrong one. The same two lines judge the whole and each
  *  stretch of it. */
-export const MATCH_GOOD = 0.735;
-export const MATCH_USABLE = 0.66;
+export const MATCH_GOOD = 0.85;
+export const MATCH_USABLE = 0.8;
 /** 2026-11-07: the two lines above moved with the features alignments are made
  *  of (scoreFollowWorker.ts reads the cleaned ones since then): the share of
  *  notes on the score runs higher there, the right score's median 0.71 -> 0.80
@@ -321,9 +324,38 @@ export const MATCH_USABLE = 0.66;
  *  among the right scores' shares (0.5 -> 0.66, 0.6 -> 0.735); in an 85-minute
  *  recording that leaves 3 of 24 tunes never played « found » and followed
  *  instead of 7 at 0.5 (15 with the previous features). The Play-along follows
- *  take_features' energies, not the cleaned ones: its own lines, the old. */
-export const LIVE_MATCH_GOOD = 0.6;
-export const LIVE_MATCH_USABLE = 0.5;
+ *  take_features' energies, not the cleaned ones: its own lines, the old.
+ *  2026-12-08 (decoder unification, step 5a): alignments are made of the
+ *  unified decoder's notes (recognition/syncNotes.ts), the right score's
+ *  median share 0.90 over 340 annotated tunes; moved again to equal rarity,
+ *  0.66 -> 0.791 and 0.735 -> 0.843, rounded to 0.80 / 0.85 (6.8 % and 26.5 %
+ *  of the right scores under them) — the lines the benches held for every
+ *  variant of the decoder's notes (incremental-decoder/offline and p0).
+ *  2026-12-08: the Play-along follows the unified decoder's rows instead
+ *  (liveFollowWorker.ts), on which the share runs higher (the right tune's
+ *  p10 / p50 0.72 / 0.87 instead of 0.50 / 0.73, 7 pub sessions): each line
+ *  moved to the value equally rare among the in-tune frames, 0.5 -> 0.71
+ *  (9.1 % under it), 0.6 -> 0.78 (22.2 %). The dot's colour only. */
+export const LIVE_MATCH_GOOD = 0.78;
+export const LIVE_MATCH_USABLE = 0.71;
+/** The verdict on a card's recording (the whole of it, the tune anywhere in
+ *  it): below this share it is not followed — its own line, under
+ *  MATCH_USABLE. Measured on the decoder's notes (2026-12-08, p0's locate
+ *  sweep, an 85-minute session, 27 tunes and 24 never played): 25 tunes
+ *  followed on the stretch found at 0.66 to 0.75, 22 at 0.8; no absent tune
+ *  followed at any of them, the search's own line (LOCATE_WRONG_SHARE) and
+ *  the cover keeping wrong scores out. */
+export const CARD_MATCH_USABLE = 0.66;
+/** A card recording's good line, its colour's green and its « good » word —
+ *  its own, as its verdict is: on MATCH_GOOD, a card followed at 0.66-0.79
+ *  showed red though it was accepted. Measured on the same sweep (2026-12-08,
+ *  the production search line 0.75, shares to 4 decimals): the 25 tunes
+ *  followed at 0.756 to 0.932, median 0.849; no absent tune gets a figure
+ *  there (all 24 cover 4-21 % of a pass). With the search loosened to 0.5,
+ *  3 absent tunes pass the cover, at 0.735 / 0.756 / 0.767 — where wrong
+ *  alignments stop. The line is the first colour step (followColour.ts, 0.02)
+ *  above them: 23 of the 25 right ones reach it, 0.770 and 0.756 under. */
+export const CARD_MATCH_GOOD = 0.78;
 
 /** For each aligned quaver, of its frames that had a pitch at all, how many
  *  had the score's pitch class loudest. */

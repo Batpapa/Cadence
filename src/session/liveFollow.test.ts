@@ -123,8 +123,32 @@ describe('live score following', () => {
       .filter(e => gap(e.quaver!, truth(e.at)!) > 2).length;
     expect(off({})).toBeLessThan(8);
     // Where it used to jump, for most of a second: leaving the tune and
-    // coming back in cost 19, and nothing kept the part being played.
-    expect(off({ exitPenalty: 4, wrongPenalty: Infinity, quietPenalty: 0, jumpMargin: 0, jumpFrames: 0 })).toBeGreaterThan(30);
+    // coming back in cost 19, and nothing kept the part being played (the
+    // settings of then, before those of the unified decoder's feed too).
+    expect(off({ exitPenalty: 4, enterPenalty: 15, otherPenalty: 1.2, lagFrames: 3, headBonus: 0, wrongPenalty: Infinity, quietPenalty: 0, jumpMargin: 0, jumpFrames: 0 })).toBeGreaterThan(30);
+  });
+
+  it('stamps each position earlier by the feed\'s latency, nothing else changed', () => {
+    const { f, frames } = perform(passes(1));
+    const a = run(f, frames), b = run(f, frames, { latencyFrames: 5.5 });
+    expect(b.map(e => e.quaver)).toEqual(a.map(e => e.quaver));
+    expect(b.map(e => e.state)).toEqual(a.map(e => e.state));
+    for (let k = 0; k < a.length; k++) expect(a[k]!.at - b[k]!.at).toBeCloseTo(5.5 / FOLLOW_FPS, 9);
+  });
+
+  it('comes into the tune for less at its head: a tune is started from the top', () => {
+    // The path's value is what tells: played from the top, it came in at the
+    // head, headBonus cheaper; played from bar 3, the same either way.
+    const valueAfter = (played: number[], options: Partial<LiveFollowOptions>) => {
+      const { f, end } = perform(played);
+      const lf = new LiveFollower(tune, options);
+      const upto = Math.floor(end * FOLLOW_FPS);
+      for (let fr = 0; fr < upto; fr++) lf.push(f.subarray(fr * 48, (fr + 1) * 48));
+      return lf.value;
+    };
+    const top = passes(1).slice(0, 24), mid = passes(1, 16).slice(0, 24);
+    expect(valueAfter(top, {}) - valueAfter(top, { headBonus: 0 })).toBeCloseTo(10, 6);
+    expect(valueAfter(mid, {}) - valueAfter(mid, { headBonus: 0 })).toBeCloseTo(0, 6);
   });
 });
 

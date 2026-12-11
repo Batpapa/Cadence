@@ -5,7 +5,7 @@
 // FF_TEMPO_MAX_BPM — reels played at 210 came out at 175 in the median, and a
 // window was within 6 % of the truth one time in five.
 //
-// Here: a novelty curve from FolkFriend's per-frame pitch energies (the rise
+// Here: a novelty curve from per-frame pitch energies (the rise
 // of the pitch distribution, so a slurred change of note counts — a fiddle or
 // a flute has no attack for an onset detector to hear — plus the rise of the
 // energy, for repeated notes), its autocorrelation over the last seconds, and
@@ -25,11 +25,23 @@
 // median, against its passes over its annotated span: within 4 % for 97 %
 // of the 194 tunes where that truth and the alignment agree.
 //
+// Since 2026-12-08 (decoder unification) it is fed the unified decoder's
+// notes rather than FolkFriend's energies: a roll of 48 values a frame, the
+// note's class in four octaves, its last frame silent so that a repeated note
+// rises again (unifiedRecognition.ts) — live the decoder's BPM feed, for what
+// each detection keeps its settled notes (the same one reading, no look-ahead).
+// Measured (incremental-decoder/p0, outside the repo, JOURNAL-p0.md section
+// 5): 85.2 % of the estimates within 4 % against 85.6 % on FolkFriend's,
+// false pulses between tunes 6.2 % -> 0.6 %; a detection's tempo from the
+// files' notes within 4 % for 95.1 % (FolkFriend's 93.9 %).
+//
 // Self-contained on purpose, like liveFollow.ts: Node runs it as it is for
 // the bench (experiments/tempo/).
 
-/** Pitch energies per frame in FolkFriend's features (`take_features`). */
-const PITCHES = 48;
+/** Pitch energies per frame the tracker reads: MIDI 48-95 (FolkFriend's `take_features` layout,
+ *  kept for the unified decoder's roll). */
+export const TEMPO_PITCHES = 48;
+const PITCHES = TEMPO_PITCHES;
 
 export interface TempoOptions {
   /** Seconds the estimate looks back over. */
@@ -109,7 +121,7 @@ function noveltyOf(frame: Float32Array, at: number, prev: Float32Array, prevLog:
   return { value: flux + 0.5 * Math.max(0, log - prevLog), log };
 }
 
-/** The novelty curve of a stream of FolkFriend's features: one value per
+/** The novelty curve of a stream of pitch-energy frames: one value per
  *  frame, each knowing the frame before. */
 export class Novelty {
   private readonly prev = new Float32Array(PITCHES);
@@ -174,7 +186,7 @@ export type TempoReading =
     | { state: 'pulse'; rate: number }
   );
 
-/** The last `windowSeconds` of novelty, fed with FolkFriend's features as
+/** The last `windowSeconds` of novelty, fed with pitch-energy frames as
  *  they come; read it whenever. */
 export class TempoTracker {
   private readonly ring: Float32Array;

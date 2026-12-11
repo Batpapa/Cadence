@@ -1,7 +1,7 @@
 // ── Session recording & recognition data model ───────────────────────────────
 // Tune and setting ids are the merged recognition index's, prefixed with their
 // index (recognition/indexedId.ts): "thesession:55" — the same string as a
-// TheSession card's externalId — or "card:<guid>".
+// TheSession card's externalId — or "card:<id>".
 
 import type { DetectionConfirmation } from './detectionState';
 
@@ -700,6 +700,7 @@ export function manualDetection(
     end,
     // See Detection.manual for why these two are 1/'high' while meanScore is 0.
     confidence: 1,
+    // LEGACY until 2027-01-11 — Detection.bucket, not read since 2026-12-11 (display reads certaintyOf): stop writing it.
     bucket: 'high',
     meanScore: 0,
     // Nothing observed it: no windows, no rivals, and no decoder answer to

@@ -252,6 +252,13 @@ export class DetectionTracker {
     return this.resolution.detections.find(d => d.id === id);
   }
 
+  /** The id of the engine's detection a shown one stands on — the screen's
+   *  provisional name is told by that id (LiveSession.lookFor); absent for a
+   *  confirmation standing on nothing. */
+  rawIdOf(id: string): string | undefined {
+    return this.resolution.rawIdOf.get(id);
+  }
+
   /** Records the user's verdict on a shown detection: any tune confirms it —
    *  the decoder's own pick included — and `null` hands it back to the decoder.
    *  A new verdict on a confirmed detection is the latest word, and keeps the
@@ -465,6 +472,21 @@ export class DetectionTracker {
       .map(d => ({ key: alignKey(d), start: d.start, end: d.end!, settingId: d.settingId, meter: d.meter }));
   }
 
+  /** The detections to put on their passes again once a live recording's
+   *  holes are filled (webmGapRepair.ts, LiveSession.stop): those the
+   *  aligner may work on at all — the very rule of toAlign, a confirmed one
+   *  included (a confirmation names the tune, its bounds stay the decoder's),
+   *  but answered or not — whose stretch, the decoder's bounds, holds more
+   *  than REALIGN_HOLES_MIN_S of holes in all. In playing order. `holes`: on
+   *  the recording's timeline, as FilledHole. */
+  toRealign(holes: readonly { at: number; lengthS: number }[]): Array<{ key: string; start: number; end: number; settingId: string; meter: string }> {
+    if (holes.length === 0) return [];
+    return this.unaligned
+      .filter(d => d.finalized && d.end !== null && d.settingId && !d.detected
+        && holeSecondsWithin(d.start, d.end, holes) > REALIGN_HOLES_MIN_S)
+      .map(d => ({ key: alignKey(d), start: d.start, end: d.end!, settingId: d.settingId, meter: d.meter }));
+  }
+
   /** The answer for one detection, by its alignKey: null when nothing could
    *  be aligned. */
   setSuggestion(key: string, suggestion: { start: number | null; end: number | null } | null): void {
@@ -551,6 +573,20 @@ export class DetectionTracker {
     });
     this.resolution = { ...this.resolution, detections };
   }
+}
+
+/** Holes inside a tune's stretch past which its bounds are worked out again
+ *  on the repaired recording (the user's call, 2026-12-10). Read without them,
+ *  the passes found — hence the end proposed — slide by what is missing:
+ *  ~0.5 s a tune typically on the overloaded phone measured, up to ~5 s in
+ *  its bad stretches. */
+const REALIGN_HOLES_MIN_S = 0.2;
+
+/** Seconds of `holes` inside [start, end]. */
+function holeSecondsWithin(start: number, end: number, holes: readonly { at: number; lengthS: number }[]): number {
+  let sum = 0;
+  for (const h of holes) sum += Math.max(0, Math.min(end, h.at + h.lengthS) - Math.max(start, h.at));
+  return sum;
 }
 
 /** How far a set mark reaches for its detection: a start revised by the

@@ -10,7 +10,7 @@ import { unnamedTuneLabel } from '../unnamedTune';
 // Out of sessionUiShared.tsx since 2026-11-26.
 
 // ── What a recognised tune is called ─────────────────────────────────────────
-// A detection carries a tune id ("thesession:55", "card:<guid>" —
+// A detection carries a tune id ("thesession:55", "card:<id>" —
 // recognition/indexedId.ts) and, as a fallback only, the name it had when it
 // was written (Detection.title): the recognition index's, which holds
 // TheSession's names ENTIRELY in lower case (0 capitals across its 46 867

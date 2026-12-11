@@ -102,7 +102,8 @@ Two files per session:
 
 **Regenerated 2026-09-13 with the production engine and Cadence's detector
 parameters**: tempo search 60-180, shortlist 4000, minimum query length 20 (see
-`src/session/sessionConfig.ts` and `vendor/folkfriend/README.md`). The generator
+`src/session/sessionConfig.ts`; FolkFriend's module, since removed from the app:
+`transcriptor/README.md`). The generator
 (`experiments/noise-study/regenerate-fixtures.js` → `lib/wasmClient.js`) reads
 those constants from sessionConfig.ts, exactly like the window geometry below, so
 the windows here are what the app itself would produce.

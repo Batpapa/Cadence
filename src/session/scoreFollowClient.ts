@@ -76,6 +76,16 @@ const WEIGHTS_LONG: Record<FollowStage, [number, number]> = {
 const overall = (weights: Record<FollowStage, [number, number]>, stage: FollowStage, r: number) =>
   weights[stage][0] + (weights[stage][1] - weights[stage][0]) * Math.min(1, Math.max(0, r));
 
+/** The whole job's ratio from each progress message of one run: the long
+ *  recording's weights from its first scan or locate on. */
+function overallRatio(): (stage: FollowStage, r: number) => number {
+  let weights = WEIGHTS;
+  return (stage, r) => {
+    if (stage === 'scan' || stage === 'locate') weights = WEIGHTS_LONG;
+    return overall(weights, stage, r);
+  };
+}
+
 /** The stretch the alignment was made on, as the player gets it: mono, at
  *  the recording's own rate, starting at the alignment's time 0. `from`:
  *  where they start in the recording, in seconds — the session's time for a
@@ -95,6 +105,10 @@ function runFollowWorker<T>(
   handle: (msg: ScoreFollowResponse, end: WorkerEnd<T>) => void,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
+    // Stopped before it began — a bound alignment skipped while its score was
+    // being drawn (finishingModal): nothing to start, and the abort below
+    // would never come to stop it.
+    if (signal?.aborted) return;
     const worker = new Worker(new URL('./recognition/scoreFollowWorker.ts', import.meta.url), { type: 'module' });
     signal?.addEventListener('abort', () => worker.terminate(), { once: true });
     const end: WorkerEnd<T> = {
@@ -164,14 +178,13 @@ export function followAudio(
     : range
       ? { type: 'follow', audio: audio.blob, score, settingId, from: Math.max(0, followFrom(range.start) - audio.start), to: followTo(range.end) - audio.start }
       : { type: 'follow', audio: audio.blob, score, settingId, from: 0, to: null };
-  let weights = WEIGHTS;
+  const ratio = overallRatio();
   let span: { from: number; to: number; seconds: number } | null = heard
     ? { from: heard.from, to: heard.to, seconds: heard.seconds }
     : null;
   return runFollowWorker<SessionFollow | FollowFailure>(request, signal, (msg, end) => {
     if (msg.type === 'progress') {
-      if (msg.stage === 'scan' || msg.stage === 'locate') weights = WEIGHTS_LONG;
-      onStatus({ stage: msg.stage, ratio: overall(weights, msg.stage, msg.ratio) });
+      onStatus({ stage: msg.stage, ratio: ratio(msg.stage, msg.ratio) });
       return;
     }
     if (msg.type === 'decoded') {
@@ -198,14 +211,18 @@ export function followAudio(
 /** The alignment alone of `score` — or of `settingId`'s index contour only,
  *  `score` empty — over [from, to) of `audio`, in its seconds: no samples
  *  sent back, nothing kept here. For a detection's bounds (boundSuggest.ts),
- *  which nobody listens to through this. `signal` as followAudio's. */
+ *  which nobody listens to through this. `signal` as followAudio's.
+ *  `onRatio`: the whole job's, 0 to 1, as followAudio's status gives it — the
+ *  end of an analysis showing each tune's (finishingModal). */
 export function followSpan(
   audio: Blob, score: number[], settingId: string | undefined, from: number, to: number,
-  signal?: AbortSignal,
+  signal?: AbortSignal, onRatio?: (r: number) => void,
 ): Promise<SessionFollow | FollowFailure> {
   const request: ScoreFollowRequest = { type: 'follow', audio, score, settingId, from, to, samples: false };
+  const ratio = overallRatio();
   return runFollowWorker<SessionFollow | FollowFailure>(request, signal, (msg, end) => {
-    if (msg.type === 'progress' || msg.type === 'decoded') return;
+    if (msg.type === 'progress') { onRatio?.(ratio(msg.stage, msg.ratio)); return; }
+    if (msg.type === 'decoded') return;
     if (msg.type === 'followed') end.resolve({ ...msg.result, from, seconds: to - from });
     else if (msg.type === 'failed') end.resolve(msg.reason);
     else end.reject(unexpected(msg));
@@ -253,9 +270,11 @@ export function decodeAudioSpan(audio: Blob, from: number, to: number, signal?: 
   });
 }
 
-/** What a transcription gave: the ABC (M:, L:, Q:, K: and the tune) — and
- *  the instant a bar was laid out through, in seconds of the recording, when
- *  the bars were aligned (`realign`, or a `settings.downbeat` in the passage). */
+/** What a transcription gave: the ABC (M:, L:, Q:, K: and the tune; with
+ *  `realign`, the whole ABC given, its bars aligned) — and the instant a bar
+ *  was laid out through, in seconds of the recording, when the bars were
+ *  aligned (`realign`, timed on the recording, or a `settings.downbeat` in the
+ *  passage). */
 export type Transcription = { abc: string; downbeat?: number };
 
 /** What to write out of a recording: [from, to) in seconds (the whole of it

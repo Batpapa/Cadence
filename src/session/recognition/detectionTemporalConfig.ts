@@ -298,8 +298,12 @@ export const DETECTION_TEMPORAL_CONFIG: DetectionTemporalConfig = {
 
   rapidChangePenalty: 2.0,
 
-  bucketHighConfidence: 0.61,
-  bucketMediumConfidence: 0.42,
+  // The badge's colours only (the card, the alternates, the TheSession widget):
+  // nothing the segmenter decides reads them. 0.61 / 0.42 until 2026-12-10, rounded
+  // to 0.60 / 0.40 then (the user's call: hundredths read as a precision the score
+  // does not have). The live evidence bars' colours are calibrated against them.
+  bucketHighConfidence: 0.60,
+  bucketMediumConfidence: 0.40,
   maxAlternates: 4,
 
   minSegmentWindows: 2,

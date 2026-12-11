@@ -406,7 +406,7 @@ function RowFigure({ state, best }: { state: RowState; best: boolean }) {
   if (state.kind === 'failed') return <span class="shrink-0 text-xs text-danger max-w-[45%] text-right" title={state.title}>{state.text}</span>;
   const v = state.verdict;
   const percent = v.kind !== 'aligning' ? v.percent : undefined;
-  const colour = percent !== undefined ? qualityColour(percent / 100) : 'var(--color-danger)';
+  const colour = percent !== undefined ? qualityColour(percent / 100, v.kind !== 'aligning' ? v.scale : undefined) : 'var(--color-danger)';
   // The best one in a pill of its colour: white on amber would not read, so
   // the pill is its colour faded, the figure the colour itself.
   return (

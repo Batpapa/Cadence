@@ -957,9 +957,8 @@ function CreateStep({ withDeckChoice, getChosenDeckIds, onOpenCard }: {
     let createdId = '';
     await mutate(s => {
       const id   = generateId();
-      const guid = generateId();
       createdId = id;
-      s.cards[id] = { id, guid, name: trimmed, defaultImportance: 1, tags: [], content: { notes: '', attachments: [] } };
+      s.cards[id] = { id, name: trimmed, defaultImportance: 1, tags: [], content: { notes: '', attachments: [] } };
       // doCreate only ever runs via withDeckChoice, which guarantees the choice.
       addCardsToDecks(s, getChosenDeckIds(), [id]);
     });

@@ -118,11 +118,11 @@ export function tunesetsOf(session: Analysis, newId: () => string): TunesetRecor
 // ── Sets and cards ───────────────────────────────────────────────────────────
 
 /** Every card, by the tune ids its detections carry (its TheSession tune, and
- *  its own `card:<guid>`, cardIndex.ts) — built once, not searched per tune. */
+ *  its own `card:<id>`, cardIndex.ts) — built once, not searched per tune. */
 export function cardsByTuneId(cards: Record<string, Card>): Map<string, Card> {
   const out = new Map<string, Card>();
   for (const card of Object.values(cards)) {
-    const own = cardTuneId(card.guid);
+    const own = cardTuneId(card.id);
     if (!out.has(own)) out.set(own, card);
     const id = indexTuneId(card);
     if (id !== null && !out.has(id)) out.set(id, card);

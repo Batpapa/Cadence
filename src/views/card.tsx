@@ -321,7 +321,7 @@ async function refreshFromTheSession(
 }
 
 /** Full replace via a fresh TheSession fetch — name, tags, notes and
- *  attachments all come from `fetched`; only `id`/`guid` are kept so decks,
+ *  attachments all come from `fetched`; only `id` is kept so decks,
  *  review history and cross-references stay attached to the same card. */
 async function migrateCardToTheSession(cardId: string, sessionId: number): Promise<void> {
   try {

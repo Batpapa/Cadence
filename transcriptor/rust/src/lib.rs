@@ -13,6 +13,9 @@ use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
+/// The tune index search (2026-12-09): Cadence's own, derived from FolkFriend's (search/mod.rs).
+pub mod search;
+
 const ACF_LOW: usize = 40;
 const ACF_N: usize = 61;
 
@@ -123,9 +126,12 @@ fn median(v: &mut [f32]) -> f32 {
 }
 
 /// One analysis: per frame, energy and onset value; the autocorrelation (frames x 61) and
-/// the peaks (frame t's from start[t] to start[t + 1]) when asked for.
+/// the peaks (frame t's from start[t] to start[t + 1]) when asked for. From Analyzer::take,
+/// the frames completed since the previous take, the first of them frame `first` of the
+/// stream (start[] counted from their own first peak).
 #[wasm_bindgen]
 pub struct Spectrum {
+    first: usize,
     frames: usize,
     start: Vec<u32>,
     freq: Vec<f32>,
@@ -137,6 +143,7 @@ pub struct Spectrum {
 
 #[wasm_bindgen]
 impl Spectrum {
+    pub fn first(&self) -> usize { self.first }
     pub fn frames(&self) -> usize { self.frames }
     pub fn start(&self) -> Vec<u32> { self.start.clone() }
     pub fn freq(&self) -> Vec<f32> { self.freq.clone() }
@@ -147,7 +154,9 @@ impl Spectrum {
 }
 
 /// The analysis fed a chunk at a time: a frame is analysed as soon as its samples are in, its
-/// peaks once the frames its harmonic mask reads are.
+/// peaks once the frames its harmonic mask reads are (hpss_time / 2 frames later). take()
+/// hands out the frames completed so far and forgets them (a live session of hours keeps
+/// only the rings, the frames not yet taken and under a window of samples).
 #[wasm_bindgen]
 pub struct Analyzer {
     n: usize, h: usize, half: usize, floor: f32, kt: usize, kf: usize, hpss_time: usize, hpss_freq: usize,
@@ -157,7 +166,19 @@ pub struct Analyzer {
     mags: Vec<Vec<f32>>, res: Vec<Vec<f32>>, ims: Vec<Vec<f32>>, logs: Vec<Vec<f32>>,
     x: Vec<f32>, ax: Vec<f32>, are: Vec<f32>, aim: Vec<f32>, tv: Vec<f32>, fv: Vec<f32>,
     buf: Vec<f32>, frames: usize,
+    // what is not yet taken: energy, flux and acf of the frames from `taken` on, the peaks and
+    // their starts (counted from freq[0]) of the frames taken..taken + start.len()
+    taken: usize, acf_last: Vec<f32>,
     start: Vec<u32>, freq: Vec<f32>, mag: Vec<f32>, energy: Vec<f32>, flux: Vec<f32>, acf_out: Vec<f32>,
+}
+
+/// The first `n` values of `v`, removed from it.
+fn take_front(v: &mut Vec<f32>, n: usize) -> Vec<f32> {
+    if n == v.len() {
+        return std::mem::take(v);
+    }
+    let rest = v.split_off(n);
+    std::mem::replace(v, rest)
 }
 
 #[wasm_bindgen]
@@ -200,6 +221,7 @@ impl Analyzer {
             x: vec![0f32; n], ax: vec![0f32; n], are: vec![0f32; half + 1], aim: vec![0f32; half + 1],
             tv: vec![0f32; hpss_time.max(1)], fv: vec![0f32; hpss_freq.max(1)],
             buf: Vec::with_capacity(4 * n), frames: 0,
+            taken: 0, acf_last: vec![0f32; ACF_N],
             start: Vec::new(), freq: Vec::new(), mag: Vec::new(), energy: Vec::new(), flux: Vec::new(), acf_out: Vec::new(),
         }
     }
@@ -215,18 +237,35 @@ impl Analyzer {
         self.buf.drain(..off);
     }
 
-    /// The analysis of everything pushed.
+    /// The frames completed since the previous take (possibly none), forgotten here.
+    pub fn take(&mut self) -> Spectrum {
+        let done = if self.want_peaks { self.taken + self.start.len() } else { self.frames };
+        let n = done - self.taken;
+        let mut start = if self.want_peaks { std::mem::take(&mut self.start) } else { vec![0; n] };
+        start.push(self.freq.len() as u32);
+        let s = Spectrum {
+            first: self.taken,
+            frames: n,
+            start,
+            freq: std::mem::take(&mut self.freq),
+            mag: std::mem::take(&mut self.mag),
+            energy: take_front(&mut self.energy, n),
+            flux: take_front(&mut self.flux, n),
+            acf: if self.acf { take_front(&mut self.acf_out, n * ACF_N) } else { Vec::new() },
+        };
+        self.taken = done;
+        s
+    }
+
+    /// The pending frames completed (their mask reads the frames there are), then as take():
+    /// the analysis of everything pushed when take() was never called.
     pub fn finish(mut self) -> Spectrum {
-        if self.want_peaks && self.frames > 0 {
-            let frames = self.frames;
-            for t in frames.saturating_sub(self.kt)..frames {
-                self.peaks_of(t, frames - 1);
+        if self.want_peaks {
+            for t in (self.taken + self.start.len())..self.frames {
+                self.peaks_of(t, self.frames - 1);
             }
         }
-        while self.start.len() <= self.frames {
-            self.start.push(self.freq.len() as u32);
-        }
-        Spectrum { frames: self.frames, start: self.start, freq: self.freq, mag: self.mag, energy: self.energy, flux: self.flux, acf: self.acf_out }
+        self.take()
     }
 }
 
@@ -260,8 +299,8 @@ impl Analyzer {
         self.energy.push(e);
         if self.acf {
             if f % self.acf_every != 0 {
-                let prev: Vec<f32> = self.acf_out[(f - 1) * ACF_N..f * ACF_N].to_vec();
-                self.acf_out.extend_from_slice(&prev);
+                // the last one computed, held (it may have been taken already)
+                self.acf_out.extend_from_slice(&self.acf_last);
             } else {
                 for k in 0..=half {
                     let c = fast_cbrt(self.mags[slot][k]);
@@ -285,8 +324,9 @@ impl Analyzer {
                             best = v;
                         }
                     }
-                    self.acf_out.push(best);
+                    self.acf_last[note] = best;
                 }
+                self.acf_out.extend_from_slice(&self.acf_last);
             }
         }
         // SuperFlux against the frame `lag` before (flux_lag 0: no onset function, all zeros)
@@ -319,7 +359,7 @@ impl Analyzer {
     fn peaks_of(&mut self, t: usize, last: usize) {
         let ring = self.ring;
         let (n, h, rate, half) = (self.n, self.h, self.rate, self.half);
-        while self.start.len() <= t {
+        while self.taken + self.start.len() <= t {
             self.start.push(self.freq.len() as u32);
         }
         let mag = &self.mags[t % ring];
@@ -434,4 +474,160 @@ pub fn analyse(
     let mut a = Analyzer::new(rate, size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, want_peaks, flux_lag, max_peaks);
     a.push(pcm);
     a.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: f32 = 48000.0;
+
+    /// A deterministic generator (an LCG), uniform in [0, 1).
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> f32 {
+            self.0 = (self.0 * 1103515245 + 12345) & 0x7fff_ffff;
+            self.0 as f32 / 2147483648.0
+        }
+    }
+
+    /// 4 s: digital silence, harmonic tones over noise, clicks and a chord (as spectrumStream.test.ts).
+    fn signal() -> Vec<f32> {
+        let len = 4 * RATE as usize;
+        let mut rnd = Lcg(11);
+        let mut out: Vec<f32> = (0..len).map(|_| 0.003 * (rnd.next() - 0.5)).collect();
+        let tone = |out: &mut Vec<f32>, pitch: f32, start: f32, length: f32, gain: f32| {
+            let f0 = 440.0 * 2f32.powf((pitch - 69.0) / 12.0);
+            let (s, n) = ((start * RATE) as usize, (length * RATE) as usize);
+            for i in 0..n.min(len.saturating_sub(s)) {
+                let t = i as f32 / RATE;
+                let env = 1f32.min(t / 0.005).min((length - t) / 0.01);
+                let v: f32 = (1..=8).map(|h| (2.0 * std::f32::consts::PI * h as f32 * f0 * t + h as f32).sin() / h as f32).sum();
+                out[s + i] += gain * env * v;
+            }
+        };
+        for (k, p) in [62, 66, 69, 74, 71, 67, 64, 62, 69, 76, 74, 73, 71, 69].iter().enumerate() {
+            tone(&mut out, *p as f32, 0.2 + 0.25 * k as f32, 0.24, 0.2);
+        }
+        for p in [50, 57, 62, 66] {
+            tone(&mut out, p as f32, 1.5, 2.0, 0.08);
+        }
+        let mut s = (0.33 * RATE) as usize;
+        while s < len {
+            for i in 0..96.min(len - s) {
+                out[s + i] += 0.5 * (-(i as f32) / 20.0).exp() * (rnd.next() - 0.5);
+            }
+            s += (0.37 * RATE) as usize;
+        }
+        out[..(0.1 * RATE) as usize].fill(0.0);
+        out
+    }
+
+    /// size, hop, floor_db, fmin, fmax, hpss_time, hpss_freq, acf, acf_every, peaks, flux_lag, max_peaks:
+    /// decoder.ts's analyseAudio (short, grid, long), the long window without its mask, the
+    /// benches', the defaults, every step at once.
+    type Opts = (usize, usize, f32, f32, f32, usize, usize, bool, usize, bool, usize, usize);
+    const SETS: [Opts; 8] = [
+        (1024, 256, 50.0, 60.0, 8000.0, 0, 9, true, 1, false, 4, 0),
+        (2048, 256, 50.0, 60.0, 8000.0, 0, 9, false, 1, false, 4, 0),
+        (8192, 1024, 50.0, 60.0, 8000.0, 3, 9, false, 1, true, 0, 60),
+        (8192, 1024, 50.0, 60.0, 8000.0, 0, 9, false, 1, true, 0, 60),
+        (2048, 256, 50.0, 60.0, 8000.0, 0, 9, true, 1, false, 4, 0),
+        (4096, 512, 50.0, 60.0, 8000.0, 5, 9, false, 1, true, 1, 60),
+        (2048, 256, 50.0, 60.0, 8000.0, 0, 9, false, 1, true, 1, 0),
+        (1024, 256, 40.0, 100.0, 5000.0, 9, 7, true, 3, true, 2, 20),
+    ];
+
+    fn analyzer(o: &Opts) -> Analyzer {
+        Analyzer::new(RATE, o.0, o.1, o.2, o.3, o.4, o.5, o.6, o.7, o.8, o.9, o.10, o.11)
+    }
+
+    fn bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    /// The stretches put back together, checked consecutive and well formed.
+    fn concat(parts: Vec<Spectrum>) -> Spectrum {
+        let mut all = Spectrum { first: 0, frames: 0, start: Vec::new(), freq: Vec::new(), mag: Vec::new(), energy: Vec::new(), flux: Vec::new(), acf: Vec::new() };
+        for p in parts {
+            assert_eq!(p.first, all.frames);
+            assert_eq!(p.start.len(), p.frames + 1);
+            assert_eq!(p.start[0], 0);
+            assert_eq!(p.start[p.frames] as usize, p.freq.len());
+            let base = all.freq.len() as u32;
+            all.start.extend(p.start[..p.frames].iter().map(|s| s + base));
+            all.frames += p.frames;
+            all.freq.extend(p.freq);
+            all.mag.extend(p.mag);
+            all.energy.extend(p.energy);
+            all.flux.extend(p.flux);
+            all.acf.extend(p.acf);
+        }
+        all.start.push(all.freq.len() as u32);
+        all
+    }
+
+    fn assert_same(got: &Spectrum, want: &Spectrum) {
+        assert_eq!(got.first, want.first);
+        assert_eq!(got.frames, want.frames);
+        assert_eq!(got.start, want.start);
+        assert!(bits(&got.freq) == bits(&want.freq), "freq");
+        assert!(bits(&got.mag) == bits(&want.mag), "mag");
+        assert!(bits(&got.energy) == bits(&want.energy), "energy");
+        assert!(bits(&got.flux) == bits(&want.flux), "flux");
+        assert!(bits(&got.acf) == bits(&want.acf), "acf");
+    }
+
+    #[test]
+    fn any_chunking_and_take_schedule_gives_the_one_shot_analysis() {
+        let pcm = signal();
+        for o in SETS.iter() {
+            let want = analyse(&pcm, RATE, o.0, o.1, o.2, o.3, o.4, o.5, o.6, o.7, o.8, o.9, o.10, o.11);
+            assert!(want.frames > 0);
+            for chunking in [1usize, 997, 4096, 0, usize::MAX] {
+                for schedule in 0..3 {
+                    // chunking 0: random sizes; schedule 0: take never, 1: after each push, 2: at random
+                    let (mut sizes, mut takes) = (Lcg(5), Lcg(9));
+                    let mut a = analyzer(o);
+                    let mut parts = Vec::new();
+                    let mut i = 0;
+                    while i < pcm.len() {
+                        let n = if chunking == 0 { 1 + (sizes.next() * 12000.0) as usize } else { chunking };
+                        let end = i.saturating_add(n).min(pcm.len());
+                        a.push(&pcm[i..end]);
+                        i = end;
+                        if schedule == 1 || (schedule == 2 && takes.next() < 0.1) {
+                            parts.push(a.take());
+                        }
+                    }
+                    parts.push(a.finish());
+                    assert_same(&concat(parts), &want);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn completes_each_frame_once_the_frames_its_mask_reads_are_in() {
+        let pcm = signal();
+        for o in SETS.iter() {
+            let pending = if o.9 { o.5 >> 1 } else { 0 };
+            let mut a = analyzer(o);
+            let mut taken = 0;
+            let mut i = 0;
+            while i < pcm.len() {
+                let end = (i + 997).min(pcm.len());
+                a.push(&pcm[i..end]);
+                i = end;
+                let s = a.take();
+                assert_eq!(s.first, taken);
+                taken += s.frames;
+                let analysed = if i >= o.0 { (i - o.0) / o.1 + 1 } else { 0 };
+                assert_eq!(taken, analysed.saturating_sub(pending));
+            }
+            let last = a.finish();
+            assert_eq!(last.first, taken);
+            assert_eq!(taken + last.frames, (pcm.len() - o.0) / o.1 + 1);
+        }
+    }
 }

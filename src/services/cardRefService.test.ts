@@ -22,12 +22,12 @@ describe('resolveCardRef', () => {
     expect(resolveCardRef(ref({ id: 'a', guid: 'guid-b' }), cards)?.id).toBe('a');
   });
 
-  it('falls back to the guid when the id is gone', () => {
+  it('no longer looks a card up by its guid (2026-12-08, cardGuid.ts)', () => {
     const cards = lib(card('b'));
-    expect(resolveCardRef(ref({ id: 'vanished', guid: 'guid-b' }), cards)?.id).toBe('b');
+    expect(resolveCardRef(ref({ id: 'vanished', guid: 'guid-b' }), cards)).toBeNull();
   });
 
-  it('falls back to the external id last', () => {
+  it('falls back to the external id', () => {
     const cards = lib(card('b', { externalId: 'thesession:42' }));
     expect(resolveCardRef(ref({ id: 'vanished', guid: 'also-gone', externalId: 'thesession:42' }), cards)?.id).toBe('b');
   });
@@ -81,8 +81,8 @@ describe('findBacklinks', () => {
     expect(findBacklinks('t', cards)).toEqual([]);
   });
 
-  it('counts a reference resolved through the guid fallback', () => {
-    const cards = lib(card('t'), withRefs('a', [ref({ id: 'stale-id', guid: 'guid-t' })]));
+  it('counts a reference resolved through the external id fallback', () => {
+    const cards = lib(card('t', { externalId: 'thesession:9' }), withRefs('a', [ref({ id: 'stale-id', externalId: 'thesession:9' })]));
     expect(findBacklinks('t', cards).map(c => c.id)).toEqual(['a']);
   });
 

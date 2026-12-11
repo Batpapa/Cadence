@@ -329,7 +329,7 @@ export interface SettingAbcMeta {
    *  FolkFriend's ids are TheSession's own, not remapped (verified: index
    *  setting ids and tune_ids match TheSession's /tunes/{id} API 1:1). For a
    *  card's version (cardIndex.ts, `card:` setting id): the tune the card is,
-   *  or `card:<guid>`. */
+   *  or `card:<id>`. */
   tune_id: string;
 }
 

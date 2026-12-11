@@ -153,6 +153,27 @@ describe('migrateState V10 → V11', () => {
   });
 });
 
+describe('migrateState V11 → V12', () => {
+  // services/cardGuid.ts has the details; this is the step running it.
+  it("names cards by their id: the analyses' card ids, a reference found by its guid, and the guid itself", () => {
+    const s = stateWith(
+      card({ id: 'c1', guid: 'g1' }),
+      card({ id: 's', guid: 'gs', type: 'tuneset', tunes: [{ id: 'stale', guid: 'g1', title: 'Cooley\'s' }] }),
+    );
+    s.schemaVersion = 11;
+    s.modules = { 'tune-analyser': {
+      sessions: { a: { id: 'a', annotations: [{ id: 'd', tuneId: 'card:g1', settingId: 'card:g1:h1' }], cardVersions: { 'card:g1:h1': 'X:1' } } },
+    } };
+    migrateState(s);
+    const a = (s.modules['tune-analyser'] as { sessions: Record<string, { annotations: unknown[]; cardVersions: unknown }> }).sessions['a']!;
+    expect(a.annotations[0]).toEqual({ id: 'd', tuneId: 'card:c1', settingId: 'card:c1:h1' });
+    expect(a.cardVersions).toEqual({ 'card:c1:h1': 'X:1' });
+    expect(s.cards['s']!.tunes![0]).toEqual({ id: 'c1', guid: 'c1', title: 'Cooley\'s' });
+    expect(Object.values(s.cards).map(c => c.guid === c.id)).toEqual([true, true]);
+    expect(s.schemaVersion).toBe(SCHEMA_VERSION);
+  });
+});
+
 describe('migrateState V9 → V10', () => {
   it('drops the source tag and groups type and key on a card from a tune source', () => {
     const s = stateWith(card({ id: 'a', externalId: 'thesession:1', tags: ['TheSession', 'reel', 'Aminor', 'mine'] }));
@@ -295,7 +316,7 @@ describe('card package carries type and tunes', () => {
       schemaVersion: SCHEMA_VERSION,
       cards: [card({ id: 's', type: 'tuneset', tunes: [{ title: 'Orphan' }] })],
     });
-    expect(parseCardPackageFromText(text)[0]!.tunes).toEqual([{ id: '', guid: '', title: 'Orphan' }]);
+    expect(parseCardPackageFromText(text)[0]!.tunes).toEqual([{ id: '', title: 'Orphan' }]);
   });
 
   it('drops a type that is not a string', () => {

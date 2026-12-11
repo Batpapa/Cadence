@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { tIn, type Lang } from '../services/i18nService';
 import { copyText } from '../services/fileTransfer';
 import { TUNESET_NAME_SEPARATOR } from '../services/stateNormalise';
-import { DETECTION_TEMPORAL_CONFIG } from '../session/recognition/detectionTemporalConfig';
+import { certaintyOf, certaintyPercent, levelOf, variantCertainty } from '../session/recognition/certainty';
 import { withChains } from '../session/ui/timelineModel';
 import { viterbiPickOf, type Detection, type DetectionAlternate } from '../session/model';
 import { theSessionNumberOf } from '../session/recognition/indexedId';
@@ -78,13 +78,6 @@ const mb = (bytes: number) => (bytes / 1e6).toFixed(1);
  *  ("thesession:55", indexedId.ts). */
 function tuneUrl(d: { tuneId: string; settingId: string }): string {
   return `https://thesession.org/tunes/${theSessionNumberOf(d.tuneId)}#setting${theSessionNumberOf(d.settingId)}`;
-}
-
-/** viterbiSegmenter.ts's bucketOf, for an alternative's mean score: the
- *  segmenter itself is not worth loading into this page for two comparisons. */
-function bucketOf(score: number): Detection['bucket'] {
-  const cfg = DETECTION_TEMPORAL_CONFIG;
-  return score >= cfg.bucketHighConfidence ? 'high' : score >= cfg.bucketMediumConfidence ? 'medium' : 'low';
 }
 
 const isLive = (kind: SourceKind) => kind === 'mic' || kind === 'device';
@@ -228,6 +221,9 @@ function Alternatives({ d, opts, onPick }: { d: Detection; opts: WidgetOptions; 
       <ul>
         {options.map(opt => {
           const selected = !!d.userConfirmed && opt.tuneId === d.tuneId;
+          // The analyser's: each variant's certainty as the recognition sees
+          // it (certainty.ts); none for a tune it never scored.
+          const p = variantCertainty(d, opt.tuneId);
           return (
             <li key={opt.tuneId} class={`option${selected ? ' selected' : ''}`}>
               <button
@@ -244,7 +240,7 @@ function Alternatives({ d, opts, onPick }: { d: Detection; opts: WidgetOptions; 
                     {app(lang, 'sessions.alternates.viterbiBadge')}
                   </span>
                 )}
-                <span class={`pct ${bucketOf(opt.meanScore)}`}>{Math.round(opt.meanScore * 100)}%</span>
+                {p !== null && <span class={`pct ${levelOf(p)}`}>{certaintyPercent(p)}</span>}
               </button>
               <a
                 class="open"
@@ -295,8 +291,11 @@ function DetectionRow({ d, c }: { d: Detection; c: RowControls }) {
   const open = d.end === null;
   // Closed, but the decoder may still move it: the analyser's hourglass.
   const pending = !open && !d.finalized;
-  const word = app(lang, `sessions.confidence.${d.bucket}`);
-  const pct = `${Math.round(d.confidence * 100)}%`;
+  // The analyser's badge: how certain the tune named is the right one
+  // (certainty.ts, since 2026-12-10).
+  const certainty = certaintyOf(d);
+  const word = app(lang, `sessions.confidence.${certainty.level}`);
+  const pct = certaintyPercent(certainty.p);
   return (
     <li class={`detection${open && c.live ? ' open' : ''}`} data-latest={c.latest ? '' : undefined}>
       <div class="row">
@@ -323,7 +322,7 @@ function DetectionRow({ d, c }: { d: Detection; c: RowControls }) {
         </span>
         <button
           type="button"
-          class={`badge ${d.userConfirmed ? 'confirmed' : d.bucket}`}
+          class={`badge ${d.userConfirmed ? 'confirmed' : certainty.level}`}
           aria-expanded={c.expanded}
           title={app(lang, d.userConfirmed ? 'sessions.alternates.confirmed' : 'sessions.alternates.trigger')}
           aria-label={d.userConfirmed ? app(lang, 'sessions.alternates.confirmed') : `${word} ${pct}`}

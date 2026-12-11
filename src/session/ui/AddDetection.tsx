@@ -50,6 +50,7 @@ import type { Detection, DetectionAlternate } from '../model';
 export function draftDetection(start: number, end: number): Detection {
   const nothing = { tuneId: '', settingId: '', dance: '', meter: '', meanScore: 0 };
   return {
+    // LEGACY until 2027-01-11 — Detection.bucket, not read since 2026-12-11 (display reads certaintyOf): stop writing it.
     id: 'draft', ...nothing, start, end,
     confidence: 1, bucket: 'high', evidence: [], alternates: [],
     viterbiPick: nothing, manual: true, userConfirmed: true, liked: false, finalized: true,

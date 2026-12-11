@@ -1,3 +1,4 @@
+import { signal } from '@preact/signals';
 import { WakeLockManager } from '../services/wakeLock';
 import { startLiveForeground, refreshLiveForeground, stopLiveForeground } from '../native/liveForeground';
 import { createLiveSource, type LiveStreamSource, type LiveSourceKind } from './audio/sources';
@@ -13,15 +14,15 @@ import { withSets } from './tunesets';
 import { DetectionTracker } from './detectionState';
 import { generatedSessionName } from './sessionNaming';
 import type { IndexProgress } from './recognition/indexStore';
-import { DEBUG_LIVE_AUDIO, FF_PCM_WINDOW } from './sessionConfig';
+import type { LiveLook } from './recognition/screenDetections';
+import { ANALYSIS_SAMPLE_RATE, DEBUG_LIVE_AUDIO } from './sessionConfig';
+import { FOLLOW_HOP } from '../../transcriptor/src/unified/recipe.ts';
+import { recordSoundLevel, type LevelSource } from './micLevel';
 import type { BoundAligner } from './boundSuggestClient';
 import type { FinishingState } from './ui/finishingModal';
 import { NoveltyStore, type TempoReading } from './liveTempo';
 import { withTempo, DetectionTempoCache } from './tempoSummary';
-
-/** How long stopping a recording waits for the bounds still being put on
- *  their passes before saving without them. */
-const ALIGN_DRAIN_MAX_MS = 15_000;
+import { detectionOfAlignKey } from './boundSuggest';
 
 // ── Live session orchestrator ─────────────────────────────────────────────────
 // One MediaStream, two parallel consumers:
@@ -85,6 +86,14 @@ function startFailureMessage(err: unknown): string {
   return describeFailure(err, message => t('sessions.startFailed', { message }));
 }
 
+/** What a live card is told of the tune trackers (LiveSession.lookFor). */
+export interface LiveCardLook {
+  /** The card is the provisional name, not confirmed by the user. */
+  provisional: boolean;
+  /** The tunes the trackers follow, best evidence first. */
+  followed: LiveLook['followed'];
+}
+
 export class LiveSession {
   private cb: LiveSessionCallbacks;
   private phase: LiveSessionPhase = 'idle';
@@ -109,8 +118,15 @@ export class LiveSession {
    *  time), and (b) the crash-recovery source of truth (2026-08-15) — see
    *  persistDraft() and recovery.ts. `wallMs` is `Date.now()` minus
    *  `startedAt` MINUS accumulated paused time, so a pause/resume cycle
-   *  doesn't masquerade as clock drift. */
+   *  doesn't masquerade as clock drift.
+   *
+   *  Since 2026-12-09 every window read is shown and kept alike (one reading,
+   *  one segmenter: unifiedRecognition.ts) — the windows an import of the
+   *  recording would query, so that a recovery replays what a clean stop
+   *  would have saved. `wallMs` is the moment the window was read. */
   readonly windows: (WindowResult & { wallMs: number })[] = [];
+  /** When each window was read, by index — the kept window's `wallMs`. */
+  private readonly heardAtMs: number[] = [];
   /** Cards this recognition went without, their ABC on Drive out of reach
    *  (2026-12-06). Kept here for a screen reopened after it was said: the
    *  callback fires once, when the cards are read. */
@@ -139,12 +155,33 @@ export class LiveSession {
    *  stop (Detection.quaverRate). A few hundred kilobytes for three hours. */
   readonly tempo: TempoReading[] = [];
   /** The tempo's novelty since the start, frame by frame: each detection's
-   *  own tempo is read in it (tempoSummary.ts's insideTempo). Its rate is the
-   *  source's, set when it opens. */
-  novelty = new NoveltyStore(48000 / FF_PCM_WINDOW);
+   *  own tempo is read in it (tempoSummary.ts's insideTempo). A frame per
+   *  1024 samples at 48 kHz, the decoder's, whatever the source's rate; its
+   *  settled notes (unifiedRecognition.ts), a few seconds behind the sound,
+   *  and the same curve an import of the recording reads. */
+  novelty = new NoveltyStore(ANALYSIS_SAMPLE_RATE / FOLLOW_HOP);
   /** Each detection's tempo, worked out once per bounds (DetectionTempoCache). */
   readonly tempoCache = new DetectionTempoCache();
   private readonly tempoListeners = new Set<() => void>();
+
+  /** What the tune trackers' look last said (screenDetections.ts's LiveLook),
+   *  about once a second while recording, null otherwise. In memory only, and
+   *  apart from the detections: the draft stores the list shown, and nothing
+   *  of this may reach it. A signal, read by the open cards alone (lookFor). */
+  readonly look = signal<LiveLook | null>(null);
+
+  /** What the trackers say now of a detection shown, for its card: the
+   *  tunes they follow, and whether it is the provisional name — the tune
+   *  they named before the recognition did, which the card says is being
+   *  confirmed. Its id may be shown under another (detectionState.ts), so it
+   *  is compared through the tracker. Null on a closed detection, or with no
+   *  look. Reads the signal: the card that asks is drawn again at each look. */
+  lookFor(ann: Detection): LiveCardLook | null {
+    const look = this.look.value;
+    if (!look || ann.end !== null) return null;
+    const provisional = !ann.userConfirmed && look.provisional !== null && this.tracker.rawIdOf(ann.id) === look.provisional;
+    return { provisional, followed: look.followed };
+  }
 
   /** Called on every new tempo reading, and on every change of phase — no
    *  reading comes during a pause, and the bar greys then; returns the way to
@@ -170,6 +207,9 @@ export class LiveSession {
 
   private setPhase(phase: LiveSessionPhase): void {
     this.phase = phase;
+    // Paused, the last look stays (nothing moves); stopped, the cards are
+    // being finalized and nothing is heard any more.
+    if (phase !== 'recording' && phase !== 'paused') this.look.value = null;
     this.cb.onPhase?.(phase);
     for (const fn of this.tempoListeners) fn();
   }
@@ -263,32 +303,43 @@ export class LiveSession {
       await this.source.open();
 
       // Recognition worker: WASM + index (may trigger the big first download).
-      // The novelty comes at the source's own rate, a frame per 1024 samples.
-      this.novelty = new NoveltyStore(this.source.sampleRate / FF_PCM_WINDOW);
+      // The novelty comes a frame per 1024 samples at 48 kHz, whatever the
+      // source's rate: the decoder hears at 48 kHz.
+      this.novelty = new NoveltyStore(ANALYSIS_SAMPLE_RATE / FOLLOW_HOP);
+      const levelSource: LevelSource = this.sourceKind === 'device' ? 'device' : 'mic';
       this.recognition = new RecognitionClient(this.source.sampleRate, {
         onIndexProgress: p => this.cb.onIndexProgress?.(p),
         onCardsUnreachable: count => { this.cardsUnreachable = count; this.cb.onCardsUnreachable?.(count); },
+        // A window read, for the screen.
         onWindow: (result, abc) => {
           // A window firing implies phase === 'recording' (analysis is fed by
           // the worklet, which pause() suspends) — no "currently paused" branch needed.
-          const row = { ...result, wallMs: Date.now() - this.startedAt - this.pausedAccumMs };
-          this.windows.push(row);
-          // Crash-recovery source of truth — kept in step with every window,
-          // not just detection-changing ones, so a crash loses at most the
-          // very last window's worth of signal (~stepSeconds). Only the new
-          // window is written: see appendSessionWindow's doc for what
-          // rewriting the whole array cost.
-          void appendSessionWindow(this.sessionId, this.windows.length - 1, row).catch(() => { /* best-effort */ });
+          this.heardAtMs.push(Date.now() - this.startedAt - this.pausedAccumMs);
           this.cb.onWindow?.(result, abc);
         },
+        // The same window: what is kept.
+        onKeptWindow: (result, index) => {
+          const row = { ...result, wallMs: this.heardAtMs[index] ?? Date.now() - this.startedAt - this.pausedAccumMs };
+          this.windows[index] = row;
+          // Crash-recovery source of truth — kept in step with every kept
+          // window, not just detection-changing ones, so a crash loses at most
+          // the window not read yet (and the last seconds the stop would have
+          // closed). Only the
+          // new window is written: see appendSessionWindow's doc for what
+          // rewriting the whole array cost.
+          void appendSessionWindow(this.sessionId, index, row).catch(() => { /* best-effort */ });
+        },
         onDetections: events => this.applyEvents(events),
+        onLook: look => { if (this.phase === 'recording' || this.phase === 'paused') this.look.value = look; },
         onError: message => this.cb.onError?.(message),
         onLiveGap: seconds => this.cb.onLiveGap?.(seconds),
-        onTempo: (reading, novelty, at) => {
+        onTempo: reading => {
           this.tempo.push(reading);
-          this.novelty.write(at, novelty);
           for (const fn of this.tempoListeners) fn();
         },
+        onNovelty: (values, at) => { this.novelty.write(at, values); },
+        // The device's sound level, learned from its recordings (micLevel.ts).
+        onLevel: take => recordSoundLevel(levelSource, this.sessionId, take),
       }, { tempo: true });
       await this.recognition.ready;
 
@@ -548,6 +599,7 @@ export class LiveSession {
 
   /** Stops everything and persists the session (audio + annotations). */
   async stop(): Promise<Analysis> {
+    this.finishingFrom = this.aligner?.endedSoFar() ?? 0;
     this.setPhase('stopping');
     this.reportFinishing();
     try {
@@ -555,11 +607,23 @@ export class LiveSession {
       // The file from here on; the chunks stay in the database, the only
       // copy, until it is written (below).
       this.aligner?.setAudio(async () => fileResult.blob);
+      // Its holes filled (webmGapRepair.ts): the tunes over enough of them
+      // are put on their passes again, on the repaired file, before anything
+      // else the aligner has waiting — the bounds read in the chunks slid by
+      // what was missing inside each. Then, as always, the tunes still to do.
+      // No holes, nothing redone (2026-12-10, the user's plan).
+      const redone = fileResult.holes?.length ? this.tracker.toRealign(fileResult.holes) : [];
+      if (redone.length) this.aligner?.redo(redone);
+      this.reportFinishing();
       const { events, tFinal } = await this.recognition!.stop();
       this.applyEvents(events, true);
-      // The last tunes, finalized only now: a second or two each.
+      // The last tunes, finalized only now: a second or two each. Waited for
+      // to the last, however long (2026-12-11, the user): the modal shows
+      // how it goes, and its buttons let a tune go, or all of them — a bound
+      // not refined is only a bound left as the recognition put it (the
+      // bound editor refines it on opening).
       this.reportFinishing();
-      await this.aligner?.drain(ALIGN_DRAIN_MAX_MS);
+      await this.aligner?.drain();
       this.reportFinishing();
       const dominated = this.tracker.dominated();
       if (dominated.length > 0) {
@@ -665,8 +729,11 @@ export class LiveSession {
     this.recognition = null;
     this.source.stop();
     this.alignerOff = true;
+    // Whatever the way out — saved, cancelled, failed — the end is over: the
+    // aligner's last word, once its loop has let go, must not open the modal
+    // again (a failed stop is still 'stopping').
+    this.finishingOver = true;
     this.aligner?.dispose();
-    // Whatever the way out — saved, cancelled, failed — the end is over.
     this.cb.onFinishing?.(null);
   }
 
@@ -686,9 +753,34 @@ export class LiveSession {
     return this.refining ? this.tracker.unrefined(id) : null;
   }
 
+  /** The aligner's count of jobs done when the stop began: the tunes of the
+   *  end are counted from there (finishingModal's "tune i of n"). */
+  private finishingFrom = 0;
+  /** Cleaned up: nothing more to say of the end (cleanup). */
+  private finishingOver = false;
+
   /** While stopping, so the screen hears of it (finishingModal). */
   private reportFinishing(): void {
-    if (this.phase === 'stopping') this.cb.onFinishing?.({ aligning: this.aligner?.pending() ?? 0 });
+    if (this.phase !== 'stopping' || this.finishingOver) return;
+    const at = this.aligner?.standing(this.finishingFrom) ?? null;
+    this.cb.onFinishing?.({
+      aligning: at && {
+        index: at.index,
+        total: at.total,
+        ratio: at.ratio,
+        tune: detectionOfAlignKey(this.getDetections(), at.job.key) ?? null,
+        skip: () => this.aligner?.skip(at.job.key),
+        skipAll: () => this.skipAllBounds(),
+      },
+    });
+  }
+
+  /** « Tout passer » at the end: the tunes not yet put on their passes keep
+   *  the recognition's bounds, and the recording is saved now. */
+  private skipAllBounds(): void {
+    this.alignerOff = true;
+    this.aligner?.dispose();
+    this.reportFinishing();
   }
 
   private startAligner(): void {
@@ -707,8 +799,8 @@ export class LiveSession {
         (key, suggestion) => {
           this.tracker.setSuggestion(key, suggestion);
           this.afterChange([]);
-          this.reportFinishing();
         },
+        () => this.reportFinishing(),
       );
       this.aligner.offer(this.tracker.toAlign());
     }).catch(() => { /* not loaded: the bounds stay the recogniser's */ });

@@ -257,7 +257,7 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
     setStatus('');
     onResolved({
       tuneId: detectionTuneId(card),
-      settingId: cardScoreSettingId(card.guid),
+      settingId: cardScoreSettingId(card.id),
       title: card.name,
       dance,
       meter: tuneTypeToMeter(dance),

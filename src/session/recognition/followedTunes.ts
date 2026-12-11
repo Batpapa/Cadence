@@ -1,7 +1,7 @@
 import type { DetectionEvent, WindowCandidate } from '../model';
 
 // ── What the segmenter follows, and a second opinion on the shortlist ─────────
-// (2026-11-26, the experimental recognition: ffWorker.ts's analyzeWithTranscriptor.)
+// (2026-11-26; used by unifiedRecognition.ts since the decoder unification, 2026-12-08.)
 //
 // A window's query returns its best 10 tunes out of some 50 000 settings. When
 // an intruder takes the lead in a confused window, the tune actually playing can
@@ -13,7 +13,8 @@ import type { DetectionEvent, WindowCandidate } from '../model';
 // a few milliseconds.
 //
 // Then the whole shortlist is re-scored by a second contour of the same window
-// (the same analysis decoded otherwise, transcriptor.ts's recognitionContour):
+// (the same analysis decoded otherwise: the unified decoder's second opinion,
+// transcriptor/src/unified/recipe.ts's OPINION):
 // each tune at the mean of its two scores. Two opinions that err in different
 // places — the reason averaging FolkFriend's whole search with ours used to halve
 // the wrong names shown briefly — without a second search of the index.

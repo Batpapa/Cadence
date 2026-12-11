@@ -4,72 +4,16 @@ import { WORKLET_CHUNK_SAMPLES, DEBUG_LIVE_AUDIO } from '../sessionConfig';
 // The processor does NO computation: it accumulates 128-sample render quanta
 // and posts transferable Float32Array chunks straight to the recognition
 // worker through a dedicated MessagePort — the main thread stays out of the
-// hot loop. The processor source is inlined as a Blob URL so no extra webpack
-// entry/asset configuration is needed.
+// hot loop. Each processor is a file of its own, loaded by URL — never from a
+// Blob URL, which /e/OS's Chromium refuses for a worklet (2026-12-09: no
+// recording could start there; pcmForwarder.worklet.js has the details).
 
 const PROCESSOR_NAME = 'cadence-pcm-forwarder';
 
-const PROCESSOR_SOURCE = `
-class PcmForwarder extends AudioWorkletProcessor {
-  constructor(options) {
-    super();
-    this.chunkSize = options.processorOptions.chunkSize;
-    this.debug = options.processorOptions.debug;
-    this.buf = new Float32Array(this.chunkSize);
-    this.fill = 0;
-    this.out = this.port;
-    // Pausing gates HERE rather than suspending the AudioContext - see
-    // LiveStreamSource.suspend() for why that had to change.
-    this.paused = false;
-    this.calls = 0;
-    this.posts = 0;
-    this.hadInput = null;
-    this.port.onmessage = (e) => {
-      if (!e.data) return;
-      if (e.data.port) this.out = e.data.port;
-      if (typeof e.data.paused === 'boolean') {
-        this.paused = e.data.paused;
-        if (this.debug) console.log('[live] worklet paused=' + this.paused + ' t=' + currentTime.toFixed(2));
-      }
-    };
-  }
-  process(inputs) {
-    this.calls++;
-    const ch = inputs[0] && inputs[0][0];
-    if (this.debug) {
-      const has = !!ch;
-      if (has !== this.hadInput) {
-        this.hadInput = has;
-        console.log('[live] worklet input ' + (has ? 'PRESENT' : 'ABSENT')
-          + ' chans=' + (inputs[0] ? inputs[0].length : 'noInput')
-          + ' calls=' + this.calls + ' posts=' + this.posts + ' t=' + currentTime.toFixed(2));
-      }
-      if (this.calls % 750 === 0) {
-        console.log('[live] worklet alive calls=' + this.calls + ' posts=' + this.posts
-          + ' paused=' + this.paused + ' fill=' + this.fill + ' t=' + currentTime.toFixed(2));
-      }
-    }
-    if (!ch || this.paused) return true;
-    let i = 0;
-    while (i < ch.length) {
-      const n = Math.min(ch.length - i, this.chunkSize - this.fill);
-      this.buf.set(ch.subarray(i, i + n), this.fill);
-      this.fill += n;
-      i += n;
-      if (this.fill === this.chunkSize) {
-        const copy = this.buf.slice(0);
-        this.out.postMessage(copy.buffer, [copy.buffer]);
-        this.fill = 0;
-        this.posts++;
-      }
-    }
-    return true;
-  }
-}
-registerProcessor('${PROCESSOR_NAME}', PcmForwarder);
-`;
-
-let moduleUrl: string | null = null;
+/** The processor's file (pcmForwarder.worklet.js): emitted as is by webpack,
+ *  under a name that changes with its content. Read here, at import: tests
+ *  stub `URL` afterwards. */
+const PROCESSOR_URL = new URL('./pcmForwarder.worklet.js', import.meta.url).href;
 
 /**
  * Attaches a PCM-forwarding worklet to the stream and wires its output port.
@@ -85,10 +29,7 @@ export async function attachPcmWorklet(
   input: AudioNode,
   workerPort: MessagePort,
 ): Promise<AudioWorkletNode> {
-  if (!moduleUrl) {
-    moduleUrl = URL.createObjectURL(new Blob([PROCESSOR_SOURCE], { type: 'application/javascript' }));
-  }
-  await audioContext.audioWorklet.addModule(moduleUrl);
+  await audioContext.audioWorklet.addModule(PROCESSOR_URL);
 
   const node = new AudioWorkletNode(audioContext, PROCESSOR_NAME, {
     numberOfInputs: 1,
@@ -112,45 +53,15 @@ export async function attachPcmWorklet(
 // ── Small stamped chunks, for following live ─────────────────────────────────
 // The Play-along (session/liveFollow.ts) is late by whatever sits in a buffer:
 // the chunks above hold 340 ms, longer than a quaver of a reel. These hold one
-// FolkFriend window (1024 samples, 21 ms at 48 kHz) and say when it ends on
+// follower frame (1024 samples, 21 ms at 48 kHz) and say when it ends on
 // the context's clock (`end`, in sample frames) — what lets the page carry
 // the score's position to the moment it draws. A processor of its own: the
 // recognition's worker reads the chunks above as bare buffers.
 
 const STAMPED_NAME = 'cadence-pcm-stamped';
 
-const STAMPED_SOURCE = `
-class PcmStamped extends AudioWorkletProcessor {
-  constructor(options) {
-    super();
-    this.chunkSize = options.processorOptions.chunkSize;
-    this.buf = new Float32Array(this.chunkSize);
-    this.fill = 0;
-    this.out = this.port;
-    this.port.onmessage = (e) => { if (e.data && e.data.port) this.out = e.data.port; };
-  }
-  process(inputs) {
-    const ch = inputs[0] && inputs[0][0];
-    if (!ch) return true;
-    let i = 0;
-    while (i < ch.length) {
-      const n = Math.min(ch.length - i, this.chunkSize - this.fill);
-      this.buf.set(ch.subarray(i, i + n), this.fill);
-      this.fill += n;
-      i += n;
-      if (this.fill === this.chunkSize) {
-        const copy = this.buf.slice(0);
-        this.out.postMessage({ pcm: copy, end: currentFrame + i }, [copy.buffer]);
-        this.fill = 0;
-      }
-    }
-    return true;
-  }
-}
-registerProcessor('${STAMPED_NAME}', PcmStamped);
-`;
-
-let stampedUrl: string | null = null;
+/** The processor's file (pcmStamped.worklet.js), as PROCESSOR_URL's. */
+const STAMPED_URL = new URL('./pcmStamped.worklet.js', import.meta.url).href;
 
 /** What the stamped worklet posts: `chunkSize` samples, and the context's
  *  sample frame just after the last of them. */
@@ -164,10 +75,7 @@ export async function attachStampedPcmWorklet(
   workerPort: MessagePort,
   chunkSize: number,
 ): Promise<AudioWorkletNode> {
-  if (!stampedUrl) {
-    stampedUrl = URL.createObjectURL(new Blob([STAMPED_SOURCE], { type: 'application/javascript' }));
-  }
-  await audioContext.audioWorklet.addModule(stampedUrl);
+  await audioContext.audioWorklet.addModule(STAMPED_URL);
   const node = new AudioWorkletNode(audioContext, STAMPED_NAME, {
     numberOfInputs: 1,
     numberOfOutputs: 0,

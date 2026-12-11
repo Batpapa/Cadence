@@ -271,6 +271,61 @@ describe('DetectionTracker — bounds on the passes (2026-11-01)', () => {
   });
 });
 
+// A live recording's holes filled at its stop (2026-12-10): the tunes over
+// more than 0.2 s of them put on their passes again, on the repaired file.
+describe('DetectionTracker.toRealign', () => {
+  it('picks the tunes holding more than 0.2 s of holes, in playing order', () => {
+    const t = new DetectionTracker();
+    t.apply([
+      open(det('a', { start: 10, end: 60 })),
+      open(det('b', { start: 65, end: 120 })),
+      open(det('c', { start: 125, end: 180 })),
+      open(det('d', { start: 185, end: 240 })),
+    ]);
+    // Answered already, from the unrepaired chunks: asked again all the same.
+    for (const j of t.toAlign()) t.setSuggestion(j.key, { start: null, end: null });
+    const holes = [
+      { at: 20, lengthS: 0.15 }, { at: 30, lengthS: 0.1 },  // a: 0.25 s in two
+      { at: 70, lengthS: 0.19 },                             // b: under 0.2 s
+      { at: 179.9, lengthS: 0.3 },                           // c: 0.1 s inside, the rest past its end
+      { at: 200, lengthS: 3 },                               // d
+    ];
+    expect(t.toRealign(holes).map(j => j.start)).toEqual([10, 185]);
+    expect(t.toRealign([])).toEqual([]);
+  });
+
+  it('keeps to what the aligner works on: finalized, with a tune, a confirmed one included', () => {
+    const t = new DetectionTracker();
+    t.apply([
+      open(det('a', { start: 10, end: 60 })),
+      open(det('b', { start: 65, end: 120 })),
+      open(det('c', { start: 125, end: null, finalized: false, heardTo: 170 })),
+      open(det('e', { start: 175, end: 230, settingId: '' })),
+    ]);
+    // A confirmation names the tune; the bounds stay the decoder's, and the
+    // aligner's — and the key follows the confirmed tune.
+    t.confirm('b', MORRISON);
+    const holes = [{ at: 0, lengthS: 300 }];
+    const jobs = t.toRealign(holes);
+    expect(jobs.map(j => [j.start, j.settingId])).toEqual([[10, '1'], [65, '99']]);
+    expect(jobs.map(j => j.key)).toEqual(t.toAlign().map(j => j.key));
+  });
+
+  it('leaves a confirmation standing on nothing as last shown: its bounds are settled', () => {
+    const t = new DetectionTracker();
+    t.apply([open(det('a', { start: 10, end: 60 }))]);
+    t.confirm('a', KESH);
+    t.setSuggestion(t.toAlign()[0]!.key, { start: 9, end: 61 });
+    t.apply([retract('a')]);
+    t.finish([]);
+    const [shown] = t.list();
+    expect(shown!.userConfirmed).toBe(true);
+    expect(shown!.detected).toEqual({ start: 10, end: 60 });
+    expect(t.toAlign()).toEqual([]);
+    expect(t.toRealign([{ at: 0, lengthS: 100 }])).toEqual([]);
+  });
+});
+
 describe('DetectionTracker.unrefined — the ~ of the feeds', () => {
   it('settles a start once answered, an end once the next tune is too', () => {
     const t = new DetectionTracker();
@@ -291,5 +346,30 @@ describe('DetectionTracker.unrefined — the ~ of the feeds', () => {
     const t = new DetectionTracker();
     t.apply([open(det('a', { start: 10, end: null, finalized: false, heardTo: 40 }))]);
     expect(t.unrefined('a')).toEqual({ start: true, end: true });
+  });
+});
+
+describe('DetectionTracker — the live screen\'s provisional name (screenDetections.ts)', () => {
+  // A tune the trackers named before the recognition, ticked in its picker as
+  // another tune they follow: the confirmation holds its stretch, and the
+  // recognition's detection of it, shown under the provisional id, carries it.
+  it('a tune ticked on it stays on the recognition\'s detection that takes its id', () => {
+    const t = new DetectionTracker();
+    t.apply([open(det('p', { start: 50, end: null, finalized: false, heardTo: 60 }))]);
+    t.confirm('p', MORRISON);
+    expect(t.rawIdOf('p')).toBe('p');
+    t.apply([update(det('p', { start: 48, end: null, finalized: false, heardTo: 70 }))]);
+    expect(t.list().map(d => [d.id, d.tuneId, d.userConfirmed])).toEqual([['p', '99', true]]);
+    expect(t.rawIdOf('p')).toBe('p');
+  });
+
+  it('gone with nothing in its place, it lands on what covers its stretch most', () => {
+    const t = new DetectionTracker();
+    t.apply([open(det('r', { start: 0, end: 50, finalized: false })), open(det('p', { start: 50, end: null, finalized: false, heardTo: 60 }, BUTTERFLY))]);
+    t.confirm('p', MORRISON);
+    // the trackers let it go: the open one before it, shown ending at 50, runs on again
+    t.apply([retract('p'), update(det('r', { start: 0, end: null, finalized: false, heardTo: 75 }))]);
+    expect(t.list().map(d => [d.id, d.tuneId])).toEqual([['p', '99']]);
+    expect(t.rawIdOf('p')).toBe('r');
   });
 });

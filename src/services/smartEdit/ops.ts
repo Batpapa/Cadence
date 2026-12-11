@@ -446,7 +446,7 @@ class Runner {
   // ── Cards ──
 
   private ref(card: Card): CardRef {
-    return { id: card.id, guid: card.guid, ...(card.externalId ? { externalId: card.externalId } : {}), title: card.name };
+    return { id: card.id, ...(card.externalId ? { externalId: card.externalId } : {}), title: card.name };
   }
 
   /** A set's tune list, every member a tune and not the set itself. */
@@ -543,11 +543,10 @@ class Runner {
       if (!fetched) throw new Fail('notFetched', { id: externalId });
       card = structuredClone(fetched);
       card.id = id;
-      card.guid = generateId();
       if (op['name'] !== undefined) card.name = name(op);
     } else {
       card = {
-        id, guid: generateId(), name: name(op), defaultImportance: 1, tags: [],
+        id, name: name(op), defaultImportance: 1, tags: [],
         content: { notes: '', attachments: [] },
       };
     }

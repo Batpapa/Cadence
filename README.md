@@ -64,7 +64,7 @@ TypeScript · Preact (+ signals) · Webpack 5 · Tailwind CSS v3 · IndexedDB (v
 and AudioWorklet · WebCodecs, [mediabunny](https://github.com/Vanilagy/mediabunny) and
 [web-demuxer](https://github.com/bilibili/web-demuxer) (decoding) ·
 [signalsmith-stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (speed and pitch) ·
-[FolkFriend](https://github.com/TomWyllie/folkfriend) (WASM, on-device tune search, tempo and audio sync) ·
+[FolkFriend](https://github.com/TomWyllie/folkfriend) (the on-device tune search is derived from it) ·
 [pdf.js](https://github.com/mozilla/pdf.js) · DOMPurify · driver.js (guided tours) ·
 [Capacitor](https://capacitorjs.com) (Android app, with over-the-air web updates)
 
@@ -118,13 +118,14 @@ be changed if you do:
 
 ## Acknowledgments
 
-- Tune recognition builds on [FolkFriend](https://github.com/TomWyllie/folkfriend) by Tom Wyllie, compiled to
-  WebAssembly: its tune index and search, its tempo and score following (audio sync), and its cleaned energies, which
-  Cadence's own note decoder reads beside its own analysis. Everything runs fully on-device — no audio ever leaves the
+- Tune recognition builds on [FolkFriend](https://github.com/TomWyllie/folkfriend) by Tom Wyllie: its tune index,
+  its search — Cadence's own, compiled to WebAssembly, is derived from it (`transcriptor/rust/src/search/`) — and the
+  way a window's notes become a query (the tempo choice of its `contour.rs`). The audio analysis — recognition, tempo, audio sync, play-along — is Cadence's own note decoder
+  (`transcriptor/`). Everything runs fully on-device — no audio ever leaves the
   device for recognition, audio sync or play-along.
   (Audio leaves it only if you share an analysis with its audio, or back it up to your own Google Drive — see the
   [Privacy Policy](https://batpapa.github.io/Cadence/privacy.html).) FolkFriend is GPL-3.0-licensed; see
-  [`vendor/folkfriend/README.md`](vendor/folkfriend/README.md) for the vendored build details.
+  [`transcriptor/README.md`](transcriptor/README.md) for what comes from it.
 - Scheduling follows [FSRS](https://github.com/open-spaced-repetition) by the Open Spaced Repetition project.
 - Scores are drawn and played by [abcjs](https://github.com/paulrosen/abcjs) by Paul Rosen.
 - Tunes and popularity data come from [TheSession.org](https://thesession.org), created by Jeremy Keith, and its

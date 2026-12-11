@@ -432,7 +432,9 @@ export class TuneFinder {
           this.failed(run, new Error(message));
         }
       },
-    }, fromFile ? { hopS: HOP_S_IMPORT } : {});
+      // A file as the analyser's import, the microphone as its live screen:
+      // the same reading and windows either way (unifiedRecognition.ts).
+    }, fromFile ? { hopS: HOP_S_IMPORT, file: true } : {});
     this.recognition = recognition;
     return recognition;
   }

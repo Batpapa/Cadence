@@ -2,18 +2,18 @@ import type { Card, CardRef } from '../types';
 import { isTuneset } from './cardTypeService';
 
 /** Resolution order matters, and `findBacklinks` below depends on it: a
- *  reference whose `id` lands on one card while its `guid` matches another
- *  belongs to the FIRST — anything else would make the backlink list disagree
- *  with where clicking the reference actually goes.
+ *  reference whose `id` lands on one card while its `externalId` matches
+ *  another belongs to the FIRST — anything else would make the backlink list
+ *  disagree with where clicking the reference actually goes.
+ *
+ *  The id, then the external id: the guid that came between them until
+ *  2026-12-08 was a copy of the id in all but name (services/cardGuid.ts).
  *
  *  Takes a bare `CardRef`, so it serves both roles a reference plays: an
  *  attachment and a tuneset's tune list. */
 export function resolveCardRef(ref: CardRef, cards: Record<string, Card>): Card | null {
   const byId = cards[ref.id];
   if (byId) return byId;
-
-  const byGuid = Object.values(cards).find(c => c.guid === ref.guid);
-  if (byGuid) return byGuid;
 
   if (ref.externalId) {
     const byExtId = Object.values(cards).find(c => c.externalId === ref.externalId);
@@ -38,8 +38,8 @@ export function resolveCardRef(ref: CardRef, cards: Record<string, Card>): Card 
  *
  *  Cost is one pass over the library's attachments. `resolveCardRef` is O(1)
  *  through its id fast path, which is what a reference carries unless an
- *  import or a merge changed the ids under it; the O(n) guid/externalId
- *  fallbacks only run for those.
+ *  import found its card under another id; the O(n) externalId fallback only
+ *  runs for those.
  *
  *  A card referencing itself is left out (noise, and it is already right
  *  there), and a card referencing the target several times appears once. */

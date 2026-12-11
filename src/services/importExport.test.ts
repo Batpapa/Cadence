@@ -125,10 +125,11 @@ describe('cardDependencies', () => {
     expect(cardDependencies([s1, a], all).map(x => x.id)).toEqual(['b']);
   });
 
-  it('finds a reference as the app does: by its guid when the id is not there', () => {
-    const s = set('s', [a]);
-    s.tunes![0]!.id = 'gone';
-    expect(cardDependencies([s], all).map(x => x.id)).toEqual(['a']);
+  it('finds a reference as the app does: by its external id when the id is not there', () => {
+    const known = { ...a, externalId: 'thesession:1' } as Card;
+    const s = set('s', [known]);
+    s.tunes![0] = { ...s.tunes![0]!, id: 'gone', externalId: 'thesession:1' };
+    expect(cardDependencies([s], { ...all, a: known }).map(x => x.id)).toEqual(['a']);
   });
 
   it('follows the whole graph: a card attached to a tune of the set, and on', () => {

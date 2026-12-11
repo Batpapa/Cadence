@@ -1,4 +1,4 @@
-import { render } from 'preact';
+import { render, type ComponentChild } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { showModal, closeModal, MODAL_W } from '../../components/modal';
@@ -6,8 +6,10 @@ import { AbcPreview, TuneFacts } from './abcPreview';
 import { ManualTunePick } from './ManualTunePick';
 import { BUCKET_TEXT } from './sessionUiShared';
 import { tuneName } from './tuneNames';
-import { bucketOf } from '../recognition/viterbiSegmenter';
-import { DETECTION_TEMPORAL_CONFIG } from '../recognition/detectionTemporalConfig';
+import { certaintyPercent, levelOf, variantCertainty } from '../recognition/certainty';
+import { candidatePick } from '../recognition/screenDetections';
+import { EvidenceBars } from './EvidenceBars';
+import type { LiveCardLook } from '../liveSession';
 import { viterbiPickOf, withManualAlternate, manualAlternateRemovalFields } from '../model';
 import { TrashIcon, CheckIcon } from '../../components/icons';
 import { IconButton, EmptyState } from '../../components/ui';
@@ -56,6 +58,18 @@ import type { DetectionAlternate, Detection } from '../model';
 // popover has no way to also subscribe to the live event stream without
 // clobbering it. A cheap poll (0.5s, a plain array .find()) sidesteps that
 // constraint entirely instead of fighting it.
+//
+// Each scored line shows its certainty (certainty.ts, since 2026-12-10: the
+// chance that it is the tune played, as the recognition sees it), where it
+// showed its mean score. And BEFORE the recognition has spoken — the live
+// screen's provisional name, which the tune trackers put up first and which
+// has no variant of its own — the list is the tunes the trackers follow now,
+// best first, each with its evidence bars and no number (the mock-up the user
+// kept). Ticking one confirms it exactly as ticking a variant does: the
+// confirmation is laid over the stretch shown (detectionState.ts), and the
+// recognition's detection of that stretch takes the provisional name's id
+// (screenDetections.ts). Once the recognition has spoken, the list is the one
+// above.
 
 const POLL_MS = 500;
 
@@ -80,9 +94,11 @@ function optionsFor(ann: Detection, viterbiPick: DetectionAlternate): DetectionA
   return options;
 }
 
-function AlternatesPopover({ initial, getLatest, onSelect, onAdd, onRemove, rated }: {
+function AlternatesPopover({ initial, getLatest, getLook, onSelect, onAdd, onRemove, rated }: {
   initial: Detection;
   getLatest?: () => Detection | undefined;
+  /** Live: what the tune trackers say now of the detection (LiveSession.lookFor). */
+  getLook?: () => LiveCardLook | null;
   onSelect: (pick: DetectionAlternate | null) => void;
   onAdd?: (tune: DetectionAlternate) => void;
   onRemove?: (tuneId: string) => void;
@@ -91,10 +107,11 @@ function AlternatesPopover({ initial, getLatest, onSelect, onAdd, onRemove, rate
   // undefined = retracted (only reachable once getLatest is polled and comes
   // back empty — `initial` is always a real detection the card just showed).
   const [ann, setAnn] = useState<Detection | undefined>(initial);
+  const [look, setLook] = useState<LiveCardLook | null>(() => getLook?.() ?? null);
 
   useEffect(() => {
     if (!getLatest) return; // finished-session summary: nothing to poll, static forever
-    const id = window.setInterval(() => setAnn(getLatest()), POLL_MS);
+    const id = window.setInterval(() => { setAnn(getLatest()); setLook(getLook?.() ?? null); }, POLL_MS);
     return () => clearInterval(id);
     // eslint-disable-next-line
   }, []);
@@ -139,6 +156,70 @@ function AlternatesPopover({ initial, getLatest, onSelect, onAdd, onRemove, rate
   const isRemovable = (opt: DetectionAlternate) =>
     !!onRemove && isManual(opt) && !!ann.manualAlternates?.some(m => m.tuneId === opt.tuneId);
 
+  /** Before the recognition has spoken (see the header): the trackers' tunes. */
+  const heard = look?.provisional && !ann.userConfirmed ? look.followed : null;
+  const heardOptions = heard ? heard.map(f => candidatePick(f.candidate)) : [];
+  if (heard) {
+    // The name shown, should the trackers have let it go since; then the
+    // tunes named by hand, as below.
+    if (!heardOptions.some(o => o.tuneId === ann.tuneId)) heardOptions.push(viterbiPick);
+    for (const manual of ann.manualAlternates ?? []) {
+      if (!heardOptions.some(o => o.tuneId === manual.tuneId)) heardOptions.push(manual);
+    }
+  }
+  const heardManual = (opt: DetectionAlternate) => !heard!.some(f => f.candidate.tuneId === opt.tuneId) && opt.tuneId !== ann.tuneId;
+
+  const row = (opt: DetectionAlternate, o: { isViterbi: boolean; isSelected: boolean; manual: boolean; tick: () => void; right: ComponentChild }) => (
+    // A plain div, not a <button> — AbcPreview below is its own real
+    // button, and nesting <button> inside <button> is invalid HTML
+    // (unpredictable click/focus behavior across browsers). AbcPreview's
+    // own onClick already stops propagation, so it stays independently
+    // clickable without any extra wiring here.
+    <div
+      key={opt.tuneId}
+      role="button"
+      tabIndex={0}
+      class={`w-full flex items-center gap-3 px-5 py-2.5 transition-colors ${
+        o.isSelected ? 'bg-accent/10' : 'hover:bg-bg cursor-pointer'}`}
+      onClick={o.tick}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); o.tick(); } }}
+    >
+      <span class="w-4 shrink-0 text-accent flex items-center">{o.isSelected && <CheckIcon size={14} />}</span>
+      <AbcPreview settingId={opt.settingId} name={tuneName(opt).text} keyOffset={opt.transpose} />
+
+      <div class="flex-1 min-w-0">
+        <div class="flex items-center gap-2">
+          <span class="text-sm text-primary name-wrap">{tuneName(opt).text}</span>
+          {o.isViterbi && (
+            <span class="badge shrink-0 bg-accent/15 text-accent" title={t('sessions.alternates.viterbiHint')}>
+              {t('sessions.alternates.viterbiBadge')}
+            </span>
+          )}
+        </div>
+        <div class="text-xs text-dim truncate"><TuneFacts dance={opt.dance} meter={opt.meter} settingId={o.manual ? undefined : opt.settingId} keyOffset={opt.transpose} /></div>
+      </div>
+
+      {o.manual ? (
+        <span class="text-xs text-dim shrink-0" title={t('sessions.alternates.manualHint')}>
+          {t('sessions.alternates.manual')}
+        </span>
+      ) : o.right}
+      {/* Grey and unconfirmed on purpose: removing a hand-named line
+          costs a search to undo, nothing more. Stops the row's click,
+          or removing a variant would also tick it. */}
+      {isRemovable(opt) && (
+        <IconButton
+          label={t('sessions.alternates.remove')}
+          class="hover:text-danger"
+          onClick={(e) => { e.stopPropagation(); remove(opt.tuneId); }}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <TrashIcon size={14} />
+        </IconButton>
+      )}
+    </div>
+  );
+
   return (
     <div class="-mx-5 -my-4">
       {/* One line, always: the gesture is not self-evident. It says that
@@ -152,70 +233,33 @@ function AlternatesPopover({ initial, getLatest, onSelect, onAdd, onRemove, rate
           : 'sessions.alternates.howToPick')}
       </p>
       <div class="divide-y divide-border/50">
-        {options.map(opt => {
-          const isViterbi = !ann.manual && opt.tuneId === viterbiPick.tuneId;
+        {heard ? heardOptions.map(opt => row(opt, {
+          isViterbi: false, isSelected: false, manual: heardManual(opt),
+          tick: () => onSelect(opt),
+          // The bars only, no number: the trackers' evidence, lit for their
+          // first tune alone (certainty.ts).
+          right: <EvidenceBars followed={heard} tuneId={opt.tuneId} large />,
+        })) : options.map(opt => {
           // Selection is the user's verdict, not the algorithm's: until they
           // have confirmed something, NOTHING is ticked here — the card is
           // showing a proposal, and a tick beside it would read as an answer
           // already given.
           const isSelected = ann.userConfirmed && opt.tuneId === ann.tuneId;
-
-          // A plain div, not a <button> — AbcPreview below is its own real
-          // button, and nesting <button> inside <button> is invalid HTML
-          // (unpredictable click/focus behavior across browsers). AbcPreview's
-          // own onClick already stops propagation, so it stays independently
-          // clickable without any extra wiring here.
-          return (
-            <div
-              key={opt.tuneId}
-              role="button"
-              tabIndex={0}
-              class={`w-full flex items-center gap-3 px-5 py-2.5 transition-colors ${
-                isSelected ? 'bg-accent/10' : 'hover:bg-bg cursor-pointer'}`}
-              onClick={() => { if (!isSelected || canUntick) onSelect(isSelected ? null : opt); }}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!isSelected || canUntick) onSelect(isSelected ? null : opt); } }}
-            >
-              <span class="w-4 shrink-0 text-accent flex items-center">{isSelected && <CheckIcon size={14} />}</span>
-              <AbcPreview settingId={opt.settingId} name={tuneName(opt).text} keyOffset={opt.transpose} />
-
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                  <span class="text-sm text-primary name-wrap">{tuneName(opt).text}</span>
-                  {isViterbi && (
-                    <span class="badge shrink-0 bg-accent/15 text-accent" title={t('sessions.alternates.viterbiHint')}>
-                      {t('sessions.alternates.viterbiBadge')}
-                    </span>
-                  )}
-                </div>
-                <div class="text-xs text-dim truncate"><TuneFacts dance={opt.dance} meter={opt.meter} settingId={isManual(opt) ? undefined : opt.settingId} keyOffset={opt.transpose} /></div>
-              </div>
-
-              {/* A hand-picked tune was never scored: the percentage beside it
-                  would be the DETECTION's own score, belonging to another tune. */}
-              {isManual(opt) ? (
-                <span class="text-xs text-dim shrink-0" title={t('sessions.alternates.manualHint')}>
-                  {t('sessions.alternates.manual')}
-                </span>
-              ) : (
-                <span class={`text-xs font-mono tabular-nums shrink-0 ${BUCKET_TEXT[bucketOf(opt.meanScore, DETECTION_TEMPORAL_CONFIG)]}`}>
-                  {Math.round(opt.meanScore * 100)}%
-                </span>
-              )}
-              {/* Grey and unconfirmed on purpose: removing a hand-named line
-                  costs a search to undo, nothing more. Stops the row's click,
-                  or removing a variant would also tick it. */}
-              {isRemovable(opt) && (
-                <IconButton
-                  label={t('sessions.alternates.remove')}
-                  class="hover:text-danger"
-                  onClick={(e) => { e.stopPropagation(); remove(opt.tuneId); }}
-                  onKeyDown={(e) => e.stopPropagation()}
-                >
-                  <TrashIcon size={14} />
-                </IconButton>
-              )}
-            </div>
-          );
+          // A hand-picked tune was never scored: a certainty beside it would
+          // be made of another tune's numbers. Its certainty as the
+          // recognition sees it, floored (certainty.ts).
+          const p = isManual(opt) ? null : variantCertainty(ann, opt.tuneId);
+          return row(opt, {
+            isViterbi: !ann.manual && opt.tuneId === viterbiPick.tuneId,
+            isSelected,
+            manual: isManual(opt) || p === null,
+            tick: () => { if (!isSelected || canUntick) onSelect(isSelected ? null : opt); },
+            right: p !== null && (
+              <span class={`text-xs font-mono tabular-nums shrink-0 ${BUCKET_TEXT[levelOf(p)]}`}>
+                {certaintyPercent(p)}
+              </span>
+            ),
+          });
         })}
       </div>
       {onAdd && <ManualTunePick onAdd={add} />}
@@ -241,6 +285,9 @@ export function showAlternatesPopover(
   /** The detection carries a rating, which goes if the tune changes — the top
    *  line says so. */
   rated = false,
+  /** Live: what the tune trackers say now of the detection — the provisional
+   *  name's list (see the component). */
+  getLook?: () => LiveCardLook | null,
 ): void {
   const body = document.createElement('div');
   // showModal's closeModal() only removes the overlay from the DOM — it has
@@ -261,6 +308,6 @@ export function showAlternatesPopover(
     cleanup();
   };
   // Adding keeps the modal open: the tune is then ticked from the list.
-  render(<AlternatesPopover initial={ann} getLatest={getLatest} onSelect={handleSelect} onAdd={onAdd} onRemove={onRemove} rated={rated} />, body);
+  render(<AlternatesPopover initial={ann} getLatest={getLatest} getLook={getLook} onSelect={handleSelect} onAdd={onAdd} onRemove={onRemove} rated={rated} />, body);
   showModal(t('sessions.alternates.title'), body, [], { maxWidth: MODAL_W.m, onDismiss: cleanup });
 }

@@ -97,7 +97,7 @@ function driveModule(): Promise<typeof import('../services/driveService')> {
 // the job" — see the frozen-name comments in model.ts.
 //
 // Works in both window and worker contexts — kvGet/kvSet run inside the
-// FolkFriend worker (ffWorker.ts → indexStore.ts), everything else runs on
+// recognition worker (ffWorker.ts → indexStore.ts), everything else runs on
 // the main thread (liveSession.ts, importSession.ts, recovery.ts, …), which
 // is required for the AppState-backed functions below (they read/write
 // store.ts's appState signal, which only exists on the main thread).
@@ -186,7 +186,7 @@ export function initSessionDbStandalone(userId: string): void {
 }
 
 /** The shared DB's schema version stays 1 forever, deliberately never
- *  bumped: this database is also opened from the FolkFriend worker thread (a
+ *  bumped: this database is also opened from the recognition worker thread (a
  *  separate JS context with its own copy of this module's state), and a
  *  version bump triggers a versionchange transaction that could race against
  *  the main thread's migration below — whichever side's upgrade transaction

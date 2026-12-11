@@ -140,7 +140,7 @@ export async function fetchIrishSampleTunes(): Promise<TuneResult[]> {
 }
 
 function newCard(name: string, notes: string): Card {
-  return { id: generateId(), guid: generateId(), name, defaultImportance: 1, tags: [], content: { notes, attachments: [] } };
+  return { id: generateId(), name, defaultImportance: 1, tags: [], content: { notes, attachments: [] } };
 }
 
 /** Writes a folder and what it holds into `s`, at the root. `deckCards` gives
@@ -189,7 +189,7 @@ export function addIrishSamples(s: AppState, lang: Lang, tunes: TuneResult[]): v
   const repeat = defaultTuneRepeat(s);
   const setOf = (ids: number[]): Card => {
     const members = ids.map(cardOf);
-    const refs: CardRef[] = members.map(c => ({ id: c.id, guid: c.guid, externalId: c.externalId, title: c.name, repeat }));
+    const refs: CardRef[] = members.map(c => ({ id: c.id, externalId: c.externalId, title: c.name, repeat }));
     const set: Card = {
       ...newCard(members.map(c => c.name).join(TUNESET_NAME_SEPARATOR), ''),
       type: CARD_TYPE_TUNESET,

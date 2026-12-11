@@ -139,7 +139,12 @@ export function withinReach(suggestion: number | null, bound: number): number | 
  *  MATCH_USABLE (0.66), 280 bounds better than the detection, 12 worse; at
  *  0.6, 289 / 13, sets unchanged; below, nothing more (11 alignments of 341
  *  score under 0.6); at 0.7, 249 / 12. The user's case (Tabac, Ellen's
- *  Delight): aligned right on its pass at 0.65, proposed nothing. */
+ *  Delight): aligned right on its pass at 0.65, proposed nothing.
+ *  2026-12-08, the alignments made of the unified decoder's notes
+ *  (recognition/syncNotes.ts; MATCH_USABLE 0.80 there): kept — any line from
+ *  0.5 to 0.75 gives the same bounds on the seven sessions (300 better, 18
+ *  worse, cost 1.76 against 1.82 on FolkFriend's features), the trusted
+ *  alignments' share running at 0.81 and over at their 10th percentile. */
 export const BOUND_MATCH = 0.6;
 
 /** Whether the alignment is worth proposing anything from. */
@@ -295,6 +300,15 @@ export function fixSeam(
  *  question. */
 export function alignKey(d: { settingId: string; start: number; end: number | null }): string {
   return `${d.settingId}|${d.start.toFixed(3)}|${d.end === null ? '-' : d.end.toFixed(3)}`;
+}
+
+/** The shown detection `key` was asked for: by its decoder's bounds — those
+ *  `detected` keeps once it is answered. Undefined when the decoder has
+ *  revised it since. For naming the tune being worked out (finishingModal). */
+export function detectionOfAlignKey<D extends { settingId: string; start: number; end: number | null; detected?: { start: number; end: number } }>(
+  dets: readonly D[], key: string,
+): D | undefined {
+  return dets.find(d => alignKey(d.detected ? { settingId: d.settingId, ...d.detected } : d) === key);
 }
 
 /** A detection as alignedBounds sees it, in playing order. `end`: where it

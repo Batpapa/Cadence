@@ -42,7 +42,7 @@ import { ANALYSIS_SAMPLE_RATE, HOP_S_IMPORT } from '../sessionConfig';
 // of on every single import.
 
 // Self-hosted (no CDN): webpack 5 resolves this as an asset URL, works in dev
-// and prod alike — same pattern already used for the FolkFriend WASM (ffWorker.ts).
+// and prod alike — same pattern already used for the transcriptor's WASM (transcriptorInit.ts).
 // The "mini" wasm build is smaller but doesn't export every function the JS
 // wrapper calls (confirmed: "get_av_stream is not a function" at runtime) —
 // the full build is required, lazily loaded so it never touches the main bundle.

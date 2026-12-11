@@ -27,6 +27,9 @@ import { RATING_BUTTONS, ratingButtonClass } from '../../components/ratingButton
 import { tempoText } from './tempoText';
 import { analysisTempo } from './analysisView';
 import { approxTempo } from '../tempoSummary';
+import { certaintyOf, certaintyPercent } from '../recognition/certainty';
+import type { LiveCardLook } from '../liveSession';
+import { EvidenceBars, ProvisionalPill } from './EvidenceBars';
 // ── DetectionCard ────────────────────────────────────────────────────────────
 // The central unit of the session feed/summary: one recognised tune, with its
 // play/ABC-preview/add-to-library/like controls and (when applicable) review
@@ -161,6 +164,10 @@ export interface DetectionCardOptions {
    *  the container's next re-render. Omit for a finished session's summary,
    *  where nothing can change out from under the picker. */
   getLatestDetection?: (annotationId: string) => Detection | undefined;
+  /** A live recording's: what the tune trackers say now of an open
+   *  detection (LiveSession.lookFor) — its evidence bars in place of the
+   *  pulsing dot, and the provisional name's « Confirmation… ». Never stored. */
+  liveLook?: (ann: Detection) => LiveCardLook | null;
 }
 
 
@@ -580,11 +587,17 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
     ? () => opts.onSelectAlternate!(ann.id, currentPick(ann))
     : undefined;
 
+  // The certainty that the tune named is the right one (certainty.ts, since
+  // 2026-12-10; the stored `bucket` and `confidence` said a resemblance).
   // Read once, shown in up to three places (the two halves of the badge and
   // its aria-label) — and the dynamic key is built in exactly one spot, which
   // is what i18nKeys.test.ts counts.
-  const bucketWord = t(`sessions.confidence.${ann.bucket}`);
-  const confidencePct = `${Math.round(ann.confidence * 100)}%`;
+  const certainty = certaintyOf(ann);
+  const bucketWord = t(`sessions.confidence.${certainty.level}`);
+  const confidencePct = certaintyPercent(certainty.p);
+  // Live and open only (the open card alone reads the trackers' signal).
+  const look = isOpen && opts.liveLook ? opts.liveLook(ann) : null;
+  const provisional = !!look?.provisional;
   const focus = !!opts.focus;
   // Only with the "BPM" switch on (analysisView.ts) — read here, so the card
   // redraws when it is turned.
@@ -604,7 +617,10 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
       {/* gap-1: the play, score and deck buttons are 32 px targets around 24 px
           discs, so their own margin already spaces the drawings. */}
       <div class="flex items-center gap-1">
-        {isOpen && <span class="w-2 h-2 rounded-full bg-accent animate-pulse shrink-0" />}
+        {/* Live, the trackers' evidence of the tune now (certainty.ts) in place
+            of the dot that only said "playing". */}
+        {isOpen && (look ? <EvidenceBars followed={look.followed} tuneId={ann.tuneId} />
+          : <span class="w-2 h-2 rounded-full bg-accent animate-pulse shrink-0" />)}
         {pending && <span class="text-dim shrink-0" title={t('sessions.consolidating')}><HourglassIcon size={12} /></span>}
 
         {opts.onPlay && (() => {
@@ -650,7 +666,7 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
             it opens the alternatives, and at 16 px tall it was missed. */}
         <button
           class={`group shrink-0 inline-flex items-center min-h-8 ${opts.onSelectAlternate ? 'cursor-pointer' : 'cursor-default'}`}
-          title={opts.onSelectAlternate
+          title={provisional ? t('sessions.certainty.waitingTitle') : opts.onSelectAlternate
             ? t(ann.userConfirmed ? 'sessions.alternates.confirmed' : 'sessions.alternates.trigger')
             : undefined}
           // Spelled out whatever the card's width has hidden: `display:none`
@@ -658,7 +674,7 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
           // bare number whose colour is the only thing saying how to read it —
           // which says nothing to a screen reader, nor to anyone who cannot
           // tell amber from green.
-          aria-label={ann.userConfirmed ? t('sessions.alternates.confirmed') : `${bucketWord} ${confidencePct}`}
+          aria-label={ann.userConfirmed ? t('sessions.alternates.confirmed') : provisional ? t('sessions.certainty.waiting') : `${bucketWord} ${confidencePct}`}
           onClick={opts.onSelectAlternate ? (e) => {
             e.stopPropagation();
             // The card the rating is on, if any: the one of the tune shown
@@ -705,6 +721,12 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
                 if (changesTune) unrate();
               } : undefined,
               isRated(),
+              // The provisional name's picker lists the tunes the trackers
+              // follow, until the recognition has spoken.
+              opts.liveLook && opts.getLatestDetection ? () => {
+                const latest = opts.getLatestDetection!(ann.id);
+                return latest ? opts.liveLook!(latest) : null;
+              } : undefined,
             );
           } : undefined}
         >
@@ -713,8 +735,9 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
               so that every card of it, in a set or not, says the same thing
               (the user's call, 2026-10-30). The badge's colour already carries
               the verdict on its own. Confirmed, there is only ever the check. */}
+          {provisional ? <ProvisionalPill focus={focus} chevron={!!opts.onSelectAlternate} /> : (
           <span class={`${focus ? 'text-xs px-2.5 py-1' : 'text-2xs px-1.5 py-0.5'} rounded-full inline-flex items-center gap-1 ${
-            ann.userConfirmed ? 'bg-success/15 text-success' : BUCKET_BADGE[ann.bucket]
+            ann.userConfirmed ? 'bg-success/15 text-success' : BUCKET_BADGE[certainty.level]
           } ${opts.onSelectAlternate ? 'group-hover:brightness-110 transition-[filter]' : ''}`}>
             {/* The check in a box one line tall (both text sizes here have a
                 1rem line): a bare 12 px icon left the confirmed pill 4 px
@@ -733,6 +756,7 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
               <span class="flex items-center opacity-70"><ChevronDownIcon size={12} /></span>
             )}
           </span>
+          )}
         </button>
 
         {/* A like goes at once, either way: nothing is lost by a tap. */}

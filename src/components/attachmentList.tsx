@@ -568,10 +568,10 @@ const SOURCE_LABEL: Record<NewCardPreset['source'], string> = {
 /** What, if anything, could put this reference's card back.
  *
  *  Importing is the ONLY repair that works, and only through the external id:
- *  `resolveCardRef` tries id, then guid, then externalId, and a card created by
- *  hand carries a fresh id and guid and no external id at all — it would not
- *  resolve, leaving the reference exactly as broken as before. Re-importing
- *  from the source stamps the same external id, the third key matches, and
+ *  `resolveCardRef` tries id, then externalId, and a card created by hand
+ *  carries a fresh id and no external id at all — it would not resolve, leaving
+ *  the reference exactly as broken as before. Re-importing from the source
+ *  stamps the same external id, the second key matches, and
  *  `stateNormalise` then heals the reference back onto the fast path.
  *
  *  Anything whose id is not a plain number is left out on purpose — a set
@@ -591,10 +591,10 @@ function repairPreset(entry: CardRef): NewCardPreset | null {
 
 /** Recreates the missing card on the spot, so the reference resolves again.
  *
- *  The new card deliberately takes the reference's OWN id and guid rather than
- *  fresh ones. Those two are free — the reference did not resolve, so no card
- *  holds either — and they are the first two keys `resolveCardRef` consults, so
- *  reusing them is what turns this from a look-alike into a repair. It also
+ *  The new card deliberately takes the reference's OWN id rather than a fresh
+ *  one. It is free — the reference did not resolve, so no card holds it — and
+ *  it is the first key `resolveCardRef` consults, so reusing it is what turns
+ *  this from a look-alike into a repair. It also
  *  mends every OTHER reference to the same vanished card in the same stroke.
  *
  *  The card arrives empty apart from its name: this puts back an identity, not
@@ -606,11 +606,10 @@ function repairPreset(entry: CardRef): NewCardPreset | null {
  *  prevent), while a mention may point at any kind of card and so gets none. */
 async function createMissingCard(entry: CardRef, type: string | undefined): Promise<void> {
   const id = entry.id || generateId();
-  const guid = entry.guid || generateId();
   await mutate(s => {
     if (s.cards[id]) return;   // raced by another repair of the same reference
     s.cards[id] = {
-      id, guid, name: entry.title.trim(), defaultImportance: 1, tags: [],
+      id, name: entry.title.trim(), defaultImportance: 1, tags: [],
       content: { notes: '', attachments: [] },
       ...(type ? { type } : {}),
     };
@@ -750,7 +749,7 @@ export function showCardPicker(
 
 /** The reference payload of a card — what both roles store about a target. */
 export function cardToRef(card: Card): CardRef {
-  return { id: card.id, guid: card.guid, externalId: card.externalId, title: card.name };
+  return { id: card.id, externalId: card.externalId, title: card.name };
 }
 
 function showCardRefPicker(onAdd: (a: Attachment) => void): void {

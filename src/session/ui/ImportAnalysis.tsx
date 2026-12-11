@@ -1,5 +1,5 @@
 import type { ComponentChild } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import type { AppContext } from '../../types';
 import type { ImportSession, ImportProgress } from '../importSession';
@@ -144,7 +144,14 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
   const cardNotes = notesInAnalysis(ctx.user) && showsNotes(view);
   const editing = showsEditing(view);
   const study = analysisStudy.value;
-  const focus = useFeedFocus(annotations);
+  // While it runs, the finalized detections only (2026-12-10, the user): an
+  // import reads faster than the music, so an open or consolidating one went
+  // by in a blink with a certainty that still moved — and an import has no
+  // tune trackers to show what is heard now. At its end they all are. The
+  // screen only: what the analysis keeps is the engine's whole list.
+  // (memoized: the feed's auto-scroll follows this array)
+  const shown = useMemo(() => annotations.filter(a => a.finalized), [annotations]);
+  const focus = useFeedFocus(shown);
 
   const cardOpts: DetectionCardOptions = {
     ctx,
@@ -173,7 +180,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
   };
 
   // Not in the Focus view — see LiveSession's.
-  useAutoFollowScroll(feedAnchorRef, [showsFocus(view) ? null : annotations]);
+  useAutoFollowScroll(feedAnchorRef, [showsFocus(view) ? null : shown]);
 
   const pct = progress.totalS > 0 ? Math.min(100, (progress.analyzedS / progress.totalS) * 100) : 0;
 
@@ -250,7 +257,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
       <div ref={feedAnchorRef} class="analysis-list mt-3 space-y-2">
         {(() => {
           // The sets as they form — see LiveSession's feed.
-          const feed = feedItems(annotations);
+          const feed = feedItems(shown);
           // The table only when there is a set to show: never asked, nothing
           // is saved with the analysis (the sets off).
           const table = feed.items.some(x => x.kind === 'chain') ? imp.getTunesets() : [];
@@ -281,7 +288,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
           if (showsFocus(view)) {
             return (
               <FocusView
-                anns={annotations}
+                anns={shown}
                 spot={focus.spot}
                 chains={feedChains(feed)}
                 renderCard={(ann, note) => <DetectionCard key={ann.id} ann={ann} opts={{ ...cardOpts, focus: true, focusNote: note }} />}

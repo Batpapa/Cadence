@@ -12,9 +12,10 @@
 //   - a card that IS a TheSession tune (`externalId` "thesession:N") adds its
 //     versions to tune N — detections keep pointing at N, so everything that
 //     links N to the card (rating, "open the card", thesession.org) carries on;
-//   - any other tune card is a tune of its own, "card:<guid>" — the guid, not the
-//     id, since a detection travels to the user's other devices through Drive;
-//   - a version is "card:<guid>:<hash of its ABC>": an attachment has no stable
+//   - any other tune card is a tune of its own, "card:<id>" — its id, the same
+//     on every device, as a detection travels to the user's other devices
+//     through Drive (the card's guid until 2026-12-08, services/cardGuid.ts);
+//   - a version is "card:<id>:<hash of its ABC>": an attachment has no stable
 //     id (a list position moves), and the text names the version for good. An
 //     ABC edited since gives a new id; the old one then resolves to the card's
 //     score as it is now (cardSettingAbc in cardIndexSource.ts).
@@ -46,11 +47,11 @@ export interface CardIndexVersion {
 }
 
 export interface CardIndexTune {
-  guid: string;
+  cardId: string;
   /** The downloaded index's tune this card is, when it is one — the card's
    *  externalId, "thesession:N" (externalIndex.ts's indexedTuneIdOf): its
    *  versions join that tune. Null: the card is a tune of its own,
-   *  `card:<guid>`. */
+   *  `card:<id>`. */
   indexTuneId: string | null;
   name: string;
   versions: CardIndexVersion[];
@@ -60,19 +61,19 @@ export interface CardIndexTune {
  *  reads the contour only, the page finds the ABC on the card). */
 interface CardSetting { tune_id: string; meter: string; mode: string; abc: string; dance: string; contour: string; source: typeof CARD_INDEX }
 
-export const cardTuneId = (guid: string) => `${CARD_ID_PREFIX}${guid}`;
-export const cardSettingId = (guid: string, hash: string) => `${CARD_ID_PREFIX}${guid}:${hash}`;
+export const cardTuneId = (cardId: string) => `${CARD_ID_PREFIX}${cardId}`;
+export const cardSettingId = (cardId: string, hash: string) => `${CARD_ID_PREFIX}${cardId}:${hash}`;
 /** The setting id of a tune named by hand from a card (ManualTunePick): no
  *  version in it, so it always shows the card's score as it is. The same string
  *  as the card's tune id — told apart by the field it sits in. */
-export const cardScoreSettingId = (guid: string) => `${CARD_ID_PREFIX}${guid}`;
+export const cardScoreSettingId = (cardId: string) => `${CARD_ID_PREFIX}${cardId}`;
 
 /** Whether a tune or setting id is one of a card's. */
 export const isCardId = (id: string) => id.startsWith(CARD_ID_PREFIX);
 
-/** The card guid in a card tune or setting id ("card:<guid>" or
- *  "card:<guid>:<hash>"), null for any other id. */
-export function cardGuidOf(id: string): string | null {
+/** The card id in a card tune or setting id ("card:<id>" or
+ *  "card:<id>:<hash>"), null for any other id. */
+export function cardIdOf(id: string): string | null {
   if (!isCardId(id)) return null;
   const rest = id.slice(CARD_ID_PREFIX.length);
   const colon = rest.indexOf(':');
@@ -115,7 +116,7 @@ export function buildCardIndex(
   const aliases: Record<string, string[]> = {};
   const contours: Record<string, string> = {};
   for (const tune of tunes) {
-    const tuneId = tune.indexTuneId ?? cardTuneId(tune.guid);
+    const tuneId = tune.indexTuneId ?? cardTuneId(tune.cardId);
     let any = false;
     for (const v of tune.versions) {
       const hash = abcVersionHash(v.abc);
@@ -124,7 +125,7 @@ export function buildCardIndex(
       const contour = hash in cached ? cached[hash]! : (contourOf(v.abc) ?? '');
       contours[hash] = contour;
       if (!contour) continue;
-      settings[cardSettingId(tune.guid, hash)] = { tune_id: tuneId, meter: v.meter, mode: v.mode, abc: '', dance: v.dance, contour, source: CARD_INDEX };
+      settings[cardSettingId(tune.cardId, hash)] = { tune_id: tuneId, meter: v.meter, mode: v.mode, abc: '', dance: v.dance, contour, source: CARD_INDEX };
       any = true;
     }
     // The card's name as it is written: what a detection keeps as its title

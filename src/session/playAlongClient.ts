@@ -1,20 +1,22 @@
-import { LiveCursor, type LiveEstimate } from './liveFollow';
+import { LiveCursor, LIVE_FOLLOW_DEFAULTS, type LiveEstimate } from './liveFollow';
 import type { LiveFollowRequest, LiveFollowResponse } from './recognition/liveFollowWorker';
+import { learnedSoundLevel, recordSoundLevel } from './micLevel';
 import type { VersionWatchRequest, VersionWatchResponse } from './recognition/versionWatchWorker';
 import { attachStampedPcmWorklet } from './audio/pcmWorklet';
 import { openMicForMusic } from './audio/capture';
 import { WakeLockManager } from '../services/wakeLock';
 import { beginCaptureSession, endCaptureSession } from '../services/audioSession';
 import { MemoryRecorder } from '../thesessionEmbed/memoryRecorder';
-import { ANALYSIS_SAMPLE_RATE, FF_PCM_WINDOW, FF_SAMPLE_RATE_MIN, FF_SAMPLE_RATE_MAX } from './sessionConfig';
+import { ANALYSIS_SAMPLE_RATE, FF_SAMPLE_RATE_MIN, FF_SAMPLE_RATE_MAX } from './sessionConfig';
 
 // ── Play-along: the score following what is being played, live ──────────────
 // Since 2026-10-31 (the user; out of developer mode 2026-11-01). The microphone
 // — its only source since then: a tab's sound, offered to the developer to
 // try it on a video, is gone — through a worklet posting
-// one FolkFriend window at a time, stamped on the context's clock, to the
-// live follower's worker (liveFollowWorker.ts). Its estimates come back late:
-// by the microphone's latency, the window, the follower's lag. The page
+// small chunks (CHUNK), stamped on the context's clock, to the live
+// follower's worker (liveFollowWorker.ts: the unified decoder since
+// 2026-12-08). Its estimates come back late: by the microphone's latency, the
+// chunk, the decoder's and the follower's lags. The page
 // carries each to the moment it draws (LiveCursor): what the microphone hears
 // NOW is the sample the context will label
 //     its time now + the output's latency + the input's,
@@ -69,6 +71,9 @@ export interface VersionWatchHandle {
 
 /** One frame of the screen: what is drawn now is seen at the next. */
 const DISPLAY_S = 1 / 60;
+/** Samples a chunk of the microphone holds, at the context's rate: 21 ms at
+ *  48 kHz, a follower frame — a longer buffer only makes the cursor later. */
+const CHUNK = 1024;
 
 const OFFSET_KEY = 'cadence_play_along_offset_ms';
 
@@ -113,8 +118,10 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
     throw err;
   }
   let ctx = new AudioContext();
-  // FolkFriend refuses a rate outside its range (sources.ts): such a device
-  // gets a 48 kHz context, which the browser resamples into.
+  // A rate outside FolkFriend's range (sources.ts) gets a 48 kHz context,
+  // which the browser resamples into — kept with the unified decoder, which
+  // resamples any rate itself, by straight interpolation: the browser's
+  // filters are the better way down from a very high rate.
   if (ctx.sampleRate < FF_SAMPLE_RATE_MIN || ctx.sampleRate > FF_SAMPLE_RATE_MAX) {
     void ctx.close().catch(() => { /* never started */ });
     ctx = new AudioContext({ sampleRate: ANALYSIS_SAMPLE_RATE });
@@ -128,13 +135,17 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
   const worker = new Worker(new URL('./recognition/liveFollowWorker.ts', import.meta.url), { type: 'module' });
   const channel = new MessageChannel();
   let cursor: LiveCursor | null = null;
-  let last: { estimate: LiveEstimate; origin: number; frames: number } | null = null;
+  let last: { estimate: LiveEstimate; origin: number; heard: number } | null = null;
   let dumpWaiter: ((r: Extract<LiveFollowResponse, { type: 'dump' }>) => void) | null = null;
+  /** This listening, as a take of the device's sound level (micLevel.ts). */
+  const takeId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   worker.onmessage = (e: MessageEvent<LiveFollowResponse>) => {
     const msg = e.data;
     if (msg.type === 'estimate') {
       last = msg;
       cursor?.update(msg.estimate);
+    } else if (msg.type === 'level') {
+      recordSoundLevel('mic', takeId, msg.take);
     } else if (msg.type === 'dump') {
       dumpWaiter?.(msg);
       dumpWaiter = null;
@@ -144,11 +155,11 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
   };
   // Handled here, not left to reach the page (recognitionClient.ts).
   worker.onerror = (e) => { e.preventDefault(); console.error('[play-along]', e.message); };
-  const start: LiveFollowRequest = { type: 'start', rate, port: channel.port2 };
+  const start: LiveFollowRequest = { type: 'start', rate, port: channel.port2, level: learnedSoundLevel('mic') };
   worker.postMessage(start, [channel.port2]);
 
   const input = ctx.createMediaStreamSource(stream);
-  const node = await attachStampedPcmWorklet(ctx, input, channel.port1, FF_PCM_WINDOW);
+  const node = await attachStampedPcmWorklet(ctx, input, channel.port1, CHUNK);
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 1024;
   input.connect(analyser);
@@ -204,7 +215,7 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
         estimate: last?.estimate ?? null,
         inputLatency,
         outputLatency: outputLatency(),
-        horizon: now === null || !last ? null : now - (last.frames * FF_PCM_WINDOW) / rate,
+        horizon: now === null || !last ? null : now - last.heard,
         rate,
       };
     },
@@ -216,7 +227,8 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
       w.onmessage = (e: MessageEvent<VersionWatchResponse>) => { if (watcher === w) onOffer(e.data.version); };
       w.onerror = (e) => { e.preventDefault(); console.error('[play-along] version watch', e.message); };
       const post = (req: VersionWatchRequest, transfer: Transferable[] = []) => w.postMessage(req, transfer);
-      post({ type: 'start', scores, shown, fps: rate / FF_PCM_WINDOW, port: ch.port2 }, [ch.port2]);
+      // (the follower's frames: 1024 samples at 48 kHz, whatever the context's rate)
+      post({ type: 'start', scores, shown, fps: LIVE_FOLLOW_DEFAULTS.fps, port: ch.port2 }, [ch.port2]);
       const tap: LiveFollowRequest = { type: 'tap', port: ch.port1 };
       worker.postMessage(tap, [ch.port1]);
       return {
@@ -248,8 +260,11 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
           return btoa(s);
         };
         resolve(new Blob([JSON.stringify({
-          kind: 'cadence-play-along', version: 1, rate: r.rate, score: r.score, origin: r.origin,
-          frames: r.levels.length, inputLatency, outputLatency: outputLatency(), offsetMs: playAlongOffset(),
+          // Version 2 (2026-12-08): the unified decoder's rows, frames of 1024
+          // samples at `rate` (48 kHz); `origin` in the context's sample
+          // frames, at `contextRate`; the follower told `latencyFrames`.
+          kind: 'cadence-play-along', version: 2, feed: 'unified-f5', rate: r.rate, contextRate: rate, score: r.score, origin: r.origin,
+          latencyFrames: r.latencyFrames, frames: r.levels.length, inputLatency, outputLatency: outputLatency(), offsetMs: playAlongOffset(),
           userAgent: navigator.userAgent,
           // Little-endian Float32, base64: frames × 48 pitch energies, and
           // each frame's mean square.

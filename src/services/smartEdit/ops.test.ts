@@ -136,7 +136,7 @@ describe('creating and referring', () => {
     const ok = run([{ op: 'createCard', id: 'new:set', name: 'New set', type: 'tuneset', tunes: [{ cardId: 'c2', repeat: 2 }, { cardId: 'c1' }] }]);
     expect(ok.errors).toEqual([]);
     const set = Object.values(ok.s.cards).find(c => c.name === 'New set')!;
-    expect(set.tunes).toEqual([{ id: 'c2', guid: 'g-c2', title: 'The Wise Maid', repeat: 2 }, { id: 'c1', guid: 'g-c1', title: 'Cooley\'s' }]);
+    expect(set.tunes).toEqual([{ id: 'c2', title: 'The Wise Maid', repeat: 2 }, { id: 'c1', title: 'Cooley\'s' }]);
 
     const bad = run([{ op: 'createCard', id: 'new:set', name: 'Bad', type: 'tuneset', tunes: [{ cardId: 's1' }] }]);
     expect(bad.errors[0]!.code).toBe('notATune');

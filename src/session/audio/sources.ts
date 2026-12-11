@@ -167,7 +167,10 @@ export abstract class LiveStreamSource implements PcmSource {
     // rate outside its range — silently: it went on assuming its default, and
     // a Mac whose audio interface was set to 88.2 or 96 kHz got recognition
     // computed on the wrong pitch. Such a device gets a 48 kHz context, which
-    // the browser resamples into.
+    // the browser resamples into — kept since the unified decoder hears the
+    // audio (2026-12-08): it resamples any rate itself, by straight
+    // interpolation, and the browser's filters are the better way down from a
+    // very high rate.
     if (this.audioContext.sampleRate < FF_SAMPLE_RATE_MIN || this.audioContext.sampleRate > FF_SAMPLE_RATE_MAX) {
       void this.audioContext.close().catch(() => { /* never started */ });
       this.audioContext = new AudioContext({ sampleRate: ANALYSIS_SAMPLE_RATE });

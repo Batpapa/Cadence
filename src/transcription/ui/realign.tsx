@@ -6,29 +6,31 @@ import { transcribeAudio } from '../../session/scoreFollowClient';
 import { stopCurrentAudio } from '../../components/audioPlayer';
 import { failureText } from '../../session/ui/ScoreFollowView';
 import { transcriptionModuleOf } from '../model';
-import { transcribeSettingsOf } from '../settings';
-import { realignDraft, wholeTune } from '../actions';
+import { realignDraft, realignCorrection } from '../actions';
 import { Working } from './setup';
 
 // ── Align the bars on a note (2026-11-28) ────────────────────────────────────
 // The transcriber places the bars by the accents it hears, in one go over the
 // whole tune: when it is half a bar off, it is off everywhere, and moving
 // every bar line by hand is the whole score to rewrite (the user: "ça va
-// arriver souvent"). The user taps the note a bar starts on; the recording is
-// transcribed again — the same notes, heard once — and the bars laid out
-// through that note (transcribeAudio.ts's realign, transcription.ts's
-// barStarts). The instant is kept in the settings: transcribing again keeps
-// the bars so.
+// arriver souvent"). The user taps the note a bar starts on.
 //
-// On the draft only: a note is found back on the transcriber's grid by its
-// rank in what the transcriber wrote, which a correction no longer is. The
-// screen asks to drop the corrections first (screen.tsx).
+// Since 2026-12-08 (decoder unification, step 5b; the user: "le transcripteur
+// te fait un brouillon d'ABC, puis tu en fais ce que tu veux") nothing is
+// transcribed again: the ABC on screen — the draft, a correction, an edit
+// still being typed, written by any version of the transcriber — is aligned on
+// the recording as the audio sync aligns a score, and its bar lines are laid
+// out again through the note tapped, its notes as they are
+// (transcribeAudio.ts alignBars). The draft aligned stays the draft; a
+// correction aligned stays a correction, the draft untouched. The instant of
+// the note tapped is kept in the settings: transcribing again keeps the bars
+// so.
 
-/** Transcribes `id` again with its bars through the note of rank `rank` in
- *  its draft, from `audio` (its whole recording), the dialog saying how far it
- *  is — Cancel stops it, nothing written. `onDone` once the new draft is
- *  stored. */
-export function runRealign(id: string, audio: Blob, rank: number, onDone: () => void): void {
+/** Lays the bars of `abc` — the ABC on screen for transcription `id` — out
+ *  through its note of rank `rank`, timed on `audio` (its whole recording), the
+ *  dialog saying how far it is — Cancel stops it, nothing written. `onDone`
+ *  once the new ABC is stored. */
+export function runRealign(id: string, audio: Blob, abc: string, rank: number, onDone: () => void): void {
   const r = transcriptionModuleOf(appState.value)?.transcriptions[id];
   if (!r) return;
   // the recording under the score stops: it would play on under the dialog
@@ -43,18 +45,19 @@ export function runRealign(id: string, audio: Blob, rank: number, onDone: () => 
   void (async () => {
     try {
       const result = await transcribeAudio(audio, (x) => { ratio.value = x * 0.95; }, stop.signal, {
-        from: r.from, to: r.to, settings: transcribeSettingsOf(r.settings),
-        realign: { draft: r.draft, symbol: rank },
+        from: r.from, to: r.to, realign: { draft: abc, symbol: rank },
       });
       if (stop.signal.aborted) return;
       done();
       if (typeof result === 'string') {
-        alertModal(t('transcription.align.title'), result === 'changed' ? t('transcription.align.changed') : failureText(result));
+        alertModal(t('transcription.align.title'), result === 'unreadable' ? t('transcription.align.unreadable') : failureText(result));
         return;
       }
-      if (result.downbeat === undefined) { alertModal(t('transcription.align.title'), t('transcribe.failed')); return; }
+      // the draft on screen (nothing corrected, nothing typed over it) stays the draft
       const now = transcriptionModuleOf(appState.value)?.transcriptions[id];
-      if (!now || !(await realignDraft(id, wholeTune(result.abc, now.name), result.downbeat))) {
+      const onDraft = now !== undefined && now.abc === undefined && abc === now.draft;
+      const stored = now !== undefined && await (onDraft ? realignDraft(id, result.abc, result.downbeat) : realignCorrection(id, result.abc, result.downbeat));
+      if (!stored) {
         alertModal(t('transcription.align.title'), t('transcription.notFound'));
         return;
       }

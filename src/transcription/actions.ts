@@ -95,16 +95,33 @@ export async function replaceDraft(id: string, next: Pick<TranscriptionRecord, '
   });
 }
 
-/** The bars aligned on a note (2026-11-28): the draft written again through
- *  `downbeat` (seconds of the recording), kept in its settings so that
- *  transcribing it again keeps them so; corrections dropped (the user is asked
- *  first). The same transcription still — its date stays. False when it is
- *  gone. */
-export function realignDraft(id: string, draft: string, downbeat: number): Promise<boolean> {
+/** The instant the bars were last aligned on (seconds of the recording) in
+ *  `settings` — or none: bars aligned without timing them on the recording
+ *  (realign.tsx) no longer go through the instant of an earlier alignment. */
+function withDownbeat(settings: TranscriptionRecord['settings'], downbeat: number | undefined): TranscriptionRecord['settings'] {
+  const { downbeat: _old, ...rest } = settings;
+  return downbeat === undefined ? rest : { ...rest, downbeat };
+}
+
+/** The bars aligned on a note (2026-11-28): the draft with its bars laid out
+ *  again through `downbeat` (seconds of the recording), kept in its settings so
+ *  that transcribing it again keeps them so. The same transcription still —
+ *  its date stays. False when it is gone. */
+export function realignDraft(id: string, draft: string, downbeat: number | undefined): Promise<boolean> {
   return edit(id, r => {
     r.draft = draft;
-    r.settings = { ...r.settings, downbeat };
+    r.settings = withDownbeat(r.settings, downbeat);
     delete r.abc;
+  });
+}
+
+/** The bars of a correction aligned on a note (2026-12-08: any ABC on screen,
+ *  realign.tsx): written as the correction, the draft untouched, the instant
+ *  kept as realignDraft keeps it. False when it is gone. */
+export function realignCorrection(id: string, abc: string, downbeat: number | undefined): Promise<boolean> {
+  return edit(id, r => {
+    if (abc === r.draft) delete r.abc; else r.abc = abc;
+    r.settings = withDownbeat(r.settings, downbeat);
   });
 }
 

@@ -7,8 +7,9 @@ import { stripSourceTag } from './cardSourceService';
 import { groupImportTags } from './tagGroups';
 import { convertAnalyserModule } from '../session/analysisIds';
 import { TUNE_ANALYSER_MODULE_KEY } from '../session/model';
+import { realignCardGuids, mirrorCardGuids } from './cardGuid';
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /** A state with nothing in it yet, at the schema version this build writes —
  *  out of utils.ts since 2026-11-26, beside the version it is written at. */
@@ -134,6 +135,14 @@ const migrations: Record<number, (s: Record<string, unknown>) => void> = {
   10: (s) => {
     const modules = s['modules'] as Record<string, unknown> | undefined;
     convertAnalyserModule(modules?.[TUNE_ANALYSER_MODULE_KEY]);
+  },
+  // V11 → V12: the card's id alone names it (2026-12-08, services/cardGuid.ts):
+  //            the analyses' "card:<guid>…" ids become "card:<id>…", and a
+  //            reference found only by its guid is pointed back by its id.
+  11: (s) => {
+    realignCardGuids(s);
+    // LEGACY until 2027-03-08 — bundles that read Card.guid and CardRef.guid, not read since 2026-12-08 (uncommitted): this call (the realignment above stays), its twin in stateNormalise.ts, and the guid fields of types.ts.
+    mirrorCardGuids(s);
   },
 };
 

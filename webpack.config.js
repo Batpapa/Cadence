@@ -93,8 +93,9 @@ function inlineScriptHashes(html) {
  * policy can promise — code that can already run could still execute a blob —
  * so the sanitiser, not this, is what closes the hole.
  *
- * 'wasm-unsafe-eval' is required by the FolkFriend and web-demuxer WASM
- * modules; without it the Sessions feature stops working entirely.
+ * 'wasm-unsafe-eval' is required by the transcriptor (decoder and index
+ * search), abc2midi and web-demuxer WASM modules; without it the Sessions
+ * feature stops working entirely.
  *
  * 'unsafe-eval' is required too, and in production, not only for dev's
  * eval-source-map. web-demuxer runs its demuxer in a worker built from a blob

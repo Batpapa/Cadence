@@ -39,8 +39,8 @@ const { TUNE_ANALYSER_MODULE_KEY } = await import('../model');
 
 const TUNE = (n: string) => `X:1\nT:${n}\nM:4/4\nL:1/8\nK:D\nDEFG ABcd|`;
 const link = (url: string) => ({ type: 'embed' as const, id: url, url, title: 'score', embedUrl: url });
-const tuneCard = (guid: string, attachments: Card['content']['attachments'], type = 'tune'): Card =>
-  ({ id: guid, guid, name: guid, defaultImportance: 1, tags: [], type, content: { notes: '', attachments } });
+const tuneCard = (id: string, attachments: Card['content']['attachments'], type = 'tune'): Card =>
+  ({ id, name: id, defaultImportance: 1, tags: [], type, content: { notes: '', attachments } });
 const file = (text: string) => ({ type: 'file' as const, name: 'a.abc', mimeType: 'text/vnd.abc', data: btoa(text) });
 
 const externalFile = (id: string) =>
@@ -56,8 +56,8 @@ describe('cardIndexTunes', () => {
       b: tuneCard('b', [link('https://x.org/b.abc')]),
       n: tuneCard('n', [file(TUNE('N'))], 'tuneset'),
     });
-    expect(tunes.map(t => t.guid).sort()).toEqual(['a', 'b']);
-    expect(tunes.find(t => t.guid === 'b')!.versions[0]!.abc).toContain('T:B');
+    expect(tunes.map(t => t.cardId).sort()).toEqual(['a', 'b']);
+    expect(tunes.find(t => t.cardId === 'b')!.versions[0]!.abc).toContain('T:B');
   });
 
   // Offline, the last text a link gave on this device stands in for it.
@@ -89,7 +89,7 @@ describe('cardIndexTunes', () => {
       // One file out of reach, the other here: still recognised, not counted.
       m: tuneCard('m', [externalFile('gone3'), file(TUNE('M'))]),
     }, undefined, n => { unreachable = n; });
-    expect(tunes.map(t => t.guid).sort()).toEqual(['h', 'm']);
+    expect(tunes.map(t => t.cardId).sort()).toEqual(['h', 'm']);
     expect(unreachable).toBe(1);
   });
 });

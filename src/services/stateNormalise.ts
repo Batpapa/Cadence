@@ -4,6 +4,7 @@ import { isTuneset } from './cardTypeService';
 import { stripSourceTag } from './cardSourceService';
 import { groupImportTags } from './tagGroups';
 import { convertAnalyserModule } from '../session/analysisIds';
+import { realignCardGuids, mirrorCardGuids } from './cardGuid';
 import { TUNE_ANALYSER_MODULE_KEY } from '../session/model';
 
 /** How a set's tunes are strung together into its name. The session
@@ -77,6 +78,13 @@ export function normaliseState(state: AppState): void {
   // LEGACY until 2027-02-06 — tune ids without an index prefix and `displayName` in analyses, not written since 2026-12-06 (uncommitted): this call (the V10 → V11 step stays).
   convertAnalyserModule(state.modules?.[TUNE_ANALYSER_MODULE_KEY]);
 
+  // The same need for the guid (services/cardGuid.ts): a version from before
+  // 2026-12-08 gives a card it creates a guid of its own, and names its tune by
+  // it, into a state the V11 → V12 step has already settled. Before the
+  // references are healed below, which no longer look a card up by its guid.
+  // LEGACY until 2027-03-08 — bundles that write a Card.guid apart from the id, not written since 2026-12-08 (uncommitted): this call (the V11 → V12 step stays).
+  realignCardGuids(state as unknown as Record<string, unknown>);
+
   // Two passes, in this order, and it provably terminates without iterating to
   // a fixpoint: a set's name is built from TUNE names, which are never
   // computed, so pass one reads nothing pass one writes. Pass two then reads
@@ -101,23 +109,27 @@ export function normaliseState(state: AppState): void {
       if (!target) continue;
       if (ref.title !== target.name) ref.title = target.name;
       // Heal the lookup while we hold the answer. `resolveCardRef` is O(1)
-      // through its id fast path but falls back to scanning every card by guid
-      // or externalId, which is the normal state of affairs after an import or
-      // a merge rewrote ids. Writing the resolved id back means each reference
-      // pays that scan at most once ever, instead of on every pass — and it
-      // cannot change what the reference points at, since id is what the
-      // resolver consults first and it is this same card's.
+      // through its id fast path but falls back to scanning every card by
+      // externalId, which is the normal state of affairs after an import found
+      // the card under another id. Writing the resolved id back means each
+      // reference pays that scan at most once ever, instead of on every pass —
+      // and it cannot change what the reference points at, since id is what
+      // the resolver consults first and it is this same card's.
       if (ref.id !== target.id) ref.id = target.id;
-      if (ref.guid !== target.guid) ref.guid = target.guid;
-      // Same reasoning for the third lookup key, which is the one that can
+      // Same reasoning for the other lookup key, which is the one that can
       // change under a reference that still resolves: migrating a card from
-      // IrishTuneInfo to TheSession keeps its id and guid but replaces its
-      // externalId, leaving every set that plays it pointing at a source the
-      // card no longer has.
+      // IrishTuneInfo to TheSession keeps its id but replaces its externalId,
+      // leaving every set that plays it pointing at a source the card no
+      // longer has.
       if (ref.externalId !== target.externalId) {
         if (target.externalId) ref.externalId = target.externalId;
         else delete ref.externalId;
       }
     }
   }
+
+  // Last, once every id is settled: the guid every bundle from before still
+  // reads, and this one no longer writes anywhere else (services/cardGuid.ts).
+  // LEGACY until 2027-03-08 — bundles that read Card.guid and CardRef.guid, not read since 2026-12-08 (uncommitted): this call, its twin in migration.ts, and the guid fields of types.ts.
+  mirrorCardGuids(state as unknown as Record<string, unknown>);
 }

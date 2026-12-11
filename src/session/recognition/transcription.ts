@@ -681,8 +681,9 @@ export function learnedPattern(w: ArrayLike<number>, bars: boolean[], prior: num
  *  a bar must start at — the user's (the Transcription module's "Align the bars", 2026-11-28):
  *  the one path through it, both times, the rest of the tune laid out from there by the same
  *  rule, slips and all. `features`: the 48-note energies, for the repetition heard in the
- *  sound (soundRepeats). */
-function barStarts(notes: GridNote[], gridLength: number, grid: number[], novelty: ArrayLike<number>, features: Float32Array, metre: MetreShape, forced?: number): boolean[] {
+ *  sound (soundRepeats). Also what lays out the bars of an ABC written already, timed on the
+ *  recording by the audio sync (transcribeAudio.ts alignBars). */
+export function barStarts(notes: GridNote[], gridLength: number, grid: number[], novelty: ArrayLike<number>, features: Float32Array, metre: MetreShape, forced?: number): boolean[] {
   const prior = patternOf(metre);
   const w = barWeights(notes, gridLength, grid, novelty);
   const repeats = repeatStarts(notes, gridLength, prior.length);
@@ -796,7 +797,8 @@ function toBarEnd(notes: GridNote[], bars: boolean[], metre: MetreShape): GridNo
   return [...notes.slice(0, -1), { ...last, quavers, sounds: quavers }];
 }
 
-/** One MIDI pitch a quaver, rests left out: what FolkFriend's key detection reads. */
+/** One MIDI pitch a quaver, rests left out: what the key detection reads (FolkFriend's until
+ *  2026-12-08, our profiles since: transcribeAudio.ts). */
 export function quaverContour(t: Transcription): number[] {
   const out: number[] = [];
   for (const n of t.notes) for (let k = 0; k < n.sounds; k++) out.push(n.pitch);
@@ -874,7 +876,8 @@ function keyOn(name: string, parent: number, mode: Mode, tonic: number): Key {
   return { name: `${t.letter}${t.alt > 0 ? '#' : t.alt < 0 ? 'b' : ''}${mode}`, signature, flat, tonic: { letter: t.letter, pc: tonic } };
 }
 
-/** The key of FolkFriend's ABC (its "K:" line, contour_to_abc), or null. */
+/** The key of FolkFriend's ABC (its "K:" line, contour_to_abc), or null. Not used by the app since
+ *  2026-12-08 (the key is ours: transcribeAudio.ts); kept for transcriptor/bench/worker-e2e.js. */
 export function keyOfAbc(abc: string): Key | null {
   const m = /^K:([A-G])([#b]?)(maj|min|dor|mix)/m.exec(abc);
   if (!m) return null;
@@ -939,10 +942,8 @@ const BARS_PER_LINE = 4;
 const MIN_REST = 3;
 
 /** The M:, L:, Q:, K: lines and the body of a transcription in `key` (the caller adds X:
- *  and T:). `symbols`, when given, gets the grid position of each note and rest written, in
- *  the order written — a tied note's every part — which is what a note tapped on the score
- *  is found back by (transcribeAudio.ts's realign). */
-export function writeAbc(t: Transcription, key: Key, symbols?: number[]): string {
+ *  and T:). */
+export function writeAbc(t: Transcription, key: Key): string {
   const metre = parseMetre(t.metre)!;
   const beams = beamStarts(metre);
   // notes and rests (pitch null), each from grid position `at`
@@ -981,7 +982,6 @@ export function writeAbc(t: Transcription, key: Key, symbols?: number[]): string
         accidentals = new Map();
       }
       started = true;
-      symbols?.push(at);
       // up to the next bar line, then the longest length a note can show
       let room = 1;
       while (room < left && !isBar(at + room)) room++;

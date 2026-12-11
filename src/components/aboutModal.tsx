@@ -104,17 +104,15 @@ function AboutBody() {
         <div class="section-title">{t('about.info')}</div>
         <AboutLine textKey="settings.aboutLine2" params={{ email: CONTACT_EMAIL }} />
         <AboutLine textKey="settings.aboutLine3" href="https://github.com/Batpapa/Cadence" />
-        {/* FolkFriend attribution (GPLv3) — required by the vendored engine: its index search,
-            tempo and score following still run in Cadence (its decoder no longer does). */}
+        {/* FolkFriend attribution (GPLv3) — required: Cadence's index search
+            (transcriptor/rust/src/search/) is derived from FolkFriend's, whose module
+            searched the index until 2026-12-09 (the audio is heard by Cadence's own
+            decoder since 2026-12-08). The search's own source is Cadence's
+            repository, linked above; the link to Cadence's fork of FolkFriend
+            went with that module (no modified build of it is shipped any more). */}
         <p class="text-xs text-muted">
           {t('settings.aboutFolkFriend')}{' '}
           <a href="https://github.com/TomWyllie/folkfriend" target="_blank" rel="noopener" class="text-accent hover:underline">github.com/TomWyllie/folkfriend (GPLv3)</a>
-        </p>
-        {/* The shipped WASM is a modified build: GPLv3 section 6 requires a
-            pointer to its corresponding source. */}
-        <p class="text-xs text-muted">
-          {t('settings.aboutFolkFriendFork')}{' '}
-          <a href="https://github.com/Batpapa/folkfriend" target="_blank" rel="noopener" class="text-accent hover:underline">github.com/Batpapa/folkfriend</a>
         </p>
         {/* Their only place once a user is open: the static footer of
             index.html shows on the user selector and recovery screens alone. */}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { abcVersionHash, buildCardIndex, cardGuidOf, cardScoreSettingId, cardSettingId, cardTuneId, cardVersionHashOf, isCardId, type CardIndexTune } from './cardIndex';
+import { abcVersionHash, buildCardIndex, cardIdOf, cardScoreSettingId, cardSettingId, cardTuneId, cardVersionHashOf, isCardId, type CardIndexTune } from './cardIndex';
 import { abcKeyToMode } from './cardIndexSource';
 
 const version = (abc: string) => ({ abc, meter: '4/4', mode: 'Dmajor', dance: 'reel' });
@@ -9,11 +9,11 @@ describe('card ids', () => {
     expect(cardTuneId('g1')).toBe('card:g1');
     expect(cardSettingId('g1', 'h')).toBe('card:g1:h');
     expect(cardScoreSettingId('g1')).toBe('card:g1');
-    expect(cardGuidOf('card:g1')).toBe('g1');
-    expect(cardGuidOf('card:g1:h')).toBe('g1');
+    expect(cardIdOf('card:g1')).toBe('g1');
+    expect(cardIdOf('card:g1:h')).toBe('g1');
     expect(cardVersionHashOf('card:g1:h')).toBe('h');
     expect(cardVersionHashOf('card:g1')).toBeNull();
-    expect(cardGuidOf('1197')).toBeNull();
+    expect(cardIdOf('1197')).toBeNull();
     expect(isCardId('1197')).toBe(false);
   });
 
@@ -27,8 +27,8 @@ describe('card ids', () => {
 
 describe('buildCardIndex', () => {
   const tunes: CardIndexTune[] = [
-    { guid: 'own', indexTuneId: null, name: 'My Reel', versions: [version('A'), version('B')] },
-    { guid: 'ts', indexTuneId: 'thesession:7', name: 'The Kesh', versions: [version('C')] },
+    { cardId: 'own', indexTuneId: null, name: 'My Reel', versions: [version('A'), version('B')] },
+    { cardId: 'ts', indexTuneId: 'thesession:7', name: 'The Kesh', versions: [version('C')] },
   ];
   const contourOf = (abc: string) => (abc === 'B' ? null : `contour-${abc}`);
 
@@ -54,7 +54,7 @@ describe('buildCardIndex', () => {
   });
 
   it('names no tune whose versions all gave nothing', () => {
-    const { settings, aliases } = buildCardIndex([{ guid: 'x', indexTuneId: null, name: 'X', versions: [version('B')] }], {}, contourOf);
+    const { settings, aliases } = buildCardIndex([{ cardId: 'x', indexTuneId: null, name: 'X', versions: [version('B')] }], {}, contourOf);
     expect(settings).toEqual({});
     expect(aliases).toEqual({});
   });

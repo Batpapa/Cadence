@@ -39,52 +39,9 @@ export class SystemAudioUnsupportedError extends Error {
 
 const PROCESSOR_NAME = 'cadence-pcm-feeder';
 
-/** `prime`: what is buffered before the first sample goes out, and again after
- *  running dry. `max`: past this, the oldest samples go — the page was busy
- *  and the delay must not grow for the rest of the live. */
-const PROCESSOR_SOURCE = `
-class PcmFeeder extends AudioWorkletProcessor {
-  constructor(options) {
-    super();
-    this.prime = options.processorOptions.prime;
-    this.max = options.processorOptions.max;
-    this.queue = [];
-    this.head = 0;
-    this.buffered = 0;
-    this.primed = false;
-    this.port.onmessage = (e) => {
-      const chunk = e.data;
-      this.queue.push(chunk);
-      this.buffered += chunk.length;
-      while (this.buffered > this.max && this.queue.length > 1) {
-        const dropped = this.queue.shift();
-        this.buffered -= dropped.length - this.head;
-        this.head = 0;
-      }
-    };
-  }
-  process(_inputs, outputs) {
-    const out = outputs[0][0];
-    if (!this.primed) {
-      if (this.buffered < this.prime) return true;
-      this.primed = true;
-    }
-    let i = 0;
-    while (i < out.length && this.queue.length > 0) {
-      const chunk = this.queue[0];
-      const n = Math.min(out.length - i, chunk.length - this.head);
-      out.set(chunk.subarray(this.head, this.head + n), i);
-      i += n;
-      this.head += n;
-      this.buffered -= n;
-      if (this.head === chunk.length) { this.queue.shift(); this.head = 0; }
-    }
-    if (i < out.length) this.primed = false;
-    return true;
-  }
-}
-registerProcessor('${PROCESSOR_NAME}', PcmFeeder);
-`;
+/** The processor's file (pcmFeeder.worklet.js): emitted as is by webpack, and
+ *  loaded by URL rather than from a Blob — see the file for why. */
+const PROCESSOR_URL = new URL('./pcmFeeder.worklet.js', import.meta.url).href;
 
 /** base64 16-bit little-endian mono → Float32. */
 function decodeChunk(base64: string): Float32Array {
@@ -120,8 +77,8 @@ export async function openSystemAudio(): Promise<SystemAudioStream> {
   };
 
   try {
-    const url = URL.createObjectURL(new Blob([PROCESSOR_SOURCE], { type: 'application/javascript' }));
-    try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+    await ctx.audioWorklet.addModule(PROCESSOR_URL);
+    // `prime`, `max`: pcmFeeder.worklet.js says what they are.
     const feeder = new AudioWorkletNode(ctx, PROCESSOR_NAME, {
       numberOfInputs: 0,
       outputChannelCount: [1],

@@ -2,10 +2,10 @@
 // Every index has its own ids, numbers or strings. Merged for a recognition,
 // each one is prefixed with its index's id: "{index}:{id in the index}" —
 // TheSession's tune 55 is "thesession:55", its setting 12345
-// "thesession:12345", a card's tune "card:<guid>" (2026-12-06, the user: so
+// "thesession:12345", a card's tune "card:<id>" (2026-12-06, the user: so
 // that TheSession is treated as any other index). An index id holds no ":",
 // so the index is what comes before the FIRST colon; the id in the index may
-// hold some ("card:<guid>:<hash>" is a card's version).
+// hold some ("card:<id>:<hash>" is a card's version).
 //
 // Detections, alternates, confirmations and every list built on them store
 // these ids. TheSession's is the same string as a card's `externalId` for the

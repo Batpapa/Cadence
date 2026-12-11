@@ -7,6 +7,7 @@ import { detectionReviewId } from '../../session/reviewLink';
 import { cardOfTuneId } from '../../session/detections';
 import { isCardId } from '../../session/recognition/cardIndex';
 import { titleOrUnnamed } from '../../session/unnamedTune';
+import { certaintyOf } from '../../session/recognition/certainty';
 
 // ── Smart edit: the view of the library (2026-10-11) ─────────────────────────
 // What an external tool (a script, an AI) is given: the user's own data as a
@@ -105,7 +106,8 @@ function detectionView(a: Analysis, d: Detection, ratings: Map<string, string>, 
     ...(d.dance ? { dance: d.dance } : {}),
     start: Math.round(d.start),
     end: d.end === null ? null : Math.round(d.end),
-    confidence: Math.round(d.confidence * 100) / 100,
+    // The confidence the app shows: the chance it is the right tune (certainty.ts).
+    confidence: Math.round(certaintyOf(d).p * 100) / 100,
     ...(d.userConfirmed ? { confirmed: true } : {}),
     ...(d.liked ? { liked: true } : {}),
     ...(d.manual ? { manual: true } : {}),

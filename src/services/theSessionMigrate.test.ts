@@ -40,7 +40,6 @@ describe('migrating a card to TheSession', () => {
     const card = itiCard();
     applyTheSessionMigration(card, tune);
     expect(card.id).toBe('card-1');
-    expect(card.guid).toBe('guid-1');
   });
 
   it('takes everything else from TheSession', () => {

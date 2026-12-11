@@ -1,15 +1,18 @@
-import { FolkFriendWASM } from '../../../vendor/folkfriend/folkfriend.js';
+import type { TuneSearch } from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
 import type { PlayedPitch } from './playedPitch';
 import { pitchClassesForDisplay } from './contourShift';
 import { normalizeDisplayName } from '../../services/tuneDisplayName';
 import { signedKeyOffset, type WindowCandidate } from '../model';
-import { FF_TEMPO_MIN_BPM, FF_TEMPO_MAX_BPM, FF_QUERY_REPASS_SIZE, FF_MIN_QUERY_LENGTH } from '../sessionConfig';
+import { FF_QUERY_REPASS_SIZE, FF_MIN_QUERY_LENGTH } from '../sessionConfig';
 
 // ── Querying the tune index ───────────────────────────────────────────────────
-// FolkFriend's query engine, whichever decoder wrote the contour (windowEngine.ts):
-// one pitch class a quaver, searched in every key against the index folded to
-// pitch classes. Moved out of ffWorker.ts (2026-11-26) so that both engines ask
-// it the same way.
+// Cadence's own index search (transcriptor/rust/src/search/, in the
+// transcriptor's WebAssembly module since 2026-12-09), derived from FolkFriend's
+// query engine, whose answers it gives byte for byte with Cadence's settings
+// (indexSearchGolden.test.ts): the contour the unified decoder's notes make
+// (unifiedRecognition.ts, transcriptor/src/recognition.ts), one pitch class a
+// quaver, searched in every key against the index folded to pitch classes. The
+// answers are FolkFriend's JSON, so what reads them did not change.
 
 export interface RawQueryRecord {
   setting_id: string;
@@ -34,22 +37,76 @@ export interface RawQueryRecord {
 // needed).
 export const TOP_N_CANDIDATES = 10;
 
-/** An instance set up to query as Cadence does: the tuned search (sessionConfig.ts,
- *  with the measurements), pitch classes, every key. Before its index is loaded:
- *  the index is folded as it arrives. */
-export function configureForQuery(f: FolkFriendWASM): void {
-  // The engine ships upstream defaults; Cadence's tuned values live in
-  // sessionConfig.ts, with the measurements behind them.
-  f.set_tempo_range(FF_TEMPO_MIN_BPM, FF_TEMPO_MAX_BPM);
-  f.set_num_repass(FF_QUERY_REPASS_SIZE);
-  f.set_min_query_length(FF_MIN_QUERY_LENGTH);
-  f.set_pitch_class_mode();
-  f.set_any_pitch(true);
+/** A search set up to query as Cadence does: the tuned search (sessionConfig.ts,
+ *  with the measurements). Pitch classes and every key are what the engine is:
+ *  the index is folded as it is added. */
+export function configureForQuery(s: TuneSearch): void {
+  s.set_num_repass(FF_QUERY_REPASS_SIZE);
+  s.set_min_query_length(FF_MIN_QUERY_LENGTH);
+}
+
+// ── The index in, setting by setting ─────────────────────────────────────────
+// One call a setting rather than the index as one JSON text: the module's
+// memory never shrinks, and the whole index as one text took twice the memory
+// the index itself does. A field reads as it would from the index's JSON text
+// (the engine's add_index_json): a string as itself, a number or a boolean as
+// its text, anything else as empty — a setting with no tune left out.
+
+/** A field as the engine reads it from JSON text; undefined for none. */
+function fieldText(v: unknown): string | undefined {
+  return typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : undefined;
+}
+
+/** An index's settings into the search; of two settings with the same id, the
+ *  last added is kept (as Object.assign would). `finish` once every index is in. */
+export function addSettings(s: TuneSearch, settings: Record<string, unknown>): void {
+  for (const id in settings) {
+    const v = settings[id];
+    if (!v || typeof v !== 'object') continue;
+    const x = v as Record<string, unknown>;
+    const tune = fieldText(x.tune_id);
+    if (tune === undefined) continue;
+    s.add_setting(id, tune, fieldText(x.meter) ?? '', fieldText(x.mode) ?? '', fieldText(x.abc) ?? '',
+      fieldText(x.dance) ?? '', fieldText(x.contour) ?? '', fieldText(x.source));
+  }
+}
+
+/** The tunes' names into the search (a tune named before: replaced). */
+export function addAliases(s: TuneSearch, aliases: Record<string, unknown>): void {
+  for (const tune in aliases) {
+    const names = aliases[tune];
+    s.set_aliases(tune, Array.isArray(names) ? names.map(fieldText).filter((n): n is string => n !== undefined) : []);
+  }
+}
+
+/** A tune's settings in the loaded index, as [settingId, setting]; none for a
+ *  tune it does not hold. */
+export function settingsOf<S>(s: TuneSearch, tuneId: string): Array<[string, S]> {
+  return JSON.parse(s.settings_of(tuneId)) as Array<[string, S]>;
 }
 
 /** The loaded index, asked for windows' candidates. */
 export class TuneQuery {
-  constructor(private readonly f: FolkFriendWASM, private readonly playedPitch: PlayedPitch) {}
+  constructor(
+    private readonly s: TuneSearch,
+    private readonly playedPitch: PlayedPitch,
+  ) {}
+
+  private readonly contours = new Map<string, Map<string, string>>();
+
+  /** A setting's contour in the loaded index, null when it has none: the score
+   *  tuneTracker.ts follows. The tracker asks the same few tunes every window,
+   *  so the last 256 tunes are kept. */
+  contourOf(tuneId: string, settingId: string): string | null {
+    let m = this.contours.get(tuneId);
+    if (!m) {
+      const list = settingsOf<{ contour?: string }>(this.s, tuneId);
+      m = new Map(list.map(([id, s]) => [id, s.contour ?? ''] as [string, string]));
+      this.contours.set(tuneId, m);
+      if (this.contours.size > 256) this.contours.delete(this.contours.keys().next().value!);
+    }
+    return m.get(settingId) || null;
+  }
 
   private candidates(raw: RawQueryRecord[], tuning: number | undefined): WindowCandidate[] {
     return raw.map(r => {
@@ -60,8 +117,7 @@ export class TuneQuery {
         meter: r.setting.meter,
         score: r.score,
       };
-      // Empty when the index has no name for the tune (ffWorker.ts gives the
-      // engine one, empty, rather than let it stop dead).
+      // Empty when the index has no name for the tune.
       if (r.display_name) c.title = normalizeDisplayName(r.display_name);
       // Stored only when off the written key: most windows are not, and every
       // window of an analysis is kept.
@@ -72,50 +128,31 @@ export class TuneQuery {
     });
   }
 
-  /** Candidate query (2026-08-18): plain `run_transcription_query()` — NOT the
-   *  `_debug` variant. Same call as before this whole debug-instrumentation
-   *  change: WASM-side truncation to 20 (lib.rs), then sliced to TOP_N_CANDIDATES
-   *  below. The untruncated ~100-candidate `_debug` query was tried first and
-   *  dropped (explicit user call, "c'est un peu beaucoup") — it roughly
+  /** Candidate query (2026-08-18): the engine's first 20 tunes (FolkFriend's
+   *  `run_transcription_query`, not its `_debug` variant), then sliced to
+   *  TOP_N_CANDIDATES below. The untruncated ~100-candidate `_debug` query was
+   *  tried first and dropped (explicit user call, "c'est un peu beaucoup") — it roughly
    *  doubled per-window IndexedDB storage for no feature the 2026-08-17/18
    *  noise study actually needed (every feature there — margin,
    *  candidatesAbove20/30/40/50, sum_top5/10 — only ever looks at the top 10). */
   query(contour: string, tuning: number | undefined): WindowCandidate[] {
-    const raw = JSON.parse(this.f.run_transcription_query(contour)) as RawQueryRecord[] | { error: string };
-    if (!Array.isArray(raw)) return [];
+    const raw = JSON.parse(this.s.query(contour)) as RawQueryRecord[];
     // cut before mapping: the played pitch reads the engine's settings of each tune
     return this.candidates(raw.slice(0, TOP_N_CANDIDATES), tuning);
   }
 
-  /** `contour` queried against an index of these tunes alone (their settings and
-   *  names read back from the loaded index, already folded to pitch classes —
-   *  folding them again changes nothing), one candidate a tune. A short-lived
-   *  instance: a few settings load in a few milliseconds. */
+  /** `contour` queried against these tunes alone, as if the index held nothing
+   *  else (no source order), one candidate a tune — what FolkFriend answered from
+   *  a short-lived instance loaded with their settings and names. A tune the
+   *  index does not hold is left out. */
   shortlist(contour: string, tuneIds: string[], tuning: number | undefined): WindowCandidate[] {
-    const settings: Record<string, unknown> = {}, aliases: Record<string, string[]> = {};
-    for (const t of tuneIds) {
-      const s = JSON.parse(this.f.settings_from_tune_id(t)) as Array<[string, unknown]> | { error: string };
-      if (!Array.isArray(s)) continue;
-      for (const [id, setting] of s) settings[id] = setting;
-      const names = JSON.parse(this.f.aliases_from_tune_id(t)) as string[] | { error: string };
-      aliases[t] = Array.isArray(names) && names.length ? names : [''];
-    }
-    if (!Object.keys(settings).length) return [];
-    const mini = new FolkFriendWASM();
-    try {
-      configureForQuery(mini);
-      mini.load_index_from_json_obj({ settings, aliases });
-      const raw = JSON.parse(mini.run_transcription_query(contour)) as RawQueryRecord[] | { error: string };
-      if (!Array.isArray(raw)) return [];
-      const seen = new Set<string>();
-      return this.candidates(raw.filter(r => !seen.has(r.setting.tune_id) && !!seen.add(r.setting.tune_id)), tuning);
-    } finally {
-      mini.free();
-    }
+    return this.candidates(JSON.parse(this.s.shortlist(contour, tuneIds)) as RawQueryRecord[], tuning);
   }
 
-  /** The contour written as ABC, for display; null when it cannot be. */
+  /** The contour written as ABC, for display (FolkFriend's contour_to_abc); null
+   *  when it cannot be, a contour with no note. */
   abcOf(contour: string): string | null {
-    try { return this.f.contour_to_abc(pitchClassesForDisplay(contour)); } catch { return null; }
+    // only pitch-class symbols survive, each mapped to a symbol the engine reads
+    return this.s.contour_to_abc(pitchClassesForDisplay(contour)) ?? null;
   }
 }

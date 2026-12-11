@@ -118,29 +118,29 @@ describe('findCardDetections', () => {
 });
 
 // A tune card recognised from its own ABC (cardIndex.ts, 2026-11-16): its
-// detections carry `card:<guid>`, or its TheSession tune when it is one.
+// detections carry `card:<id>`, or its TheSession tune when it is one.
 describe('a card\'s own tune id', () => {
-  const handMade: Card = { ...card(), id: 'h', guid: 'hg', type: 'tune' };
-  const fromSession: Card = { ...card('thesession:7'), id: 's', guid: 'sg', type: 'tune' };
+  const handMade: Card = { ...card(), id: 'h', type: 'tune' };
+  const fromSession: Card = { ...card('thesession:7'), id: 's', type: 'tune' };
   const cards = { h: handMade, s: fromSession };
 
-  it('names a TheSession card by its tune, any other by its guid', () => {
+  it('names a TheSession card by its tune, any other by its id', () => {
     expect(detectionTuneId(fromSession)).toBe('thesession:7');
-    expect(detectionTuneId(handMade)).toBe('card:hg');
+    expect(detectionTuneId(handMade)).toBe('card:h');
   });
 
-  it('finds the card of either id, by guid for its own', () => {
-    expect(cardOfTuneId('card:hg', cards)?.id).toBe('h');
+  it('finds the card of either id, by id for its own', () => {
+    expect(cardOfTuneId('card:h', cards)?.id).toBe('h');
     expect(cardOfTuneId('thesession:7', cards)?.id).toBe('s');
-    expect(cardOfTuneId('card:sg', cards)?.id).toBe('s');
+    expect(cardOfTuneId('card:s', cards)?.id).toBe('s');
     expect(cardOfTuneId('card:gone', cards)).toBeUndefined();
     expect(cardOfTuneId('thesession:8', cards)).toBeUndefined();
     const cardOf = cardsByExternalTuneId(cards);
-    for (const id of ['card:hg', 'thesession:7', 'card:sg', 'card:gone', 'thesession:8']) expect(cardOf(id)?.id).toBe(cardOfTuneId(id, cards)?.id);
+    for (const id of ['card:h', 'thesession:7', 'card:s', 'card:gone', 'thesession:8']) expect(cardOf(id)?.id).toBe(cardOfTuneId(id, cards)?.id);
   });
 
   it('lists a hand-made card\'s detections, and both kinds for a TheSession card', () => {
-    const sessions = lib(session('s1', '2026-09-01T20:00:00Z', [ann('a', 'card:hg', 10), ann('b', 'thesession:7', 100), ann('c', 'card:sg', 200)]));
+    const sessions = lib(session('s1', '2026-09-01T20:00:00Z', [ann('a', 'card:h', 10), ann('b', 'thesession:7', 100), ann('c', 'card:s', 200)]));
     expect(findCardDetections(handMade, sessions)[0]!.detections.map(d => d.id)).toEqual(['a']);
     expect(findCardDetections(fromSession, sessions)[0]!.detections.map(d => d.id)).toEqual(['b', 'c']);
   });
