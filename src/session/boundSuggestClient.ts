@@ -2,6 +2,7 @@ import { followSpan } from './scoreFollowClient';
 import { withPickup } from './scoreFollow';
 import { passGeometry, suggestionsIn, withinReach, alignmentPlan, type PassMark, type NoSuggestion } from './boundSuggest';
 import { getSettingAbcMeta } from './recognition/indexStore';
+import { builderAbc } from './recognition/abcContour';
 import { scoreContour, bareScore, meterOf } from '../components/syncedScore';
 
 // ── Bounds from the alignment, computed ──────────────────────────────────────
@@ -37,11 +38,19 @@ interface Span { start: number; end: number | null; settingId: string; meter: st
 const known = new Map<string, BoundSuggestion | null>();
 
 /** The drawn score of `settingId` from the cached index's ABC, or an empty
- *  one — the worker then aligns the index contour alone. */
+ *  one — the worker then aligns the index contour alone. An index's ABC is a
+ *  tune's body, no header: given the one the index builder makes up from its
+ *  meter and mode (builderAbc). Until 2026-12-11 such an ABC was turned away
+ *  for want of a K: line, so no TheSession setting was ever aligned on its
+ *  drawing — only on the index contour, which may play a part's ornament
+ *  once and not on its repeat: The Laurel Tree (883) slid by a whole part,
+ *  its end cut 8 s short (the user's capture); on the drawing, right. A
+ *  card's version has its own header. */
 async function drawnScore(settingId: string): Promise<number[]> {
   const meta = await getSettingAbcMeta(settingId).catch(() => null);
-  if (!meta?.abc || !/^K:/m.test(meta.abc)) return [];
-  return (await scoreContour(bareScore(meta.abc), meterOf(meta.abc)).catch(() => null)) ?? [];
+  if (!meta?.abc) return [];
+  const abc = /^K:/m.test(meta.abc) ? meta.abc : builderAbc(meta);
+  return (await scoreContour(bareScore(abc), meterOf(abc)).catch(() => null)) ?? [];
 }
 
 /** The bounds `det` would have by the passes of its tune in `audio` (the
