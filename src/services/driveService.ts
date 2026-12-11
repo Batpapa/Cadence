@@ -12,6 +12,8 @@ import {
   readUserName, type DriveIo,
 } from './driveLayout';
 import { driveFormatTooOld } from './driveFormat';
+import { SCHEMA_VERSION } from './schemaVersion';
+import { requireForData } from './updateRequired';
 import { HttpError, NetworkFailure, RequestTimeoutError, isOffline, readJson, timedFetch } from './networkRequest';
 import { NEEDS_AUTH, AUTH_FAILED, isDriveAuthFailure } from './driveAuthFailure';
 
@@ -1529,6 +1531,15 @@ export async function readDriveFile(interactive = false): Promise<DriveFileRead>
   if ((resp.headers?.get('content-type') ?? '').startsWith('text/html')) throw new NetworkFailure('not_drive');
   try { data = JSON.parse(text); } catch { /* husk or corrupt — 'empty' below */ }
   if (!data || typeof data !== 'object') return { status: 'empty', version };
+  // Written by a newer Cadence (2026-12-11, updateRequired.ts): read by
+  // nothing here, written over by nothing here — this code stops for the
+  // update. Thrown as every request of a code too old for the Drive is.
+  const found = (data as { schemaVersion?: unknown }).schemaVersion;
+  if (typeof found === 'number' && found > SCHEMA_VERSION) {
+    blockDriveForUpdate();
+    requireForData(found);
+    throw new Error(DRIVE_UPDATE_REQUIRED);
+  }
   return { status: 'ok', data: data as AppState & { _lastModified?: number; _deviceId?: string }, version };
 }
 

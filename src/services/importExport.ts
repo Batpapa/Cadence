@@ -2,6 +2,7 @@ import type { AppState, Card } from '../types';
 import { toDateStr, generateId } from '../utils';
 import { arrayBufferToBase64, downloadTextFile, downloadCadenceFile } from './fileTransfer';
 import { SCHEMA_VERSION, stampTuneType, settleImportTags } from './migration';
+import { NewerVersionError } from './updateRequired';
 import { migrateClipTags } from './attachmentNames';
 import { migrateAudioMimeTypes } from './audioSniff';
 import { cardAliases } from './aliasService';
@@ -380,6 +381,8 @@ export interface CardPackageParts { cards: Card[]; dependencies: Card[] }
 function parseCardPackageParts(data: unknown): CardPackageParts {
   if (!isCardPackage(data)) throw new Error('File is not a valid card package');
   const from = typeof data.schemaVersion === 'number' ? data.schemaVersion : 0;
+  // Written by a newer Cadence: refused, with its reason (updateRequired.ts).
+  if (from > SCHEMA_VERSION) throw new NewerVersionError(from);
   const rawDeps = Array.isArray(data.dependencies) ? data.dependencies.filter(isRecord) : [];
   migrateRawCards(data.cards, from);
   migrateRawCards(rawDeps, from);

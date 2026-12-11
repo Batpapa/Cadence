@@ -5,6 +5,8 @@ import { buildZipBlob, readZipBlob, isZipBlob, audioExtension, ZIP32_MAX_BYTES, 
 import { loadSessionAudio, saveSessionAudio } from '../session/db';
 import { analyserModuleOf } from '../session/model';
 import { externalAttachmentBlobs, externalAttachmentBytes, type ExportGate } from './attachmentStore';
+import { SCHEMA_VERSION } from './schemaVersion';
+import { NewerVersionError } from './updateRequired';
 
 // ── Backups (.cdb, .cdbf) ────────────────────────────────────────────────────
 // Two choices of one format. The .cdbf (full backup) carries the recordings,
@@ -151,7 +153,9 @@ export async function parseBackup(file: File): Promise<FullBackup> {
   if (!name.endsWith('.cdb') && !name.endsWith('.cdbf')) throw new Error('Expected a .cdb or .cdbf file');
   if (!(await isZipBlob(file))) {
     if (!name.endsWith('.cdb')) throw new Error('not_a_zip');
-    return { raw: parseJsonBackup(await file.text()), audio: new Map(), attachments: new Map() };
+    const raw = parseJsonBackup(await file.text());
+    refuseNewer(raw);
+    return { raw, audio: new Map(), attachments: new Map() };
   }
 
   const entries = await readZipBlob(file);
@@ -164,6 +168,7 @@ export async function parseBackup(file: File): Promise<FullBackup> {
   // As loose as the archive's reader has always been: only ever written by
   // buildBackup, unlike a JSON .cdb, which people have edited by hand.
   if (!isRecord(raw)) throw new Error('Invalid file');
+  refuseNewer(raw);
 
   const sessions = sessionsOf(raw as unknown as AppState);
   const audio = new Map<string, () => Promise<Blob>>();
@@ -186,6 +191,31 @@ export async function parseBackup(file: File): Promise<FullBackup> {
     audio.set(id, () => e.copy(sessions[id]?.mimeType || 'audio/webm'));
   }
   return { raw, audio, attachments };
+}
+
+/** Whether `file` is a backup made by a newer Cadence — read from its data
+ *  alone, before anyone is asked to replace their library with it (measured
+ *  2026-12-11: « Replace? », then « cannot be imported »). Throws
+ *  NewerVersionError if so; anything else wrong with the file is left for the
+ *  import itself to say. */
+export async function refuseNewerBackup(file: File): Promise<void> {
+  let raw: unknown;
+  try {
+    if (await isZipBlob(file)) {
+      const data = (await readZipBlob(file)).find(e => e.name === BACKUP_DATA_ENTRY);
+      raw = data ? JSON.parse(await data.text()) : null;
+    } else {
+      raw = JSON.parse(await file.text());
+    }
+  } catch { return; }
+  if (isRecord(raw)) refuseNewer(raw);
+}
+
+/** A backup made by a newer Cadence: refused, with its reason, before anything
+ *  else is read or the import's window closed (updateRequired.ts). */
+function refuseNewer(raw: Record<string, unknown>): void {
+  const found = raw['schemaVersion'];
+  if (typeof found === 'number' && found > SCHEMA_VERSION) throw new NewerVersionError(found);
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

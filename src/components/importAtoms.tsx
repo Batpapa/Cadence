@@ -7,12 +7,38 @@ import { createPortal } from 'preact/compat';
 import type { ComponentChild, RefObject } from 'preact';
 import { getZoom } from '../services/zoomService';
 import { InlineStatus } from './ui';
+import { t } from '../services/i18nService';
+import { NewerVersionError, updateHeld } from '../services/updateRequired';
+import { sessionRecordingSignal } from '../session/ui/sessionStore';
+import { updateReady, applyUpdate } from '../services/updateService';
 
 /** The status line under an import says how it went: an error is red and
  *  marked, a finished import is marked done. Both used to be the same grey
  *  line as "Fetching…". Progress and neutral outcomes stay plain text. */
 export const errorLine = (msg: string): ComponentChild => <InlineStatus tone="error">{msg}</InlineStatus>;
 export const successLine = (msg: ComponentChild): ComponentChild => <InlineStatus tone="success">{msg}</InlineStatus>;
+
+/** A failed import's line: `describe`'s words — except for a file from a newer
+ *  Cadence (services/updateRequired.ts), refused with its reason, and the way
+ *  out when the update is already on the device. `share`: the package came by
+ *  a share key, not as a file. */
+export function failureLine(e: unknown, describe: (e: unknown) => string, share = false): ComponentChild {
+  if (!(e instanceof NewerVersionError)) return errorLine(describe(e));
+  return <NewerVersionLine share={share} />;
+}
+
+function NewerVersionLine({ share }: { share: boolean }) {
+  return (
+    <span class="flex flex-col items-start gap-1.5">
+      {errorLine(t(share ? 'updateRequired.newerShare' : 'updateRequired.newerFile'))}
+      {/* Not while a recording or a take would be lost to the reload (the
+          header's pill leaves out the analyser's recordings likewise). */}
+      {updateReady.value && !sessionRecordingSignal.value && !updateHeld.value && (
+        <button class="btn-primary text-xs" onClick={applyUpdate}>{t('update.button')}</button>
+      )}
+    </span>
+  );
+}
 
 /** A field drawn as `.input`, with an inline right-side info span (what the
  *  typed text resolves to), wired to a floating <SuggestDropdown>. The frame

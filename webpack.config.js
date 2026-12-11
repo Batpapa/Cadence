@@ -1,4 +1,5 @@
 const path = require('path');
+const fs = require('fs');
 const crypto = require('crypto');
 const { execFile, execFileSync } = require('child_process');
 const webpack = require('webpack');
@@ -212,6 +213,36 @@ function buildInfo() {
  *  identityPolicy's ONE_IDENTITY_PER_ACCOUNT. */
 const MIN_DRIVE_FORMAT = null;
 
+/** The state version this build writes (src/services/schemaVersion.ts), read
+ *  from the file rather than restated: in version.json, it is what makes an
+ *  older running build stop for the update (src/services/updateRequired.ts). */
+function schemaVersion() {
+  const text = fs.readFileSync(path.join(__dirname, 'src/services/schemaVersion.ts'), 'utf8');
+  const found = /export const SCHEMA_VERSION = (\d+);/.exec(text);
+  if (!found) throw new Error('src/services/schemaVersion.ts: SCHEMA_VERSION not found as a plain number');
+  return Number(found[1]);
+}
+
+/** The manual lever (src/services/updateRequired.ts): every build made before
+ *  this moment must update, for an emergency — a bug that must not stay on
+ *  anyone's device. An ISO date-time, e.g. '2026-12-11T09:00:00Z', no later
+ *  than the deploy carrying it (a build made after it is not held); null =
+ *  none. It holds for as long as it stays here. */
+const MANDATORY_SINCE = null;
+
+/** MANDATORY_SINCE as version.json carries it, or nothing. Refused at build:
+ *  a time with no zone (read as the build machine's local time, which the CI's
+ *  UTC is not), and a time to come — later than this very build, it would hold
+ *  the deployed version itself, with nothing to move to. */
+function mandatorySince(builtAt) {
+  if (MANDATORY_SINCE === null) return {};
+  if (!/(Z|[+-]\d\d:\d\d)$/.test(MANDATORY_SINCE)) throw new Error('MANDATORY_SINCE needs a zone: end it with Z or an offset');
+  const at = Date.parse(MANDATORY_SINCE);
+  if (Number.isNaN(at)) throw new Error('MANDATORY_SINCE is not a date');
+  if (at > builtAt) throw new Error('MANDATORY_SINCE is later than this build: the deployed version would hold itself');
+  return { minBuiltAt: at };
+}
+
 class VersionPlugin {
   constructor(info) { this.info = info; }
   apply(compiler) {
@@ -222,7 +253,8 @@ class VersionPlugin {
           const assets = [...compilation.entrypoints.get('main').getFiles()].filter(f => /\.(js|css)$/.test(f));
           const files = Object.keys(compilation.assets).filter(f => !f.endsWith('.LICENSE.txt'));
           const drive = MIN_DRIVE_FORMAT === null ? {} : { minDriveFormat: MIN_DRIVE_FORMAT };
-          compilation.emitAsset('version.json', new webpack.sources.RawSource(JSON.stringify({ ...this.info, assets, files, ...drive })));
+          const mandatory = mandatorySince(parseInt(this.info.build.slice(this.info.build.lastIndexOf('-') + 1), 36));
+          compilation.emitAsset('version.json', new webpack.sources.RawSource(JSON.stringify({ ...this.info, assets, files, ...drive, schemaVersion: schemaVersion(), ...mandatory })));
         },
       );
     });

@@ -11,6 +11,8 @@ import { setLanguage, lastShownLanguage, t } from './services/i18nService';
 import { connectFailureMessage } from './components/driveFailure';
 import { initPWA } from './services/pwaService';
 import { initUpdateCheck } from './services/updateService';
+import { initUpdateRequired, requireForData, NewerVersionError } from './services/updateRequired';
+import { mountUpdateRequiredScreen } from './components/updateRequiredScreen';
 import { swallowReportedSaveRejections } from './services/saveHealth';
 import { ensurePersistentStorage } from './services/storageService';
 import { initDriveClient, isDriveConnected, readDriveFile, reconcileDriveData, initDriveVisibilitySync, initDriveTokenRenewal, initDriveForUser, resumePendingSync, setReconcileHook, markReconcileFailed, connectDrive, clearDriveStateForUser, getDriveAccountEmail, isDriveFeatureEnabled, markSyncedAfterApply, syncToCloud, manualSync, refreshFromDrive, checkDriveLayout, setRenameHook, connectedIdentity, createDriveIdentity, type ConnectResult } from './services/driveService';
@@ -50,6 +52,12 @@ if (document.documentElement.dataset.unsupported) throw new Error('Cadence: brow
 if ('serviceWorker' in navigator && location.hostname !== 'localhost') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js'));
 }
+
+// An update this code may not go without (services/updateRequired.ts): its
+// screen sits above everything, the welcome screen included, and what an
+// earlier page learnt holds from this instant.
+mountUpdateRequiredScreen();
+initUpdateRequired();
 
 // Top-level too: the welcome screen never reaches finishBoot(), and a resumed
 // tablet can sit on it as easily as on the app.
@@ -304,7 +312,20 @@ export async function openUser(id: string, root: HTMLElement): Promise<void> {
 
   const saved = await loadUser(id);
   if (!saved) return;
-  migrateState(saved);
+  try {
+    migrateState(saved);
+  } catch (e) {
+    // Written on this device by a newer Cadence, since gone (an update rolled
+    // back): nothing is opened, nothing written — the update screen covers the
+    // page (services/updateRequired.ts).
+    if (!(e instanceof NewerVersionError)) throw e;
+    requireForData(e.found);
+    applyTheme();
+    // This bundle works: it is only too old. Not marked, the Android app
+    // would take it for a broken one and roll back further still.
+    markNativeBundleReady();
+    return;
+  }
   ensureCurrentUser(saved);
   ensureCurrentProfile(saved);
   setLanguage(saved.language);

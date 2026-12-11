@@ -21,6 +21,15 @@ import { bubbleTop, type Rect } from './placement';
 // Loaded on demand: nobody pays for driver.js until a walkthrough starts.
 
 let running = false;
+/** Ends the walkthrough under way, as its ✕ does. */
+let stopRunning: (() => void) | null = null;
+
+/** For a screen that must be reached at once — a required update's
+ *  (updateRequiredScreen.tsx): the walkthrough's blocker would take every
+ *  click and key from it, and its bubble sit above it. */
+export function stopScenario(): void {
+  stopRunning?.();
+}
 
 /** The two marks help strings use (help.tsx's Rich), as HTML for the bubble.
  *  Escaped first: these are translations, and nothing in them should be able
@@ -416,9 +425,11 @@ export function startScenario(id: string): void {
       removeBlocker();
       releaseHold();
       running = false;
+      stopRunning = null;
       if (finished) markDone(scenario.id);
     },
   });
+  stopRunning = () => d?.destroy();
   // After the Home page the navigation above has asked for is drawn.
   requestAnimationFrame(() => requestAnimationFrame(() => d!.drive()));
 }

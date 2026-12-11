@@ -24,7 +24,7 @@ import { t } from '../services/i18nService';
 import { theSessionOffered, irishTuneInfoOffered } from '../services/extensions';
 import { modalMaxH, modalMaxW } from '../services/zoomService';
 import { IrishTuneInfoBody } from './irishTuneInfoImport';
-import { InputRow, SuggestDropdown, ImportProgress, errorLine, successLine } from './importAtoms';
+import { InputRow, SuggestDropdown, ImportProgress, errorLine, successLine, failureLine } from './importAtoms';
 import { useDebounce, useLatestOnly, useSuggestions } from './lookupHooks';
 import { showDeckChoiceModal } from './deckSelector';
 import { deckPins } from './deckPins';
@@ -1045,7 +1045,7 @@ function JsonFileStep({ getChosenDeckIds, withDeckChoice }: {
     try {
       ({ cards, dependencies } = await readCardPackage(file));
     } catch (e) {
-      setStatus(errorLine(tsFailure(e)));
+      setStatus(failureLine(e, tsFailure));
       setBusy(false);
       return;
     }
@@ -1107,7 +1107,7 @@ function ShareStep({ getChosenDeckIds, withDeckChoice }: {
       const file = new File([await downloadShareBlob(trimmed)], `share-${trimmed}.cdc`, { type: 'application/octet-stream' });
       ({ cards, dependencies } = await readCardPackage(file));
     } catch (e) {
-      setStatus(errorLine(shareFailure(e)));
+      setStatus(failureLine(e, shareFailure, true));
       setBusy(false);
       return;
     }

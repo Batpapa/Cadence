@@ -10,6 +10,8 @@ import { indexOfId } from '../session/recognition/indexedId';
 import { BUILT_IN_INDEXES, externalIndexOf } from '../session/recognition/externalIndex';
 import { convertAnalysis } from '../session/analysisIds';
 import { getSettingAbcMeta } from '../session/recognition/indexStore';
+import { SCHEMA_VERSION as STATE_SCHEMA_VERSION } from './schemaVersion';
+import { NewerVersionError } from './updateRequired';
 
 // ── Session sharing ────────────────────────────────────────────────────────────
 // Two ways in, two ways out — same choice the card package (.cdc) flow already
@@ -35,6 +37,10 @@ const AUDIO_PREFIX = 'audio.';
 
 interface PackageData {
   schemaVersion: number;
+  /** The state version of the Cadence that wrote it (schemaVersion.ts): an
+   *  analysis is stored in that format. Since 2026-12-11; a package from
+   *  before has none, and is read as it always was. */
+  stateSchemaVersion?: number;
   session: Omit<Analysis, 'id'>;
   audioMimeType: string | null;
 }
@@ -59,7 +65,7 @@ function hasSession(data: unknown): data is { session: Omit<Analysis, 'id'> } {
 
 function dataText(session: Analysis, audioMimeType: string | null): string {
   const { id: _id, ...rest } = session;
-  const data: PackageData = { schemaVersion: SCHEMA_VERSION, session: rest, audioMimeType };
+  const data: PackageData = { schemaVersion: SCHEMA_VERSION, stateSchemaVersion: STATE_SCHEMA_VERSION, session: rest, audioMimeType };
   return JSON.stringify(data);
 }
 
@@ -92,6 +98,7 @@ async function openPackage(pkg: Blob): Promise<OpenedPackage> {
   let data: unknown;
   try { data = JSON.parse(await dataItem.text()); } catch { throw new Error('Invalid session package'); }
   if (!hasSession(data)) throw new Error('Not a valid session package');
+  refuseNewer(data as PackageData);
   const { session, audioMimeType } = data as PackageData;
   const audioItem = items.find(i => i.name.startsWith(AUDIO_PREFIX));
   return {
@@ -99,6 +106,14 @@ async function openPackage(pkg: Blob): Promise<OpenedPackage> {
     // A copy, not a slice of the package: it goes into IndexedDB (zip.ts).
     audio: audioItem ? () => audioItem.copy(audioMimeType ?? session.mimeType) : null,
   };
+}
+
+/** A package written by a newer Cadence — its own format, or the analysis's
+ *  inside it: refused, with its reason (updateRequired.ts). */
+function refuseNewer(data: Partial<PackageData>): void {
+  if (typeof data.schemaVersion === 'number' && data.schemaVersion > SCHEMA_VERSION) throw new NewerVersionError(data.schemaVersion);
+  const state = data.stateSchemaVersion;
+  if (typeof state === 'number' && state > STATE_SCHEMA_VERSION) throw new NewerVersionError(state);
 }
 
 /** LEGACY READ — kept with no deadline (a file kept for the long term). */

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { migrateState, applyExternalData, stampTuneType, SCHEMA_VERSION, OLDEST_SCHEMA, MIGRATION_STEPS } from './migration';
 import { parseCardPackageFromText } from './importExport';
 import { typeTag, keyTag } from './tagGroups';
+import { NewerVersionError } from './updateRequired';
 import type { AppState } from '../types';
 
 function card(over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -419,22 +420,29 @@ describe('a state carrying externalised attachments, through the current schema'
 // device came out saying v9 — and the device that understood v10 would read
 // that and run the v9 → v10 migration over data already migrated.
 describe('a state written by a LATER build', () => {
-  it('keeps its own version rather than being stamped down', () => {
+  // Refused since 2026-12-11: this code stops for the update, or the file is
+  // refused with its reason (updateRequired.ts).
+  it('is refused, carrying the version it was written in', () => {
     const state = stateWith(card());
     (state as unknown as Record<string, unknown>)['schemaVersion'] = SCHEMA_VERSION + 1;
-    migrateState(state);
-    expect(state.schemaVersion).toBe(SCHEMA_VERSION + 1);
+    expect(() => migrateState(state)).toThrow(NewerVersionError);
+    try { migrateState(state); } catch (e) { expect((e as NewerVersionError).found).toBe(SCHEMA_VERSION + 1); }
   });
 
-  it('is left entirely alone — no migration is run over it', () => {
+  it('is left entirely alone — nothing is touched before the refusal', () => {
     const state = stateWith(card({
       content: { notes: '', attachments: [
         { type: 'file', name: 'x.webm', mimeType: 'video/webm', data: '', external: { id: 'e', bytes: 9 } }] },
     }));
     (state as unknown as Record<string, unknown>)['schemaVersion'] = SCHEMA_VERSION + 3;
     const before = JSON.stringify(state);
-    migrateState(state);
+    expect(() => migrateState(state)).toThrow(NewerVersionError);
     expect(JSON.stringify(state)).toBe(before);
+  });
+
+  it('as a backup to import, is refused the same way', () => {
+    const raw = { ...stateWith(card()), schemaVersion: SCHEMA_VERSION + 1 } as unknown as Record<string, unknown>;
+    expect(() => applyExternalData(raw, 'me')).toThrow(NewerVersionError);
   });
 
   it('still migrates everything that is genuinely behind', () => {

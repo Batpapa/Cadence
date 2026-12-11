@@ -11,6 +11,7 @@ import { rawAttachmentBlobs } from './services/attachmentDb';
 import { buildZip, audioExtension } from './services/zip';
 import { applyTheme } from './services/themeService';
 import { companionIds } from './services/identityRename';
+import { updateScreenSuppressed } from './services/updateRequired';
 
 // ── The recovery screen ──────────────────────────────────────────────────────
 // Plain markup, before any Preact root: what is left when the app cannot
@@ -27,6 +28,9 @@ import { companionIds } from './services/identityRename';
  *  deliberately no "erase everything" option, since that would destroy
  *  anything not synced to Drive. */
 export async function showRecoveryScreen(root: HTMLElement, err?: unknown): Promise<void> {
+  // Its data download is the way out of a start that fails — a required
+  // update's path included: never under that update's screen.
+  updateScreenSuppressed.value = true;
   const message = err !== undefined ? (err instanceof Error ? err.message : String(err)) : null;
   // Neither entry point runs showUserSelector(), which is where the language
   // is otherwise set: without this the screen spoke English to everyone.

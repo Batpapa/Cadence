@@ -14,6 +14,7 @@
 // after, so WebKit is free to choose again until the next play.
 
 import { isNative } from '../native/platform';
+import { holdUpdate } from './updateRequired';
 
 type AudioSessionType ='auto' | 'playback' | 'transient' | 'transient-solo' | 'ambient' | 'play-and-record';
 
@@ -25,6 +26,9 @@ function session(): { type: AudioSessionType } | undefined {
 }
 
 let captures = 0;
+/** A required update's screen waits while anything captures
+ *  (updateRequired.ts): its reload would end the recording. */
+let updateHold: (() => void) | null = null;
 
 /** Before playing anything through Web Audio. Ignored during a capture. */
 export function preferPlaybackSession(): void {
@@ -52,6 +56,7 @@ export function unlockAbcjsAudio(): void {
 /** Before opening the microphone. Pair with endCaptureSession(). */
 export function beginCaptureSession(): void {
   captures++;
+  updateHold ??= holdUpdate();
   const s = session();
   if (s) s.type = 'play-and-record';
 }
@@ -65,6 +70,7 @@ export function capturing(): boolean {
 export function endCaptureSession(): void {
   if (captures === 0) return;
   captures--;
+  if (captures === 0) { updateHold?.(); updateHold = null; }
   const s = session();
   if (s && captures === 0) s.type = 'auto';
 }

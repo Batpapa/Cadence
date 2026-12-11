@@ -9,6 +9,7 @@ import { formatBytes } from '../utils';
 import { isNative } from '../native/platform';
 import { CONTACT_EMAIL } from '../config';
 import { registerOverlay } from './overlayStack';
+import { holdUpdate } from '../services/updateRequired';
 import {
   readRenameJournal, runRename, resetRenameAttempts, finishRenameCleanup,
   RenameStuck, RenameNoSpace, RenameConflict, RenameItemFailed,
@@ -119,6 +120,9 @@ export async function runIdentityRenameAtBoot(root: HTMLElement): Promise<void> 
   // gesture does nothing, and its pull-to-refresh is off (native/appShell.ts)
   // — each reload in the middle of an item would count a failed try.
   const unregister = registerOverlay(() => false);
+  // Nor a required update's reload (services/updateRequired.ts), for the same
+  // reason: it waits for the rename's end.
+  const releaseUpdate = holdUpdate();
   // On the web, closing the tab is asked to be confirmed — while something
   // runs; not over a screen that waits for the person (its links leave).
   const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
@@ -189,6 +193,7 @@ export async function runIdentityRenameAtBoot(root: HTMLElement): Promise<void> 
   } finally {
     warning(false);
     unregister();
+    releaseUpdate();
   }
 
   if (outcome === 'done') {

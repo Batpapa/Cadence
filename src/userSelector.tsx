@@ -9,7 +9,7 @@ import { WelcomeTour } from './components/welcomeTour';
 import { webAppButtonAction, openPlayStore } from './components/installOffer';
 import { isNative } from './native/platform';
 import { t } from './services/i18nService';
-import { updateReady, applyUpdate, versionLabel } from './services/updateService';
+import { updateReady, applyUpdate, versionLabel, storeUpdateAvailable } from './services/updateService';
 import { initDriveClient } from './services/driveService';
 import type { User } from './types';
 import { CadenceMark } from './components/cadenceMark';
@@ -43,12 +43,19 @@ function Signature({ class: extra }: { class: string }) {
           lose, and there is no header here to carry the pill. */}
       <div class="flex items-center gap-2 text-2xs text-dim tabular-nums">
         <span>{versionLabel()}</span>
-        {updateReady.value && (
+        {updateReady.value && !storeUpdateAvailable.value && (
           <button
             class="flex items-center gap-1 text-accent hover:underline cursor-pointer"
             title={t('update.title', { version: versionLabel(updateReady.value) })}
             onClick={applyUpdate}
           >
+            <UpdateIcon size={12} />
+            {t('update.button')}
+          </button>
+        )}
+        {/* The store's alone: the next start after it brings the web one (header.tsx). */}
+        {storeUpdateAvailable.value && (
+          <button class="flex items-center gap-1 text-accent hover:underline cursor-pointer" onClick={openPlayStore}>
             <UpdateIcon size={12} />
             {t('update.button')}
           </button>

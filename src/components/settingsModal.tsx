@@ -20,7 +20,7 @@ import { getTheme, setTheme, type Theme } from '../services/themeService';
 import { updateUser, ensureCurrentUser, ensureCurrentProfile, navLabels } from '../services/userService';
 import { applyExternalData } from '../services/migration';
 import { exportBackup, exportSnapshotBackup } from '../services/importExport';
-import { exportFullBackup, fullBackupSize, parseBackup, restoreFullBackupAudio, BackupTooLarge, MAX_FULL_BACKUP_BYTES } from '../services/fullBackup';
+import { exportFullBackup, fullBackupSize, parseBackup, refuseNewerBackup, restoreFullBackupAudio, BackupTooLarge, MAX_FULL_BACKUP_BYTES } from '../services/fullBackup';
 import {
   restoreExternalAttachments, uploadPendingAttachments, externalAttachmentBytes, attachmentBacklog, refreshAttachmentBacklog,
   conversionPlan, applyConversion, freeableAttachments, freeUploadedAttachments, sweepLocalAttachments,
@@ -30,6 +30,7 @@ import { askIncompleteExport } from './incompleteExportModal';
 import { findDriveOrphans, trashDriveOrphans, driveStorageUsage, OrphanScanUnavailable, type DriveOrphan } from '../services/driveOrphans';
 import { listSnapshots, getSnapshotState, deleteSnapshot, type SnapshotMeta } from '../services/snapshotService';
 import { t, setLanguage } from '../services/i18nService';
+import { NewerVersionError } from '../services/updateRequired';
 import { initDriveClient, isDriveFeatureEnabled, isDriveConnected, getDriveStatus, onStatusChange, connectDrive, disconnectDrive, clearDriveOwner, syncToCloud, manualSync, isLikelyInAppBrowser, hasUnpushedChanges, isConflictPending, lastDriveSyncError, driveLayoutNotice, type DriveStatus } from '../services/driveService';
 import { chooseDriveData } from './driveChoice';
 import { CONTACT_EMAIL } from '../config';
@@ -602,7 +603,9 @@ async function runImport(file: File, setBusy: (b: boolean) => void): Promise<voi
     await applyConversion().catch(e => console.warn('[import] the rule could not be applied', e));
     ctx.navigate({ view: 'folder', folderId: null });
   } catch (e) {
-    alertModal(t('settings.import.failed.title'), e instanceof Error ? e.message : String(e));
+    // A backup from a newer Cadence (updateRequired.ts): its reason, in words.
+    const message = e instanceof NewerVersionError ? t('updateRequired.newerFile') : e instanceof Error ? e.message : String(e);
+    alertModal(t('settings.import.failed.title'), message);
   } finally {
     setBusy(false);
   }
@@ -701,7 +704,12 @@ function BackupButtons({ dataBytes, audioBytes }: { dataBytes: number; audioByte
     ], { maxWidth: MODAL_W.s });
   };
 
-  const doImport = (file: File) => {
+  const doImport = async (file: File) => {
+    // A backup from a newer Cadence is refused before anyone is asked to
+    // replace their library with it (updateRequired.ts).
+    try { await refuseNewerBackup(file); } catch (e) {
+      if (e instanceof NewerVersionError) { alertModal(t('settings.import.failed.title'), t('updateRequired.newerFile')); return; }
+    }
     // The confirmation differs by extension: only a .cdb leaves the
     // recordings behind, so only a .cdb has to say so.
     const full = file.name.toLowerCase().endsWith('.cdbf');
@@ -740,7 +748,7 @@ function BackupButtons({ dataBytes, audioBytes }: { dataBytes: number; audioByte
             // Clear it, or picking the same file twice in a row fires no change
             // event and the second import silently does nothing.
             input.value = '';
-            if (file) doImport(file);
+            if (file) void doImport(file);
           }}
         />
       </label>

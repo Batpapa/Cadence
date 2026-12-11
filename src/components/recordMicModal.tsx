@@ -17,6 +17,7 @@ import { showModal, closeModal, renderModalBody, askUnsavedChanges, MODAL_W } fr
 import { MicIcon } from './icons';
 import { focusIfDesktop } from '../services/device';
 import { t } from '../services/i18nService';
+import { holdUpdateWhile } from '../services/updateRequired';
 
 // ── A file recorded on the spot ──────────────────────────────────────────────
 // The third source behind the attachment list's "File" entry: a tune hummed,
@@ -54,7 +55,11 @@ export class Take {
   private file: Blob | null = null;
   private stopping: Promise<void> | null = null;
 
-  constructor(private readonly kind: LiveSourceKind = 'mic') {}
+  constructor(private readonly kind: LiveSourceKind = 'mic') {
+    // A required update's screen waits until the take is kept or dropped
+    // (services/updateRequired.ts): its reload would lose it.
+    holdUpdateWhile(this.phase, p => p !== 'idle');
+  }
 
   /** From the tap: the source's open() must be reached before anything is
    *  awaited, or the iPhone's session will not allow recording (and the

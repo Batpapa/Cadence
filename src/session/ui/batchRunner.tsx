@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { showModal, renderModalBody, closeModalOf, alertModal, MODAL_W } from '../../components/modal';
 import { tuneFailureCause } from '../../services/tuneFetchError';
+import { holdUpdate } from '../../services/updateRequired';
 
 // ── Running a bulk action over a selection, and saying what happened ─────────
 // Same shape as the card library's batch refresh (components/batchEdit.tsx's
@@ -186,9 +187,12 @@ export function showBlockingProgress(title: string, steps: BatchStep[]): Promise
   return new Promise(resolve => {
     const holdPage = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
     window.addEventListener('beforeunload', holdPage);
+    // Nor a required update's reload (services/updateRequired.ts).
+    const releaseUpdate = holdUpdate();
     const { el, cleanup } = renderModalBody(
       <BatchProgress steps={steps} cancelled={{ now: false }} onFinished={(issues) => {
         window.removeEventListener('beforeunload', holdPage);
+        releaseUpdate();
         closeModalOf(el);
         cleanup();
         if (issues.length > 0) {

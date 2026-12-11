@@ -22,7 +22,8 @@ import { t } from '../services/i18nService';
 function UpdateOverlay({ percent, detailed, onLater }: {
   percent: Signal<number | null>;
   detailed: Signal<boolean>;
-  onLater: () => void;
+  /** Null: no way out — the update is required. */
+  onLater: (() => void) | null;
 }) {
   const shown = detailed.value;
 
@@ -38,9 +39,11 @@ function UpdateOverlay({ percent, detailed, onLater }: {
             install the rest (a second or so). Nothing before the first one. */}
         {shown && (
           <BootScreenBody title={t('update.downloading.title')} detail={t('update.downloading.wait')} percent={percent.value}>
-            <button class="btn-ghost text-sm mt-6" onClick={onLater}>
-              {t('update.downloading.later')}
-            </button>
+            {onLater && (
+              <button class="btn-ghost text-sm mt-6" onClick={onLater}>
+                {t('update.downloading.later')}
+              </button>
+            )}
           </BootScreenBody>
         )}
       </div>
@@ -55,7 +58,7 @@ interface UpdateOverlayHandle {
   close(): void;
 }
 
-export function showUpdateOverlay(root: HTMLElement, onLater: () => void): UpdateOverlayHandle {
+export function showUpdateOverlay(root: HTMLElement, onLater: (() => void) | null): UpdateOverlayHandle {
   const percent = signal<number | null>(null);
   const detailed = signal(false);
   // The legal footer belongs to the welcome and recovery screens (styles.css);

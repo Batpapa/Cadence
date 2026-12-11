@@ -31,6 +31,8 @@ const DEVICE_KEYS = new Set([
   'cadence_identity_rename', 'cadence_identity_cleanup',
   // The Drive format a deployed version asked for (services/driveFormat.ts).
   'cadence_drive_min_format',
+  // An update this code may not go without (services/updateRequired.ts).
+  'cadence_update_required', 'cadence_state_schema',
 ]);
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));

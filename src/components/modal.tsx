@@ -1,4 +1,4 @@
-import { signal, type Signal, type ReadonlySignal } from '@preact/signals';
+import { signal, computed, type Signal, type ReadonlySignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
 import { render } from 'preact';
@@ -234,6 +234,12 @@ interface ModalEntry {
 
 let nextId = 0;
 const modalStack = signal<ModalEntry[]>([]);
+
+/** A dialog open that guards what leaving it would lose (`guardDismiss`: an
+ *  editor, a draft) — whether or not anything is unsaved yet, which only its
+ *  guard can tell, and asking it would ask the person. A required update's
+ *  screen waits for it to close (updateRequiredScreen.tsx). */
+export const guardedModalOpen = computed(() => modalStack.value.some(e => !!e.guardDismiss));
 /** Modal id → its overlay registration. Keyed by id rather than kept on the
  *  entry because ModalEntry is what the shell renders from, and this is
  *  bookkeeping the renderer has no business seeing. */

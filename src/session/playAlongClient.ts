@@ -159,7 +159,20 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
   worker.postMessage(start, [channel.port2]);
 
   const input = ctx.createMediaStreamSource(stream);
-  const node = await attachStampedPcmWorklet(ctx, input, channel.port1, CHUNK);
+  // Refused — an engine that will not load the worklet (the Fairphone 3's,
+  // 2026-12-10): the microphone given back, and the capture with it, which
+  // would otherwise hold a required update's screen for the page
+  // (services/updateRequired.ts).
+  let node: Awaited<ReturnType<typeof attachStampedPcmWorklet>>;
+  try {
+    node = await attachStampedPcmWorklet(ctx, input, channel.port1, CHUNK);
+  } catch (err) {
+    stream.getTracks().forEach(trk => trk.stop());
+    void ctx.close().catch(() => { /* closing */ });
+    worker.terminate();
+    endCaptureSession();
+    throw err;
+  }
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 1024;
   input.connect(analyser);

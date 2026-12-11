@@ -1,7 +1,8 @@
 import { App } from '@capacitor/app';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import type { BundleInfo } from '@capgo/capacitor-updater';
-import { APP_BUILD, updateReady, requireDriveFormat } from '../services/updateService';
+import { APP_BUILD, updateReady, requireDriveFormat, storeUpdateAvailable } from '../services/updateService';
+import { builtAt, requireForDeployed, storeUpdateRequired, updateRequired, holdUpdate, updateNotYetOut } from '../services/updateRequired';
 
 /**
  * Over-the-air updates for the Android app — the native half of
@@ -29,8 +30,10 @@ interface DeployedNative {
   version: string;
   commit: string;
   dirty?: boolean;
-  native?: { bundle: string; sha256: string; minNativeBuild: number };
+  native?: { bundle: string; sha256: string; minNativeBuild: number; latestNativeBuild?: number };
   minDriveFormat?: number;
+  schemaVersion?: number;
+  minBuiltAt?: number;
 }
 
 type DeployedBundle = DeployedNative & { native: NonNullable<DeployedNative['native']> };
@@ -39,12 +42,6 @@ type DeployedBundle = DeployedNative & { native: NonNullable<DeployedNative['nat
  *  modal: inside the app `location` is https://localhost. */
 function deployedBase(): string | null {
   return document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href ?? null;
-}
-
-/** When a build was made: the base-36 timestamp ending its `build` id
- *  (webpack.config.js). */
-function builtAt(build: string): number {
-  return parseInt(build.slice(build.lastIndexOf('-') + 1), 36);
 }
 
 const MIN_INTERVAL_MS = 60_000;
@@ -97,7 +94,22 @@ async function isNewer(deployed: DeployedNative): Promise<boolean> {
   // An APK older than what the bundle needs would load code calling into
   // native features it does not have: leave it on what it has.
   const { build: nativeBuild } = await App.getInfo();
-  return Number(nativeBuild) >= deployed.native.minNativeBuild;
+  const fits = Number(nativeBuild) >= deployed.native.minNativeBuild;
+  // An update required all the same: only the store can bring it
+  // (updateRequiredScreen.tsx says so).
+  if (!fits) storeUpdateRequired.value = true;
+  return fits;
+}
+
+/** Whether the app itself is behind what the Play Store has, or behind what
+ *  the deployed web code needs (its update then never comes over the air):
+ *  either way only the store can bring it. */
+async function noteStoreUpdate(deployed: DeployedNative): Promise<void> {
+  const native = deployed.native;
+  if (!native) return;
+  const installed = Number((await App.getInfo()).build);
+  if (!Number.isFinite(installed)) return;
+  storeUpdateAvailable.value = installed < (native.latestNativeBuild ?? 0) || installed < native.minNativeBuild;
 }
 
 /** One download per deployed build, shared: a page start that stopped waiting
@@ -140,6 +152,8 @@ async function check(): Promise<void> {
     if (!deployed) return;
     lastSuccess = Date.now();
     requireDriveFormat(deployed.minDriveFormat);
+    requireForDeployed(deployed);
+    await noteStoreUpdate(deployed);
     if (deployed.build === updateReady.value?.build || !await isNewer(deployed)) return;
     await downloadDeployed(deployed as DeployedBundle, base);
   } catch (err) {
@@ -149,6 +163,16 @@ async function check(): Promise<void> {
   } finally {
     inFlight = false;
   }
+}
+
+/** At once, whatever the last check was: an update has just become required
+ *  (services/updateRequired.ts). */
+export function checkNativeUpdateNow(): void {
+  // A development install is offered nothing (initNativeUpdateCheck): no
+  // update will come, and the screen says so.
+  if (APP_BUILD.dirty && !localStorage.getItem(OTA_TEST_KEY)) { updateNotYetOut.value = true; return; }
+  lastSuccess = 0;
+  void check();
 }
 
 /** Same triggers as the web check: start, back to the foreground, network
@@ -193,6 +217,7 @@ export async function updateAtPageStart(root: HTMLElement): Promise<void> {
     const deployed = await within(START_PROBE_MS, fetchDeployed(base).catch(() => null), null);
     let target: BundleInfo | null;
     if (deployed) {
+      requireForDeployed(deployed);
       if (!await isNewer(deployed)) return;
       target = await downloadedFor(deployed.build)
         ?? await downloadBehindOverlay(deployed as DeployedBundle, base, root);
@@ -219,7 +244,11 @@ async function downloadBehindOverlay(deployed: DeployedBundle, base: string, roo
   const { showUpdateOverlay } = await import('./updateOverlay');
   let later = () => {};
   const skipped = new Promise<null>(r => { later = () => r(null); });
-  const overlay = showUpdateOverlay(root, () => later());
+  // A required update has no `Later`: the app would only stop again on its
+  // update screen (services/updateRequired.ts).
+  const overlay = showUpdateOverlay(root, updateRequired.value ? null : () => later());
+  // Its progress, rather than the required update's screen above it.
+  const release = holdUpdate();
   const listener = await CapacitorUpdater.addListener('download', e => {
     if (e.bundle.version === deployed.build) overlay.progress(e.percent);
   });
@@ -232,6 +261,7 @@ async function downloadBehindOverlay(deployed: DeployedBundle, base: string, roo
     clearTimeout(detail);
     void listener.remove();
     overlay.close();
+    release();
   }
 }
 

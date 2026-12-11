@@ -1,4 +1,5 @@
 import { t } from './i18nService';
+import { NewerVersionError } from './updateRequired';
 
 // ── Network failures, told apart and told to the user (2026-12-06) ───────────
 // The rule (the user, after an inventory found some twenty network failures
@@ -77,9 +78,11 @@ export function networkCause(e: unknown): string | null {
 }
 
 /** The words for a failure where nothing else says what happened: a whole
- *  sentence for the network or a busy server, otherwise `otherwise` with the
- *  failure's own message — each screen keeps its existing words for the rest. */
+ *  sentence for the network or a busy server, or a file from a newer Cadence
+ *  (updateRequired.ts), otherwise `otherwise` with the failure's own message
+ *  — each screen keeps its existing words for the rest. */
 export function describeFailure(e: unknown, otherwise: (message: string) => string): string {
+  if (e instanceof NewerVersionError) return t('updateRequired.newerFile');
   const trouble = networkTrouble(e);
   if (trouble === 'offline') return t('common.network.offline');
   if (trouble === 'timeout') return t('common.network.timeout');

@@ -6,6 +6,7 @@ import { showModal, closeModal, renderModalBody, alertModal, MODAL_W } from '../
 import { ChoiceCard as UiChoiceCard, InlineStatus } from '../../components/ui';
 import { importSharedSession, importSessionFile } from '../../services/sessionShareService';
 import { shareFailure } from '../../services/shareService';
+import { NewerVersionError } from '../../services/updateRequired';
 import { type Analysis } from '../model';
 import { keepRecordings } from '../keepRecordings';
 import { ArrowRightIcon } from '../../components/icons';
@@ -135,7 +136,9 @@ function ImportSessionBody({ ctx }: { ctx: AppContext }) {
             if (!file) return;
             void importSessionFile(file, withAudio).then(session => {
               ctx.navigate({ view: 'sessions', sessionId: session.id });
-            }).catch(e => alertModal(t('sessions.share.importTitle'), e instanceof Error ? e.message : String(e)));
+            }).catch(e => alertModal(t('sessions.share.importTitle'),
+              // A file from a newer Cadence (updateRequired.ts): its reason, in words.
+              e instanceof NewerVersionError ? t('updateRequired.newerFile') : e instanceof Error ? e.message : String(e)));
           };
           inp.click();
         }}

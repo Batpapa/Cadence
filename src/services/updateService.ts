@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import { isNative } from '../native/platform';
 import { DRIVE_FORMAT, LS_MIN_DRIVE_FORMAT } from './driveFormat';
+import { requireForDeployed, updateNotYetOut } from './updateRequired';
 
 /** Who this running bundle is. See buildInfo() in webpack.config.js. */
 export interface BuildInfo { version: string; commit: string; dirty: boolean; build: string }
@@ -22,6 +23,11 @@ export function commitUrl(b: BuildInfo = APP_BUILD): string | null {
  *  on this device. Null otherwise — including while they are still coming
  *  down, so nothing ever offers a reload that could land on half an app. */
 export const updateReady = signal<BuildInfo | null>(null);
+
+/** The Android app itself is behind the Play Store's (native/otaUpdate.ts):
+ *  the store's update is offered — what no update of the web code inside it
+ *  can bring. */
+export const storeUpdateAvailable = signal(false);
 
 /** Why nothing else did the job (2026-09-30, a tablet that never got a
  *  release): the app had no update path at all. A new version arrived only if
@@ -47,6 +53,11 @@ interface Deployed extends BuildInfo {
   /** Set by a deploy whose Drive layout older code must not touch (see
    *  driveFormat.ts). Absent until then. */
   minDriveFormat?: number;
+  /** The state version the deployed build writes, and the manual lever —
+   *  what older code must update for (updateRequired.ts). Absent from a
+   *  version.json before 2026-12-11. */
+  schemaVersion?: number;
+  minBuiltAt?: number;
   /** Every file the build ships. Absent from version.json before 2026-10-01. */
   files?: string[];
 }
@@ -142,6 +153,7 @@ async function checkForUpdate(): Promise<void> {
     lastSuccess = Date.now();
     if (!isDeployed(deployed)) return;
     requireDriveFormat(deployed.minDriveFormat);
+    requireForDeployed(deployed);
     if (deployed.build === APP_BUILD.build) {
       // Once per page is plenty: the deployed list does not change under it.
       if (!pruned) { pruned = true; await pruneCache(deployed); }
@@ -191,6 +203,20 @@ export function initUpdateCheck(): void {
   window.addEventListener('online', () => void checkForUpdate());
   document.addEventListener('visibilitychange', visibleCheck);
   setInterval(visibleCheck, PERIOD_MS);
+}
+
+/** At once, whatever the last check was: an update has just become required
+ *  (updateRequired.ts), and the screen that says so waits for it. */
+export function checkForUpdateNow(): void {
+  if (isNative()) {
+    void import('../native/otaUpdate').then(m => m.checkNativeUpdateNow());
+    return;
+  }
+  // The dev server deploys nothing: no update will come, and the screen
+  // says so rather than « downloading » for ever.
+  if (location.hostname === 'localhost') { updateNotYetOut.value = true; return; }
+  lastSuccess = 0;
+  void checkForUpdate();
 }
 
 /** A plain reload: the navigation goes to the network first (sw.js), and the

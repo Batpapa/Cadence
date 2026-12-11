@@ -10,9 +10,9 @@ import { showSettingsModal, showProfileModal, confirmLogout } from './settingsMo
 import { registerOverlay } from './overlayStack';
 // In the header at all because most people never opened Settings → About, and
 // so never learnt Cadence was installable.
-import { installAction, installSeenKey } from './installOffer';
+import { installAction, installSeenKey, openPlayStore } from './installOffer';
 import { t } from '../services/i18nService';
-import { updateReady, applyUpdate } from '../services/updateService';
+import { updateReady, applyUpdate, storeUpdateAvailable } from '../services/updateService';
 import { saveFailure } from '../services/saveHealth';
 import { showSaveFailureModal } from './saveFailureModal';
 import { getZoom } from '../services/zoomService';
@@ -469,9 +469,13 @@ export function AppHeader({ ctx, sidebarCollapsed, onToggleSidebar, isPortraitPh
   const install   = installAction();
   const pinned    = pinnedModule();
   const recording = sessionRecordingSignal.value;
-  // Gone while a recording or an import runs: a reload would end it. It comes
-  // back on its own once that is over.
-  const update    = recording ? null : updateReady.value;
+  // Both gone while a recording or an import runs: a reload, or leaving for
+  // the store, would end it. They come back on their own once that is over.
+  // The Android app behind the Play Store's: the store's update ALONE, even
+  // with a newer web version waiting here — the app's next start after the
+  // store's brings that one by itself (the user's call, 2026-12-11).
+  const storeUpdate = !recording && storeUpdateAvailable.value;
+  const update    = recording || storeUpdate ? null : updateReady.value;
 
   const homeActive    = route.view === 'folder' && route.folderId === null;
   const libActive     = route.view === 'library';
@@ -631,7 +635,7 @@ export function AppHeader({ ctx, sidebarCollapsed, onToggleSidebar, isPortraitPh
           {/* Installing and updating are the entries worth a nudge: both used
               to be filled pills in the bar. Installing only until the entry
               has been used once (installOfferSeen). */}
-          {((install && !installOfferSeen.value) || update || (walkthroughPending && hidden.has('help'))) && (
+          {((install && !installOfferSeen.value) || update || storeUpdate || (walkthroughPending && hidden.has('help'))) && (
             <span class="absolute top-2 right-2 w-2 h-2 rounded-full bg-accent" style="box-shadow:0 0 0 2px var(--color-surface)" />
           )}
         </button>
@@ -666,6 +670,15 @@ export function AppHeader({ ctx, sidebarCollapsed, onToggleSidebar, isPortraitPh
                 dot
                 label={t('update.button')}
                 onClick={fromMenu(applyUpdate)}
+              />
+            )}
+            {storeUpdate && (
+              <MenuRow
+                icon={<UpdateIcon size={18} />}
+                accent
+                dot
+                label={t('update.button')}
+                onClick={fromMenu(openPlayStore)}
               />
             )}
             <MenuRow icon={<SettingsIcon size={18} />} label={t('sidebar.settings')} tour="menu-settings" onClick={fromMenu(() => showSettingsModal(ctx))} />

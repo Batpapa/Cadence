@@ -1,6 +1,7 @@
 import { SCRAPER_BASE as BASE, SCRAPER_WAKE_MS, markScraperServerWarm } from './scraperServerStatus';
 import { HttpError, NetworkFailure, RequestTimeoutError, describeFailure, fetchWithin, isOffline, readBlobWithStall, readJson, timedFetch, watchdog } from './networkRequest';
 import { t } from './i18nService';
+import { NewerVersionError } from './updateRequired';
 
 export interface ShareUploadResult {
   key: string;
@@ -202,5 +203,6 @@ export async function downloadShareBlob(key: string): Promise<Blob> {
  *  own words, anything else as before. */
 export function shareFailure(e: unknown): string {
   if (e instanceof ShareNotFoundError) return t('share.notFound');
+  if (e instanceof NewerVersionError) return t('updateRequired.newerShare');
   return describeFailure(e, message => t('theSession.error', { message }));
 }

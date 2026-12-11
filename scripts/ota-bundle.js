@@ -24,6 +24,13 @@ const crypto = require('crypto');
  *  update instead of loading code that would call into nothing. */
 const MIN_NATIVE_BUILD = 1;
 
+/** The newest APK on the Play Store (its versionCode): an app older than it
+ *  offers the store's update, in the header's menu and on the welcome screen
+ *  (native/otaUpdate.ts). Raise it only once Google has published the release
+ *  — before, people would be sent to an update the store does not have. */
+const LATEST_NATIVE_BUILD = 4;
+if (LATEST_NATIVE_BUILD < MIN_NATIVE_BUILD) throw new Error('LATEST_NATIVE_BUILD is below MIN_NATIVE_BUILD');
+
 const DIST = path.join(__dirname, '..', 'dist');
 const OUT_DIR = 'native';
 
@@ -111,6 +118,6 @@ const bundle = `${OUT_DIR}/bundle-${version.build}.zip`;
 fs.mkdirSync(path.join(DIST, OUT_DIR), { recursive: true });
 fs.writeFileSync(path.join(DIST, bundle), zip);
 
-version.native = { bundle, sha256, minNativeBuild: MIN_NATIVE_BUILD };
+version.native = { bundle, sha256, minNativeBuild: MIN_NATIVE_BUILD, latestNativeBuild: LATEST_NATIVE_BUILD };
 fs.writeFileSync(versionPath, JSON.stringify(version));
 console.log(`OTA bundle: ${bundle} (${(zip.length / 1048576).toFixed(1)} MB, sha256 ${sha256.slice(0, 12)}…)`);

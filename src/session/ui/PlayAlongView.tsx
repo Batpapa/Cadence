@@ -16,6 +16,7 @@ import { askUnsavedChanges } from '../../components/modal';
 import { NodeSlot } from '../../components/nodeSlot';
 import type { MemoryRecorder } from '../../thesessionEmbed/memoryRecorder';
 import { t } from '../../services/i18nService';
+import { holdUpdateWhile } from '../../services/updateRequired';
 import { downloadBlob } from '../../services/fileTransfer';
 
 // ── Play-along: the score following what is being played ─────────────────────
@@ -115,7 +116,11 @@ class PlayAlongTake {
   private file: Blob | null = null;
   private noteTimer = 0;
 
-  constructor(private readonly keep: (a: Attachment) => void) {}
+  constructor(private readonly keep: (a: Attachment) => void) {
+    // A required update's screen waits until the take is kept or dropped
+    // (services/updateRequired.ts): its reload would lose it.
+    holdUpdateWhile(this.phase, p => p !== 'idle');
+  }
 
   start(client: PlayAlong): void {
     this.drop();
