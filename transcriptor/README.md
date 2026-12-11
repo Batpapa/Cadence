@@ -57,7 +57,7 @@ form): one pitch class per quaver, with the tempo chosen per window.
 | `src/recognition.ts` | `contourOf`: a window's notes as the recogniser's query |
 | `src/folkfriendView.ts` | FolkFriend's cleaned energies folded into a class view (`classView`, `CLEAN_VIEW`), for the benches |
 | `src/*.test.ts`, `src/golden.ts` | tests, run with Cadence's (`npm test`); `golden.test.ts` freezes what a reference signal is heard as |
-| `rust/` | `spectrum.ts`'s analysis in Rust, and the index search (`rust/src/search/`), built to WebAssembly (scalar and SIMD) |
+| `rust/` | `spectrum.ts`'s analysis in Rust, the index search (`rust/src/search/`) and the score's alignment (`rust/src/align.rs`, what Cadence's `followScore.ts` runs), built to WebAssembly (scalar and SIMD) |
 | `bench/` | measurement scripts (see below) |
 
 ## Using it from Cadence
@@ -161,9 +161,11 @@ Then copy into `vendor/cadence-transcriptor/`:
 
 The JavaScript glue is the same for both builds.
 
-The Rust tests (`cargo test`, from `transcriptor/rust`) cover the analysis's chunking and the
-index search's scalar alignment and edge cases; the SIMD kernels are covered by Cadence's tests
-(`indexSearchGolden.test.ts`, run on both builds).
+The Rust tests (`cargo test`, from `transcriptor/rust`) cover the analysis's chunking, the
+index search's scalar alignment and edge cases, and the score's alignment against the TypeScript
+it replaced (bit for bit); the SIMD kernels are covered by Cadence's tests
+(`indexSearchGolden.test.ts`, run on both builds; the score's alignment by `scoreFollow.test.ts`,
+`syncNotes.test.ts` and `transcribeAudio.test.ts`, on the SIMD build).
 
 The benches use a Node build:
 

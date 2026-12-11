@@ -2,6 +2,7 @@
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
 export function __wbg_analyzer_free(a: number): void;
+export function __wbg_scorealigner_free(a: number): void;
 export function __wbg_spectrum_free(a: number): void;
 export function __wbg_tunesearch_free(a: number): void;
 export function analyse(a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number): number;
@@ -9,6 +10,10 @@ export function analyzer_finish(a: number): number;
 export function analyzer_new(a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number): number;
 export function analyzer_push(a: number, b: number, c: number): void;
 export function analyzer_take(a: number): number;
+export function scorealigner_begin(a: number, b: number, c: number, d: number, e: number, f: number, g: number): void;
+export function scorealigner_finish(a: number, b: number): void;
+export function scorealigner_new(a: number, b: number, c: number, d: number, e: number): number;
+export function scorealigner_run(a: number, b: number): number;
 export function spectrum_acf(a: number, b: number): void;
 export function spectrum_energy(a: number, b: number): void;
 export function spectrum_first(a: number): number;

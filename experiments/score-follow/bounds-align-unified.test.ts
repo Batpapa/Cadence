@@ -7,14 +7,16 @@
 // The decoder's notes are cached per span (output/bounds-unified-notes.json).
 //   (PowerShell, from C:\Perso\IrishMusicExperiments\Cadence)
 //   npx vitest run --config experiments/score-follow/vitest-unified.config.mjs bounds-align
-import { it } from 'vitest';
+import { it, beforeAll } from 'vitest';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { IncrementalViterbiSegmenter } from '../../src/session/recognition/viterbiSegmenter';
 import { DetectionTracker } from '../../src/session/detectionState';
 import { SESSIONS, loadWindows } from '../ranking-study/pipeline';
-import { followScore, contourToMidi, withPickup, type FollowResult } from '../../src/session/scoreFollow';
+import { contourToMidi, withPickup, type FollowResult } from '../../src/session/scoreFollow';
+import { followScore } from '../../src/session/recognition/followScore';
+import init from '../../vendor/cadence-transcriptor/cadence_transcriptor.js';
 import { passGeometry, alignmentPlan } from '../../src/session/boundSuggest';
 // @ts-ignore
 import { notesOf, rollOf } from './lib/unifiedFeatures.mjs';
@@ -36,6 +38,8 @@ const AUDIO: Record<string, string> = {
   '13th_Moon_Gravity_Well_-_Irish_Trad_Session_2024_01_24': '13th Moon Gravity Well - Irish Trad Session 2024.01.24.mp3',
 };
 const FPS = 48000 / 1024;
+// followScore's programme runs in the WebAssembly module since 2026-12-11
+beforeAll(async () => { await init(fs.readFileSync(`${CAD}/vendor/cadence-transcriptor/cadence_transcriptor_bg_simd.wasm`)); });
 const PENALTIES = (process.env.PENALTIES || '1.2,1.3,1.4,1.5').split(',').map(Number);
 
 function durationOf(file: string): number {

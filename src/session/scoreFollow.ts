@@ -23,6 +23,11 @@
 // Measured on the annotated sessions (experiments/score-follow/): see the
 // README there. Synthetic renders with drift, swing, cuts, accompaniment and
 // noise: median onset error 8 ms.
+//
+// The alignment itself (followScore) is the workers': recognition/
+// followScore.ts, its programme in the WebAssembly module since 2026-12-11.
+// This file keeps the model's options, its result and what the page reads of
+// it.
 
 import { ANALYSIS_SAMPLE_RATE } from './sessionConfig';
 import { FOLLOW_HOP } from '../../transcriptor/src/unified/recipe.ts';
@@ -193,120 +198,6 @@ export function passStarts(r: FollowResult): number[] {
   return out;
 }
 
-/** Per-frame log share of each pitch, octave-folded. Quiet frames say nothing:
- *  every pitch gets the same value there. */
-function emissions(features: Float32Array, frames: number): Float32Array {
-  const octaveWeight = 0.6, floor = 0.01;
-  const L = new Float32Array(frames * MIDI_NUM);
-  const energy = new Float32Array(frames);
-  for (let t = 0; t < frames; t++) {
-    let sum = 0;
-    for (let p = 0; p < MIDI_NUM; p++) sum += features[t * MIDI_NUM + p]!;
-    energy[t] = sum;
-  }
-  const sorted = Array.from(energy).sort((a, b) => a - b);
-  const loud = sorted[Math.floor(sorted.length * 0.9)] || 1;
-  const flat = Math.log(floor + 1 / MIDI_NUM);
-  for (let t = 0; t < frames; t++) {
-    const sum = energy[t]!;
-    const base = t * MIDI_NUM;
-    if (sum < loud * 0.05) { L.fill(flat, base, base + MIDI_NUM); continue; }
-    for (let p = 0; p < MIDI_NUM; p++) {
-      const below = p >= 12 ? features[base + p - 12]! : 0;
-      const above = p + 12 < MIDI_NUM ? features[base + p + 12]! : 0;
-      L[base + p] = Math.log(floor + (features[base + p]! + octaveWeight * Math.max(below, above)) / sum);
-    }
-  }
-  return L;
-}
-
-/** Cumulative emission per pitch: a segment's score is C[p][b] − C[p][a]. */
-function cumulate(L: Float32Array, frames: number): Float64Array {
-  const C = new Float64Array(MIDI_NUM * (frames + 1));
-  for (let p = 0; p < MIDI_NUM; p++) {
-    const row = p * (frames + 1);
-    for (let t = 0; t < frames; t++) C[row + t + 1] = C[row + t]! + L[t * MIDI_NUM + p]!;
-  }
-  return C;
-}
-
-/** Cumulative score of "not this tune" — another tune or noise: G[b] − G[a]
- *  for frames [a, b). */
-function cumulateOther(L: Float32Array, frames: number, penalty: number, noiseFloor: number): Float64Array {
-  const G = new Float64Array(frames + 1);
-  for (let t = 0; t < frames; t++) {
-    let top = -Infinity;
-    for (let p = 0; p < MIDI_NUM; p++) top = Math.max(top, L[t * MIDI_NUM + p]!);
-    G[t + 1] = G[t]! + Math.max(top - penalty, noiseFloor);
-  }
-  return G;
-}
-
-interface Pass { score: number; onsets: Array<{ frame: number; index: number }>; end: number }
-
-function alignAt(
-  C: Float64Array, G: Float64Array, frames: number, score: number[], framesPerQuaver: number, transpose: number,
-  opt: FollowOptions, best: Float64Array, from: Int16Array,
-  /** Called with the frames done so far, every 256. */
-  tick?: (framesDone: number) => void,
-): Pass {
-  const N = score.length;
-  const d = framesPerQuaver;
-  const dMin = Math.max(1, Math.floor(d * opt.minRatio));
-  const dMax = Math.ceil(d * opt.maxRatio);
-  const pen = new Float64Array(dMax + 1);
-  for (let k = dMin; k <= dMax; k++) pen[k] = -opt.durWeight * Math.log(k / d) ** 2;
-  const rowOf = score.map((m) => {
-    let p = m - MIDI_LOW + transpose;
-    while (p < 0) p += 12;
-    while (p >= MIDI_NUM) p -= 12;
-    return p * (frames + 1);
-  });
-
-  // best[t·N + i]: best score of a path whose quaver i ENDS at frame t.
-  // from: that quaver's length; negative when it was the first one, entered
-  // from "not this tune".
-  best.fill(-Infinity, 0, (frames + 1) * N);
-  for (let t = 1; t <= frames; t++) {
-    if (tick && (t & 255) === 0) tick(t);
-    const top = Math.min(dMax, t);
-    for (let i = 0; i < N; i++) {
-      const prevI = i === 0 ? N - 1 : i - 1;
-      const row = rowOf[i]!;
-      const ct = C[row + t]!;
-      let b = -Infinity, arg = 0;
-      for (let k = dMin; k <= top; k++) {
-        const s = t - k;
-        const viaPrev = best[s * N + prevI]!;
-        const viaStart = G[s]!; // everything before s was another tune
-        const v = (viaPrev >= viaStart ? viaPrev : viaStart) + ct - C[row + s]! + pen[k]!;
-        if (v > b) { b = v; arg = viaPrev >= viaStart ? k : -k; }
-      }
-      best[t * N + i] = b;
-      from[t * N + i] = arg;
-    }
-  }
-  let endT = 0, endI = -1, total = G[frames]!;
-  for (let t = 1; t <= frames; t++) {
-    for (let i = 0; i < N; i++) {
-      const v = best[t * N + i]! + G[frames]! - G[t]!;
-      if (v > total) { total = v; endT = t; endI = i; }
-    }
-  }
-  const onsets: Array<{ frame: number; index: number }> = [];
-  let t = endT, i = endI;
-  while (i >= 0 && t > 0) {
-    const k = from[t * N + i]!;
-    const s = t - Math.abs(k);
-    onsets.push({ frame: s, index: i });
-    if (k < 0) break;
-    t = s;
-    i = i === 0 ? N - 1 : i - 1;
-  }
-  onsets.reverse();
-  return { score: total, onsets, end: endT };
-}
-
 /** How far an alignment can be trusted, from the share of the notes heard
  *  that fall on the score. Read off the annotated sessions: the right score
  *  scores ~0.7 (0.5 in a noisy pub), a wrong one ~0.45. At or above
@@ -357,34 +248,9 @@ export const CARD_MATCH_USABLE = 0.66;
  *  above them: 23 of the 25 right ones reach it, 0.770 and 0.756 under. */
 export const CARD_MATCH_GOOD = 0.78;
 
-/** For each aligned quaver, of its frames that had a pitch at all, how many
- *  had the score's pitch class loudest. */
-function quaverHits(features: Float32Array, score: number[], r: Pass, transpose: number): { hits: number[]; counted: number[] } {
-  const hits: number[] = [], counted: number[] = [];
-  for (let k = 0; k < r.onsets.length; k++) {
-    const a = r.onsets[k]!.frame;
-    const b = k + 1 < r.onsets.length ? r.onsets[k + 1]!.frame : r.end;
-    const pc = (score[r.onsets[k]!.index]! + transpose) % 12;
-    let hit = 0, n = 0;
-    for (let t = a; t < b; t++) {
-      let top = 0, arg = 0;
-      for (let p = 0; p < MIDI_NUM; p++) {
-        const v = features[t * MIDI_NUM + p]!;
-        if (v > top) { top = v; arg = p; }
-      }
-      if (top <= 0) continue;
-      n++;
-      if ((arg + MIDI_LOW) % 12 === pc) hit++;
-    }
-    hits.push(hit);
-    counted.push(n);
-  }
-  return { hits, counted };
-}
-
 /** Of the frames of quavers `from`..`to` (exclusive) that had a pitch, the
  *  share on the score's pitch class; null when none had one. */
-function shareOf(hits: number[], counted: number[], from = 0, to = hits.length): number | null {
+export function shareOf(hits: number[], counted: number[], from = 0, to = hits.length): number | null {
   let h = 0, n = 0;
   for (let k = Math.max(0, from); k < Math.min(to, hits.length); k++) { h += hits[k]!; n += counted[k]!; }
   return n ? h / n : null;
@@ -406,89 +272,6 @@ export function localMatch(r: FollowResult, at: number[], halfWidth: number): (n
     if (hi === lo) { lo = Math.max(0, lo - 1); hi = lo + 1; }
     return shareOf(r.hits, r.counted, lo, hi);
   });
-}
-
-/** Frames the coarse tempo search looks at: a stretch of the tune is enough to
- *  hear its tempo, and the search then costs the same however long the tune. */
-const TEMPO_PROBE_S = 30;
-
-/** What `followScore` is doing, for a progress display: the tempo search,
- *  then the alignment of the whole recording, each from 0 to 1. */
-export type FollowProgress = { stage: 'tempo' | 'align'; ratio: number };
-
-/** The best alignment of `score` over `features`.
- *
- *  The tempo and transposition are chosen on a 30 s stretch from a quarter in
- *  (past any lead-in): every candidate, then ±5 around the best. The whole
- *  recording is then aligned ONCE, at that tempo — a tempo is only the centre
- *  of each quaver's free length, so ±5 more on the whole changes little and
- *  cost three times as much. On a phone that is the difference between a few
- *  seconds and a quarter of a minute. Null when nothing could be aligned. */
-export function followScore(
-  features: Float32Array, score: number[], options: Partial<FollowOptions> = {},
-  onProgress?: (p: FollowProgress) => void,
-): FollowResult | null {
-  const opt = { ...FOLLOW_DEFAULTS, ...options };
-  const frames = Math.floor(features.length / MIDI_NUM);
-  if (frames < 2 || score.length < 2) return null;
-  const fps = opt.fps;
-  const fpq = (bpm: number) => fps / ((bpm / 60) * 2);
-  const prepare = (f: Float32Array, n: number) => {
-    const L = emissions(f, n);
-    return { n, C: cumulate(L, n), G: cumulateOther(L, n, opt.otherPenalty, opt.noiseFloor) };
-  };
-  const best = new Float64Array((frames + 1) * score.length);
-  const from = new Int16Array((frames + 1) * score.length);
-  type Tempo = { bpm: number; transpose: number };
-  type Found = Pass & Tempo;
-
-  // The probe: the whole recording when it is short, else 30 s of it.
-  const probeFrames = Math.min(frames, Math.round(TEMPO_PROBE_S * fps));
-  const at = Math.max(0, Math.min(Math.floor(frames / 4), frames - probeFrames));
-  const probe = probeFrames === frames ? prepare(features, frames)
-    : prepare(features.subarray(at * MIDI_NUM, (at + probeFrames) * MIDI_NUM), probeFrames);
-  const transposes = opt.findKey ? [keyOf(features, score)] : opt.transposes;
-  const coarse = transposes.flatMap(transpose => opt.bpms.map(bpm => ({ bpm, transpose })));
-  const runs = coarse.length + 2;
-  let done = 0;
-  const search = (tempi: Tempo[]): Found | null => {
-    let top: Found | null = null;
-    for (const t of tempi) {
-      if (t.bpm > 0) {
-        const r = alignAt(probe.C, probe.G, probe.n, score, fpq(t.bpm), t.transpose, opt, best, from);
-        if (!top || r.score > top.score) top = { ...r, ...t };
-      }
-      onProgress?.({ stage: 'tempo', ratio: ++done / runs });
-    }
-    return top;
-  };
-  const rough = search(coarse);
-  if (!rough) return null;
-  const fine = search([-5, 5].map(d => ({ bpm: rough.bpm + d, transpose: rough.transpose })));
-  const tempo: Found = fine && fine.score > rough.score ? fine : rough;
-
-  const whole = probeFrames === frames ? probe : prepare(features, frames);
-  const r: Found = probeFrames === frames ? tempo : {
-    ...alignAt(whole.C, whole.G, frames, score, fpq(tempo.bpm), tempo.transpose, opt, best, from,
-      (t) => onProgress?.({ stage: 'align', ratio: t / frames })),
-    bpm: tempo.bpm, transpose: tempo.transpose,
-  };
-  onProgress?.({ stage: 'align', ratio: 1 });
-  if (r.onsets.length === 0) return null;
-  const { hits, counted } = quaverHits(features, score, r, r.transpose);
-  return {
-    times: r.onsets.map(o => o.frame / fps),
-    indices: r.onsets.map(o => o.index),
-    end: r.end / fps,
-    bpm: r.bpm,
-    transpose: r.transpose,
-    perFrame: r.score / frames,
-    match: shareOf(hits, counted) ?? 0,
-    hits,
-    counted,
-    quavers: score.length,
-    pitches: score,
-  };
 }
 
 /** Where the score is at `t` seconds (same origin as `times`): the quaver, with

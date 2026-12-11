@@ -61,6 +61,39 @@ export class Analyzer {
   finish(): Spectrum;
 }
 /**
+*/
+export class ScoreAligner {
+  free(): void;
+/**
+* @param {Float64Array} c
+* @param {Float64Array} g
+* @param {number} frames
+*/
+  constructor(c: Float64Array, g: Float64Array, frames: number);
+/**
+* Runs the alignment up to frame `until` (at most the last); returns the frame reached.
+* @param {number} until
+* @returns {number}
+*/
+  run(until: number): number;
+/**
+* A new alignment: `rows`, each quaver's pitch row (0..48); `pen`, the length penalty by
+* length in frames (read at d_min..=d_max).
+* @param {Uint32Array} rows
+* @param {Float64Array} pen
+* @param {number} d_min
+* @param {number} d_max
+*/
+  begin(rows: Uint32Array, pen: Float64Array, d_min: number, d_max: number): void;
+/**
+* The alignment's total, its last quaver's end frame and index (−1: none), then each onset
+* aligned as (frame, quaver index) pairs, in order. Call once `run` has reached the last
+* frame.
+* @returns {Float64Array}
+*/
+  finish(): Float64Array;
+}
+/**
 * One analysis: per frame, energy and onset value; the autocorrelation (frames x 61) and
 * the peaks (frame t's from start[t] to start[t + 1]) when asked for. From Analyzer::take,
 * the frames completed since the previous take, the first of them frame `first` of the
@@ -222,6 +255,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
   readonly memory: WebAssembly.Memory;
   readonly __wbg_analyzer_free: (a: number) => void;
+  readonly __wbg_scorealigner_free: (a: number) => void;
   readonly __wbg_spectrum_free: (a: number) => void;
   readonly __wbg_tunesearch_free: (a: number) => void;
   readonly analyse: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => number;
@@ -229,6 +263,10 @@ export interface InitOutput {
   readonly analyzer_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => number;
   readonly analyzer_push: (a: number, b: number, c: number) => void;
   readonly analyzer_take: (a: number) => number;
+  readonly scorealigner_begin: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+  readonly scorealigner_finish: (a: number, b: number) => void;
+  readonly scorealigner_new: (a: number, b: number, c: number, d: number, e: number) => number;
+  readonly scorealigner_run: (a: number, b: number) => number;
   readonly spectrum_acf: (a: number, b: number) => void;
   readonly spectrum_energy: (a: number, b: number) => void;
   readonly spectrum_first: (a: number) => number;

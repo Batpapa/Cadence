@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import abcjs from 'abcjs';
+import init from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
 import { transcribeAudio, writeTune, alignBars, type TranscribeSettings } from './transcribeAudio';
+
+// "Align the bars" aligns (followScore.ts): its programme runs in the WebAssembly module.
+beforeAll(async () => {
+  await init(readFileSync(resolve(__dirname, '../../../vendor/cadence-transcriptor/cadence_transcriptor_bg_simd.wasm')));
+});
 
 // The transcription end to end, in Node, on scenes whose truth is known: tunes written
 // here in a little ABC (explicit accidentals, no key signature), played by harmonic tones whose

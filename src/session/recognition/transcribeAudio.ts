@@ -3,7 +3,8 @@ import { OctaveSums } from '../../../transcriptor/src/unified/octaves.ts';
 import { createAnalyser, type PeaksChunk } from '../../../transcriptor/src/spectrum.ts';
 import { gridNovelty, asClassNotes, resample, ANALYSIS_DEFAULTS, HOP, type Note } from '../../../transcriptor/src/decoder.ts';
 import { Novelty, estimateRate } from '../liveTempo';
-import { followScore, MATCH_USABLE, type FollowResult } from '../scoreFollow';
+import { MATCH_USABLE, type FollowResult } from '../scoreFollow';
+import { followScore } from './followScore';
 import { transcribe, quaverContour, makeKey, modeOn, writeAbc, barStarts, type GridNote, type Metre, type Mode, type Transcription } from './transcription';
 import { readTune, scoreOf, writeTune as writeBars, type WrittenTune } from './abcBars';
 

@@ -16,6 +16,10 @@ use wasm_bindgen::prelude::*;
 /// The tune index search (2026-12-09): Cadence's own, derived from FolkFriend's (search/mod.rs).
 pub mod search;
 
+/// The score's alignment (2026-12-11): what src/session/recognition/followScore.ts lays a
+/// recording on a tune's quavers with (align.rs).
+pub mod align;
+
 const ACF_LOW: usize = 40;
 const ACF_N: usize = 61;
 

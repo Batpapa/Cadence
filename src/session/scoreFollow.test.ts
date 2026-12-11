@@ -1,5 +1,14 @@
-import { describe, it, expect } from 'vitest';
-import { followScore, keyOf, positionAt, withPickup, passStarts, barQuavers, contourToMidi, contourSlots, alignContour, localMatch, quaverToMs, msToQuaver, FOLLOW_FPS, type TimelineEvent, type FollowResult } from './scoreFollow';
+import { describe, it, expect, beforeAll } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import init from '../../vendor/cadence-transcriptor/cadence_transcriptor.js';
+import { keyOf, positionAt, withPickup, passStarts, barQuavers, contourToMidi, contourSlots, alignContour, localMatch, quaverToMs, msToQuaver, FOLLOW_FPS, type TimelineEvent, type FollowResult } from './scoreFollow';
+import { followScore } from './recognition/followScore';
+
+// followScore's programme runs in the WebAssembly module (recognition/followScore.ts).
+beforeAll(async () => {
+  await init(readFileSync(resolve(__dirname, '../../vendor/cadence-transcriptor/cadence_transcriptor_bg_simd.wasm')));
+});
 
 describe('contour quavers on the drawn score', () => {
   // |:D|G3 GAB|A/B/c z B3:| in 6/8, a quaver = 333 ms, played twice by abcjs.

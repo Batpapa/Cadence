@@ -1,5 +1,5 @@
 import { createUnifiedDecoder, syncRoll, RATE, BPM_FEED, type AnalyserFactory } from '../../../transcriptor/src/unified/index.ts';
-import { followScore, type FollowProgress } from '../scoreFollow';
+import { followScore, type FollowProgress } from './followScore';
 import { Novelty } from '../liveTempo';
 
 // ── What the audio sync reads of a recording: the unified decoder's notes ───

@@ -1,5 +1,6 @@
 import { Analyzer } from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
-import { followScore, contourToMidi, type FollowResult } from '../scoreFollow';
+import { contourToMidi, type FollowResult } from '../scoreFollow';
+import { followScore } from './followScore';
 import { openAudioInput } from '../audio/clipExtract';
 import { getSettingContour } from './indexStore';
 import { resample, RATE } from '../../../transcriptor/src/decoder.ts';
@@ -28,7 +29,8 @@ import { notesScanner, notesOfPcm, rollOf, locate, TempoNovelty, LONG_S, SYNC_FP
 // followers' roll, the alignment (syncNotes.ts: FolkFriend's cleaned features
 // until 2026-12-08). No tune index is loaded — the score is given. The
 // WebAssembly analysis where it loads (transcriptorInit.ts), else the
-// TypeScript one: the same numbers within float rounding.
+// TypeScript one: the same numbers within float rounding. The alignment
+// itself runs in the module only (followScore.ts, 2026-12-11).
 
 // A card's recording (2026-10-31, the user) has no detection to say where the
 // tune is: `to` null, the whole of it — and a long one is first SEARCHED for
@@ -311,6 +313,8 @@ ctx.onmessage = (e) => {
         return;
       }
       if (msg.type === 'transcribe') {
+        // "Align the bars" aligns (followScore.ts): the module first, as for a follow
+        if (msg.realign && !(await initTranscriptor())) { ctx.postMessage({ type: 'failed', reason: 'no_alignment' }); return; }
         const duration = await durationOf(msg.audio);
         if (duration === null) { ctx.postMessage({ type: 'failed', reason: 'no_audio' }); return; }
         const from = Math.max(0, Math.min(msg.from ?? 0, duration));
@@ -330,6 +334,10 @@ ctx.onmessage = (e) => {
         ctx.postMessage({ type: 'transcribed', abc: written.abc, ...(written.downbeat !== undefined ? { downbeat: from + written.downbeat } : {}) });
         return;
       }
+      // The alignment runs in the WebAssembly module (followScore.ts, since
+      // 2026-12-11): where it does not load, nothing is aligned — as nothing
+      // is recognised (transcriptor/README.md).
+      if (!(await initTranscriptor())) { ctx.postMessage({ type: 'failed', reason: 'no_alignment' }); return; }
       let from = msg.from;
       let to = msg.to;
       /** The whole recording's notes when it was searched for the tune: the

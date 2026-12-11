@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { synthSignal, SYNTH_RATE, SYNTH_LAYOUT } from '../../../transcriptor/src/unified/test/synthSignal.ts';
 import { decodeFile, syncRoll } from '../../../transcriptor/src/unified/index.ts';
-import { followScore, MATCH_GOOD } from '../scoreFollow';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import init from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
+import { MATCH_GOOD } from '../scoreFollow';
+import { followScore } from './followScore';
 import { Novelty, tempoInside, insideRate } from '../liveTempo';
 import { notesOfPcm, notesScanner, rollOf, locate, TempoNovelty, SYNC_FPS, LOCATE_WRONG_SHARE, type SyncNote } from './syncNotes';
 
@@ -28,7 +32,9 @@ const JIG_END = JIG_START + 6 * 24 * SYNTH_LAYOUT.tuneB.quaver;
 
 let pcm: Float32Array;
 let notes: SyncNote[];
-beforeAll(() => {
+beforeAll(async () => {
+  // the alignment (followScore, locate) runs in the WebAssembly module
+  await init(readFileSync(resolve(__dirname, '../../../vendor/cadence-transcriptor/cadence_transcriptor_bg_simd.wasm')));
   pcm = synthSignal();
   notes = notesOfPcm(pcm, SYNTH_RATE);
 });

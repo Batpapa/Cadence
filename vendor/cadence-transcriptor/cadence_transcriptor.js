@@ -147,6 +147,22 @@ export function analyse(pcm, rate, size, hop, floor_db, fmin, fmax, hpss_time, h
     return Spectrum.__wrap(ret);
 }
 
+let cachedFloat64Memory0 = null;
+
+function getFloat64Memory0() {
+    if (cachedFloat64Memory0 === null || cachedFloat64Memory0.byteLength === 0) {
+        cachedFloat64Memory0 = new Float64Array(wasm.memory.buffer);
+    }
+    return cachedFloat64Memory0;
+}
+
+function passArrayF64ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 8, 8) >>> 0;
+    getFloat64Memory0().set(arg, ptr / 8);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
 let cachedUint32Memory0 = null;
 
 function getUint32Memory0() {
@@ -154,6 +170,18 @@ function getUint32Memory0() {
         cachedUint32Memory0 = new Uint32Array(wasm.memory.buffer);
     }
     return cachedUint32Memory0;
+}
+
+function passArray32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getUint32Memory0().set(arg, ptr / 4);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function getArrayF64FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat64Memory0().subarray(ptr / 8, ptr / 8 + len);
 }
 
 function addHeapObject(obj) {
@@ -253,6 +281,83 @@ export class Analyzer {
         const ptr = this.__destroy_into_raw();
         const ret = wasm.analyzer_finish(ptr);
         return Spectrum.__wrap(ret);
+    }
+}
+
+const ScoreAlignerFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_scorealigner_free(ptr >>> 0));
+/**
+*/
+export class ScoreAligner {
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ScoreAlignerFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_scorealigner_free(ptr);
+    }
+    /**
+    * @param {Float64Array} c
+    * @param {Float64Array} g
+    * @param {number} frames
+    */
+    constructor(c, g, frames) {
+        const ptr0 = passArrayF64ToWasm0(c, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayF64ToWasm0(g, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.scorealigner_new(ptr0, len0, ptr1, len1, frames);
+        this.__wbg_ptr = ret >>> 0;
+        return this;
+    }
+    /**
+    * Runs the alignment up to frame `until` (at most the last); returns the frame reached.
+    * @param {number} until
+    * @returns {number}
+    */
+    run(until) {
+        const ret = wasm.scorealigner_run(this.__wbg_ptr, until);
+        return ret >>> 0;
+    }
+    /**
+    * A new alignment: `rows`, each quaver's pitch row (0..48); `pen`, the length penalty by
+    * length in frames (read at d_min..=d_max).
+    * @param {Uint32Array} rows
+    * @param {Float64Array} pen
+    * @param {number} d_min
+    * @param {number} d_max
+    */
+    begin(rows, pen, d_min, d_max) {
+        const ptr0 = passArray32ToWasm0(rows, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayF64ToWasm0(pen, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        wasm.scorealigner_begin(this.__wbg_ptr, ptr0, len0, ptr1, len1, d_min, d_max);
+    }
+    /**
+    * The alignment's total, its last quaver's end frame and index (−1: none), then each onset
+    * aligned as (frame, quaver index) pairs, in order. Call once `run` has reached the last
+    * frame.
+    * @returns {Float64Array}
+    */
+    finish() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.scorealigner_finish(retptr, this.__wbg_ptr);
+            var r0 = getInt32Memory0()[retptr / 4 + 0];
+            var r1 = getInt32Memory0()[retptr / 4 + 1];
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_free(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
     }
 }
 
@@ -767,6 +872,7 @@ function __wbg_finalize_init(instance, module) {
     wasm = instance.exports;
     __wbg_init.__wbindgen_wasm_module = module;
     cachedFloat32Memory0 = null;
+    cachedFloat64Memory0 = null;
     cachedInt32Memory0 = null;
     cachedUint32Memory0 = null;
     cachedUint8Memory0 = null;
