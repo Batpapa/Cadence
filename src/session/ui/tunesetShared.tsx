@@ -11,7 +11,7 @@ import { tunesetAbcPlaceholder, addTunesetAbcOnConvert, defaultTuneRepeat } from
 import { retargetedHistory } from '../../services/reviewEntries';
 import { extractClip } from '../audio/clipExtract';
 import { getContext } from '../../store';
-import { detectionReviewId, reviewEntryTs } from '../reviewLink';
+import { detectionReviewId, reviewEntryTs, type SessionClock } from '../reviewLink';
 import { cardsByTuneId, setCardFor } from '../tunesets';
 import { buildTunesetCard } from '../../services/tunesetCard';
 import { addCardsToDecks } from '../../services/deckService';
@@ -135,11 +135,11 @@ export async function repinSetReview(
   ctx: AppContext,
   setCardId: string,
   reviewId: string,
-  from: { startMs: number; end: number },
-  to: { startMs: number; end: number },
+  from: { clock: SessionClock; end: number },
+  to: { clock: SessionClock; end: number },
 ): Promise<boolean> {
-  const fromTs = reviewEntryTs(from.startMs, from.end);
-  const toTs = reviewEntryTs(to.startMs, to.end);
+  const fromTs = reviewEntryTs(from.clock, from.end);
+  const toTs = reviewEntryTs(to.clock, to.end);
   if (fromTs === toTs) return false;
   let changed = false;
   await ctx.mutate(s => {

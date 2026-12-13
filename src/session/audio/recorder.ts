@@ -1,8 +1,12 @@
 import { patchWebmDuration } from './webmDuration';
-import { repairLiveRecording, type FilledHole } from './webmGapRepair';
+import { repairLiveRecording } from './webmGapRepair';
 import { appendChunk, collectChunkCopies, collectChunks } from '../db';
 import { reportSaveFailure } from '../../services/saveHealth';
 import { RECORDER_TIMESLICE_MS } from '../sessionConfig';
+
+/** How file() goes: the step it moves to (the holes found and repaired, or
+ *  none and the chunks copied), and the share of the step in hand done. */
+export interface StopProgress { step(key: 'repair' | 'copy'): void; ratio(r: number): void }
 
 // ── Session file recorder ─────────────────────────────────────────────────────
 // MediaRecorder wrapper: negotiated mime type, 5-second chunks appended to
@@ -104,17 +108,18 @@ export class SessionFileRecorder {
     this.recorder.resume();
   }
 
-  /** Stops and returns the final session file (duration-fixed for webm, and
-   *  its timestamp holes filled when it has any — webmGapRepair.ts).
+  /** Stops: the chunks all in the database, the recording's mime type and
+   *  length (pauses excluded). The file is made apart (file()), only when it is
+   *  kept: the bounds are put on the passes from the chunks (2026-12-13).
    *
    *  The chunks are LEFT in the database: they are the only copy until the
-   *  caller has written that file, and the caller clears them once it has
+   *  caller has written the file, and the caller clears them once it has
    *  (LiveSession.stop/cancel). Until 2026-11-15 they went here, before
    *  anything was saved — an iPhone, after evenings of several hours, kept
    *  the analysis and lost the sound: whatever failed between here and the
    *  write (the tab killed, the write refused) left a draft with no chunks,
    *  and recovery saves those without a recording, as it must. */
-  async stop(): Promise<{ blob: Blob; mimeType: string; durationMs: number; holes?: FilledHole[] }> {
+  async stop(): Promise<{ mimeType: string; durationMs: number }> {
     // Stopping directly from a paused state (no resume() in between) still
     // needs the trailing pause gap folded in.
     if (this.recorder.state === 'paused') this.pausedMs += Date.now() - this.pausedAt;
@@ -132,17 +137,28 @@ export class SessionFileRecorder {
     await stopped;
     await Promise.all(this.pendingWrites);
 
-    const durationMs = Date.now() - this.startedAt - this.pausedMs;
-    const mimeType = this.recorder.mimeType || this.mimeType || 'audio/webm';
+    this.ended = {
+      durationMs: Date.now() - this.startedAt - this.pausedMs,
+      mimeType: this.recorder.mimeType || this.mimeType || 'audio/webm',
+    };
+    return this.ended;
+  }
+
+  private ended: { mimeType: string; durationMs: number } | null = null;
+
+  /** The recording's file, once stopped: duration-fixed for webm, and its
+   *  timestamp holes filled when it has any (webmGapRepair.ts). `progress`:
+   *  how it goes, for the finishing modal — the holes looked for, then either
+   *  repaired or (none) the chunks copied (finishingSteps.ts). */
+  async file(progress?: StopProgress): Promise<Blob> {
+    const { mimeType, durationMs } = this.ended ?? await this.stop();
 
     if (mimeType.includes('webm')) {
       // A device too busy to keep up leaves holes in the packets' timestamps,
       // which Chrome's player then plays straight through, drifting ahead of
-      // the detections (webmGapRepair.ts). Repaired here, the first step of
-      // the stop, so everything after it — the bounds put on the last tunes,
-      // the saved file — reads the repaired one. Its Duration and Cues come
-      // with it. Null whenever there is nothing to repair or the repair is not
-      // sure of itself: then exactly the path below, as before.
+      // the detections (webmGapRepair.ts). Its Duration and Cues come with
+      // the repair. Null whenever there is nothing to repair or the repair is
+      // not sure of itself: then exactly the path below, as before.
       //
       // Read from the chunks AS STORED, not from copies (2026-12-10, the
       // user's request): the repair reads them a slice at a time while they
@@ -151,22 +167,20 @@ export class SessionFileRecorder {
       // repaired recording never holds a copy of the whole original in memory,
       // only the repaired one: a file's size less at the peak (~30 MB an hour
       // from the microphone, ~60 of the device's sound).
-      //
-      // `holes`: where the lost frames went, for the bounds already put on
-      // the passes from the unrepaired chunks (LiveSession.stop).
-      let holes: FilledHole[] = [];
       const repaired = await repairLiveRecording(
-        new Blob(await collectChunks(this.recordingId), { type: mimeType }), durationMs, report => { holes = report.holes; },
+        new Blob(await collectChunks(this.recordingId), { type: mimeType }), durationMs,
+        progress && { repairing: () => progress.step('repair'), ratio: progress.ratio },
       );
       if (repaired) {
         console.debug(`[rec] final (repaired): ${repaired.size} bytes, ${(durationMs / 1000).toFixed(1)}s, ${mimeType}`);
-        return { blob: repaired, mimeType, durationMs, holes };
+        return repaired;
       }
     }
 
     // Copies, not the chunks as read: the file goes into the database and the
     // chunks are cleared right after (collectChunkCopies, iPhone).
-    const chunks = await collectChunkCopies(this.recordingId);
+    progress?.step('copy');
+    const chunks = await collectChunkCopies(this.recordingId, progress?.ratio);
     let blob = new Blob(chunks, { type: mimeType });
     console.debug(`[rec] final: ${chunks.length} chunks, ${blob.size} bytes, ${(durationMs / 1000).toFixed(1)}s, ${mimeType}`);
     if (mimeType.includes('webm')) {
@@ -174,7 +188,6 @@ export class SessionFileRecorder {
         blob = await patchWebmDuration(chunks, mimeType, durationMs);
       } catch { /* seeking degraded but audio intact */ }
     }
-
-    return { blob, mimeType, durationMs };
+    return blob;
   }
 }

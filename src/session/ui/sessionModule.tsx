@@ -42,7 +42,7 @@ import { showLinkImportModal } from './LinkImportModal';
 
 /** The import phases that have a screen of their own. Exported so the view
  *  and the "one job at a time" guard below cannot drift apart. */
-export const IMPORT_RUNNING_PHASES = ['initializing', 'decoding', 'analyzing', 'extracting', 'saving'];
+export const IMPORT_RUNNING_PHASES = ['initializing', 'extracting', 'checking', 'repairing', 'decoding', 'analyzing', 'saving'];
 
 /** Whether a recognition job is on screen right now — the SAME question the
  *  sessions view asks to decide what to render.
@@ -337,6 +337,8 @@ export async function startReanalyze(ctx: AppContext, session: Analysis, audio?:
     imp.notes = session.notes;
     // Still where the live recording was paused: the file is the same.
     imp.pauses = session.pauses ? [...session.pauses] : [];
+    imp.pauseDurations = session.pauseDurations ? [...session.pauseDurations] : [];
+    if (session.source === 'live' || session.source === 'device') imp.liveDurationS = session.duration;
     // The recording re-run is one already kept: "Keep the recordings" is about
     // new ones, and turned off it must not drop this one. One brought down
     // from Drive for the occasion stays off this device, as it came.

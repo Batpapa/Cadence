@@ -3,7 +3,7 @@ import type { AppContext } from '../../types';
 import { getContext } from '../../store';
 import type { Detection } from '../model';
 import { retargetedHistory } from '../../services/reviewEntries';
-import { detectionReviewId, reviewEntryTs } from '../reviewLink';
+import { detectionReviewId, reviewEntryTs, clockOf } from '../reviewLink';
 import { ClipSessionRef } from './clips';
 
 // Out of sessionUiShared.tsx since 2026-11-26.
@@ -29,8 +29,8 @@ async function retargetReview(
 ): Promise<boolean> {
   const card = cardOfTuneId(ann.tuneId, getContext().user.cards);
   if (!card) return false;
-  const startMs = session.date === null ? NaN : Date.parse(session.date);
-  const legacyTs = Number.isNaN(startMs) || previousEnd === null ? null : reviewEntryTs(startMs, previousEnd);
+  const clock = clockOf(session);
+  const legacyTs = clock === null || previousEnd === null ? null : reviewEntryTs(clock, previousEnd);
   const id = detectionReviewId(session.id, ann.id);
 
   let changed = false;
@@ -53,12 +53,11 @@ export async function repinReviewEntry(
   ann: Detection,
   previous: { start: number; end: number | null },
 ): Promise<boolean> {
-  if (ann.end === null || session.date === null) return false;
-  const startMs = Date.parse(session.date);
-  if (Number.isNaN(startMs)) return false;
+  const clock = clockOf(session);
+  if (ann.end === null || clock === null) return false;
   return retargetReview(ctx, session, ann, previous.end, {
     id: detectionReviewId(session.id, ann.id),
-    ts: reviewEntryTs(startMs, ann.end),
+    ts: reviewEntryTs(clock, ann.end),
   });
 }
 
@@ -72,12 +71,11 @@ export async function absorbReviewEntry(
   absorbedPreviousEnd: number | null,
   survivor: Detection,
 ): Promise<boolean> {
-  if (survivor.end === null || session.date === null) return false;
-  const startMs = Date.parse(session.date);
-  if (Number.isNaN(startMs)) return false;
+  const clock = clockOf(session);
+  if (survivor.end === null || clock === null) return false;
   return retargetReview(ctx, session, absorbed, absorbedPreviousEnd, {
     id: detectionReviewId(session.id, survivor.id),
-    ts: reviewEntryTs(startMs, survivor.end),
+    ts: reviewEntryTs(clock, survivor.end),
   });
 }
 
@@ -104,13 +102,12 @@ export async function repinSessionDate(
   ctx: AppContext,
   /** Only the analysis's identity and its NEW date — an import in progress has
    *  no duration to give yet, and this needs none. */
-  session: { id: string; date: string | null },
+  session: { id: string; date: string | null; pauses?: readonly number[]; pauseDurations?: readonly (number | null)[] },
   anns: readonly Detection[],
   previousDate: string | null,
 ): Promise<boolean> {
-  if (session.date === null || previousDate === null) return false;
-  const from = Date.parse(previousDate), to = Date.parse(session.date);
-  if (Number.isNaN(from) || Number.isNaN(to) || from === to) return false;
+  const from = clockOf({ ...session, date: previousDate }), to = clockOf(session);
+  if (from === null || to === null || from.startMs === to.startMs) return false;
 
   let changed = false;
   await ctx.mutate(s => {

@@ -1,4 +1,4 @@
-import type { EncodedPacket, Input, InputAudioTrack } from 'mediabunny';
+import type { EncodedPacket, EncodedPacketSink, Input, InputAudioTrack } from 'mediabunny';
 import { openAudioInput } from './clipExtract';
 
 // ── Live recordings with holes in their timestamps (2026-12-10) ──────────────
@@ -27,10 +27,10 @@ import { openAudioInput } from './clipExtract';
 // the music packets are the same bytes in the same order, and the file grows
 // by 0.45 % (mostly the Cues). 216 ms for the 26 minutes in desktop Chrome.
 //
-// Applied ONLY at the end of a live recording — its stop, or the recovery of
-// one a crash interrupted (recovery.ts) — and only to a file that has holes
-// (the user's call): nothing here touches an import, a re-analysis or a
-// stored recording. Anything unexpected — another codec, a packet it cannot
+// Applied at the end of a live recording — its stop, or the recovery of one a
+// crash interrupted (recovery.ts) — and to a WebM imported or re-analysed
+// (importSession.ts keepRepaired), and only to a file that has holes: a file
+// without any is never rewritten. Anything unexpected — another codec, a packet it cannot
 // read, a result that fails the checks below — gives null, and the caller keeps
 // the recording exactly as it would have without this module.
 
@@ -110,13 +110,27 @@ function nextTask(): Promise<void> {
   });
 }
 
-async function* paced(packets: AsyncGenerator<EncodedPacket>): AsyncGenerator<EncodedPacket> {
+/** The track's packets in decode order, read one after the other (2026-12-13).
+ *  Not mediabunny's packets() iterator: it queues ahead as many packets as were
+ *  read in the last second and takes each from the front of that array, so a
+ *  fast reader made it quadratic — the repair of 4 hours with holes took 61 s
+ *  on a desktop, a phone's stop minutes (incremental-decoder/calage/stop-bench,
+ *  outside the repo). The same packets in the same order: packets() reads them
+ *  with these very calls. */
+async function* paced(sink: EncodedPacketSink, reached?: (s: number) => void): AsyncGenerator<EncodedPacket> {
   let n = 0;
-  for await (const p of packets) {
+  for (let p = await sink.getFirstPacket(); p; p = await sink.getNextPacket(p)) {
     yield p;
-    if (++n % PACKETS_PER_TASK === 0) await nextTask();
+    if (++n % PACKETS_PER_TASK === 0) {
+      reached?.(p.timestamp);
+      await nextTask();
+    }
   }
 }
+
+/** Where a reading of the recording is, in seconds of it: told at each pause
+ *  (the finishing modal's progress). */
+export type Reached = (s: number) => void;
 
 /** An Opus packet's duration in 48 kHz samples, read from its TOC byte (RFC
  *  6716 §3.1) — 0 when it is not a packet this can read. Never the container's
@@ -205,14 +219,14 @@ async function openOpusWebm(blob: Blob): Promise<Opened | null> {
 /** The holes in a recording's timestamps, from the packets alone — nothing is
  *  decoded (56-115 ms for the 26 minutes above). Null when it is not a WebM
  *  in Opus, or holds a packet whose duration cannot be read. */
-export async function detectGaps(blob: Blob): Promise<GapReport | null> {
+export async function detectGaps(blob: Blob, reached?: Reached): Promise<GapReport | null> {
   const opened = await openOpusWebm(blob);
   if (!opened) return null;
   const mb = await import('mediabunny');
   try {
     let packets = 0, content = 0, first = 0, end = 0, cursor = 0;
     let holes = 0, maxHole = 0, maxOverlap = 0;
-    for await (const p of paced(new mb.EncodedPacketSink(opened.track).packets())) {
+    for await (const p of paced(new mb.EncodedPacketSink(opened.track), reached)) {
       const t = Math.round(p.timestamp * SR);
       const d = opusPacketSamples(p.data);
       if (!d) return null;
@@ -244,13 +258,9 @@ export async function detectGaps(blob: Blob): Promise<GapReport | null> {
 }
 
 /** A hole the repair filled: where it begins on the repaired file's timeline
- *  — the packets' own timestamps, the clock the detections are placed on —
- *  and how long the lost frames put there last, in seconds. What a reading of
- *  the UNREPAIRED recording got wrong inside a stretch is exactly the sum of
- *  these: it cut the stretch by timestamps (its start right), then decoded the
- *  packets back to back, the fills missing. An overlap is not reported: the
- *  repair resolves it as that decoding does, the packet after the previous
- *  one. */
+ *  — the packets' own timestamps — and how long the lost frames put there
+ *  last, in seconds. An overlap is not reported: the repair resolves it as a
+ *  player does, the packet after the previous one. */
 export interface FilledHole { at: number; lengthS: number }
 
 export interface RepairReport {
@@ -258,8 +268,7 @@ export interface RepairReport {
   lostFrames: number;
   /** Seconds of lost frames added. */
   filledS: number;
-  /** Each hole filled, in timeline order (liveSession.ts puts the bounds of
-   *  the tunes over them on the passes again). */
+  /** Each hole filled, in timeline order. */
   holes: FilledHole[];
   /** The repaired file's length, in seconds of its timeline. */
   durationS: number;
@@ -274,7 +283,10 @@ export interface RepairReport {
  *  through a pause would otherwise have the pause filled in — Chrome joins
  *  the two sides of a pause in the file, as liveSession.ts counts on, but this
  *  is checked, not assumed. */
-export async function repairGaps(blob: Blob, opts: { maxEndS?: number } = {}): Promise<{ blob: Blob; report: RepairReport } | null> {
+export async function repairGaps(
+  blob: Blob, opts: { maxEndS?: number; reached?: (s: number, pass: 0 | 1) => void } = {},
+): Promise<{ blob: Blob; report: RepairReport } | null> {
+  const reached = opts.reached;
   const started = performance.now();
   const opened = await openOpusWebm(blob);
   if (!opened) return null;
@@ -289,10 +301,11 @@ export async function repairGaps(blob: Blob, opts: { maxEndS?: number } = {}): P
     new WritableStream({ write: chunk => { bytes.write(chunk.data, chunk.position); } }),
     { chunked: true, chunkSize: PAGE },
   );
+  let output: InstanceType<typeof mb.Output> | null = null;
   try {
     decoderConfig = await opened.track.getDecoderConfig();
     if (!decoderConfig) return null;
-    const output = new mb.Output({ format: new mb.WebMOutputFormat(), target });
+    output = new mb.Output({ format: new mb.WebMOutputFormat(), target });
     const source = new mb.EncodedAudioPacketSource('opus');
     output.addAudioTrack(source);
     await output.start();
@@ -301,7 +314,7 @@ export async function repairGaps(blob: Blob, opts: { maxEndS?: number } = {}): P
       await source.add(new mb.EncodedPacket(data, 'key', at / SR, samples / SR), firstAdd ? { decoderConfig: decoderConfig! } : undefined);
       firstAdd = false;
     };
-    for await (const p of paced(new mb.EncodedPacketSink(opened.track).packets())) {
+    for await (const p of paced(new mb.EncodedPacketSink(opened.track), reached && (s => reached(s, 0)))) {
       const t = Math.round(p.timestamp * SR);
       const d = opusPacketSamples(p.data);
       if (!d) { await output.cancel(); return null; }
@@ -327,12 +340,19 @@ export async function repairGaps(blob: Blob, opts: { maxEndS?: number } = {}): P
     }
     if (music === 0) { await output.cancel(); return null; }
     await output.finalize();
+  } catch (e) {
+    // A cancel thrown from `reached` (importSession.ts), or a read that
+    // failed: the writer let go of, not left started until collected.
+    if (output && output.state !== 'finalized' && output.state !== 'canceled') await output.cancel().catch(() => {});
+    throw e;
   } finally {
     opened.input.dispose();
   }
   if (!decoderConfig) return null;
-  const repaired = bytes.toBlob(blob.type || 'audio/webm');
-  const endS = await checkedEnd(blob, repaired, fills, decoderConfig);
+  // Written as WebM whatever the input was labelled: a recording brought down
+  // from Drive may come as application/octet-stream (importSession.ts).
+  const repaired = bytes.toBlob(/webm/i.test(blob.type) ? blob.type : 'audio/webm');
+  const endS = await checkedEnd(blob, repaired, fills, decoderConfig, reached && (s => reached(s, 1)));
   if (endS === null || (opts.maxEndS !== undefined && endS > opts.maxEndS)) return null;
   return {
     blob: repaired,
@@ -370,7 +390,7 @@ function bytesOf(d: AllowSharedBufferSource | undefined): Uint8Array | null {
  *  An original that ends on bunched packets fails the last one — it then
  *  stays as it was: nothing is placed further than its timestamps say. */
 async function checkedEnd(
-  original: Blob, repaired: Blob, fills: Map<number, number>, config: AudioDecoderConfig,
+  original: Blob, repaired: Blob, fills: Map<number, number>, config: AudioDecoderConfig, reached?: Reached,
 ): Promise<number | null> {
   const mb = await import('mediabunny');
   const a = await openOpusWebm(original);
@@ -382,10 +402,10 @@ async function checkedEnd(
     if (!out || out.sampleRate !== config.sampleRate || out.numberOfChannels !== config.numberOfChannels) return null;
     if (!head !== !outHead || (head && outHead && !sameBytes(head, outHead))) return null;
 
-    const originals = paced(new mb.EncodedPacketSink(a.track).packets());
+    const originals = paced(new mb.EncodedPacketSink(a.track));
     let k = 0, pending = fills.get(0) ?? 0;
     let prevEnd: number | null = null, placed = 0, originalEnd = 0, first = true;
-    for await (const p of paced(new mb.EncodedPacketSink(b.track).packets())) {
+    for await (const p of paced(new mb.EncodedPacketSink(b.track), reached)) {
       const t = Math.round(p.timestamp * SR);
       const d = opusPacketSamples(p.data);
       if (!d) return null;
@@ -422,24 +442,29 @@ async function checkedEnd(
   }
 }
 
+/** How the end of a live recording goes, for the finishing modal: the repair
+ *  begun (holes found), and the share of the step in hand done. */
+export interface RepairProgress { repairing(): void; ratio(r: number): void }
+
 /** The end of a live recording: the file repaired when its timestamps have
  *  holes, or null — no holes, not a WebM in Opus, a check failed, anything
  *  thrown — for the caller to finish it exactly as before. Never throws.
- *  `durationMs`: the recorder's, pauses excluded (see repairGaps).
- *  `onRepaired`: told what was done, the holes filled with it, when a
- *  repaired file is returned — and only then. */
-export async function repairLiveRecording(
-  whole: Blob, durationMs: number, onRepaired?: (report: RepairReport) => void,
-): Promise<Blob | null> {
+ *  `durationMs`: the recorder's, pauses excluded (see repairGaps). */
+export async function repairLiveRecording(whole: Blob, durationMs: number, progress?: RepairProgress): Promise<Blob | null> {
+  const D = Math.max(1, durationMs / 1000);
   try {
-    const gaps = await detectGaps(whole);
+    const gaps = await detectGaps(whole, progress && (s => progress.ratio(s / D)));
     if (!gaps?.hasGaps) return null;
+    progress?.repairing();
     // A second of slack on the recorder's own clock: it starts before the
     // first packet and stops after the last, but the two clocks are not one.
-    const result = await repairGaps(whole, { maxEndS: durationMs / 1000 + 1 });
+    // (The repair reads the recording twice: once to write it, once to check it.)
+    const result = await repairGaps(whole, {
+      maxEndS: durationMs / 1000 + 1,
+      ...(progress ? { reached: (s: number, pass: 0 | 1) => progress.ratio((pass + s / D) / 2) } : {}),
+    });
     console.debug(`[rec] holes: ${gaps.missingS.toFixed(3)} s missing, ${gaps.holes} of 20 ms or more, max ${gaps.maxHoleS.toFixed(3)} s`
       + (result ? ` — repaired: ${result.report.lostFrames} lost frames, ${result.report.durationS.toFixed(3)} s, ${result.report.ms} ms` : ' — not repaired'));
-    if (result) onRepaired?.(result.report);
     return result?.blob ?? null;
   } catch (e) {
     console.debug('[rec] hole repair failed, recording kept as recorded', e);

@@ -28,11 +28,36 @@ export function isAnalysisReviewId(id: string, sessionId: string): boolean {
   return id.startsWith(`${PREFIX}:${sessionId}:`);
 }
 
+/** What dates a recording's seconds (2026-12-13): when it started, and its
+ *  pauses — where they were, in its own seconds (Analysis.pauses), and how
+ *  long each lasted (Analysis.pauseDurations; one not known counts as none). */
+export interface SessionClock { startMs: number; pauses?: readonly number[]; pauseDurations?: readonly (number | null)[] }
+
+/** The clock of an analysis, or of one being made: null without a date. */
+export function clockOf(s: { date: string | null; pauses?: readonly number[]; pauseDurations?: readonly (number | null)[] }): SessionClock | null {
+  if (s.date === null) return null;
+  const startMs = Date.parse(s.date);
+  if (Number.isNaN(startMs)) return null;
+  return { startMs, ...(s.pauses ? { pauses: s.pauses } : {}), ...(s.pauseDurations ? { pauseDurations: s.pauseDurations } : {}) };
+}
+
+/** The wall-clock instant of second `t` of the recording: its start, `t`, and
+ *  every pause before `t` — the recording's seconds leave them out. A `t`
+ *  right on a pause is two instants: its end before the pause, a `start`
+ *  after it (a bound snapped onto the pause's mark, BoundEditor). */
+export function wallMs(clock: SessionClock, t: number, start = false): number {
+  const p = clock.pauses ?? [], d = clock.pauseDurations ?? [];
+  let paused = 0;
+  for (let i = 0; i < p.length; i++) if (p[i]! < t || (start && p[i] === t)) paused += d[i] ?? 0;
+  return clock.startMs + (t + paused) * 1000;
+}
+
 /** Where a detection's rating is filed in time: the wall-clock instant the
- *  tune ended. `endSec` counts from the start of the recording.
+ *  tune ended. `endSec` counts from the start of the recording, pauses left
+ *  out (wallMs puts them back).
  *
  *  This one is not identity but data — it is the review's date, and FSRS
  *  schedules from it — so it follows the detection's end when that moves. */
-export function reviewEntryTs(sessionStartMs: number, endSec: number): number {
-  return sessionStartMs + endSec * 1000;
+export function reviewEntryTs(clock: SessionClock, endSec: number): number {
+  return wallMs(clock, endSec);
 }

@@ -719,7 +719,7 @@ export const analyserAudio = companionAudio({
   mimeType: async (id) => (await loadSessionMeta(id))?.mimeType,
   syncByDefault: (user) => analyserModuleOf(user)?.syncAudioByDefault ?? SYNC_AUDIO_BY_DEFAULT,
   fileName: companionName,
-  keys: { wanted: 'audioUploadsWanted', freed: 'audioFreed', wifiOnly: 'audioUploadWifiOnly' },
+  keys: { wanted: 'audioUploadsWanted', freed: 'audioFreed', wifiOnly: 'audioUploadWifiOnly', replace: 'audioCopiesToReplace' },
   // The recording is now safe off this device, which is what its live backup
   // was waiting for (liveBackup.ts). Lazy for the same reason as storeModule.
   onUploaded: (id) => { void import('./liveBackup').then(m => m.settleLiveBackup(id)); },
@@ -795,6 +795,19 @@ function companionName(sessionId: string, mimeType: string): string {
  *  omitted, the user's standing preference decides (companionAudio.ts's save). */
 export function saveSessionAudio(sessionId: string, audio: Blob, sync?: boolean): Promise<void> {
   return analyserAudio.save(sessionId, audio, sync);
+}
+
+/** This device's copy brought up to date with Drive's when a re-analysis
+ *  elsewhere repaired it (companionAudio's refreshIfStale). */
+export function refreshSessionAudioIfStale(sessionId: string): Promise<void> {
+  return analyserAudio.refreshIfStale(sessionId);
+}
+
+/** The recording's copy on Drive replaced by the one saved here, in the
+ *  background and with the automatic copy's retries (companionAudio's
+ *  replaceCopy). Nothing when it is not on Drive. */
+export function replaceSessionAudioCopy(sessionId: string): Promise<void> {
+  return analyserAudio.replaceCopy(sessionId);
 }
 
 /** Wi-Fi only, for the automatic copy (2026-10-09): this device's. */
@@ -1002,9 +1015,13 @@ export async function collectChunks(recordingId: string): Promise<Blob[]> {
  *  (29 MB an hour at 64 kbit/s). Chunk by chunk, each its own Blob, so that no
  *  second whole copy is ever built: the last Blob only lists them. Everywhere,
  *  Android too — where it only frees the chunks' files sooner — for one path. */
-export async function collectChunkCopies(recordingId: string): Promise<Blob[]> {
+export async function collectChunkCopies(recordingId: string, ratio?: (r: number) => void): Promise<Blob[]> {
   const copies: Blob[] = [];
-  for (const chunk of await collectChunks(recordingId)) copies.push(await ownedCopy(chunk));
+  const chunks = await collectChunks(recordingId);
+  for (const chunk of chunks) {
+    copies.push(await ownedCopy(chunk));
+    ratio?.(copies.length / chunks.length);
+  }
   return copies;
 }
 
@@ -1025,11 +1042,14 @@ export async function collectChunkRecords(recordingId: string, afterSeq = -1): P
 export async function clearChunks(recordingId: string): Promise<void> {
   const d = await localDb();
   const tx = d.transaction(CHUNKS_STORE, 'readwrite');
-  let cursor = await tx.store.openCursor();
-  while (cursor) {
-    if ((cursor.value as { recordingId: string }).recordingId === recordingId) await cursor.delete();
-    cursor = await cursor.continue();
-  }
+  // The keys and the records in two reads (both in key order), the deletes
+  // queued at once: a cursor waiting on each of the ~2900 chunks of 4 hours
+  // took seconds on a desktop (2026-12-13, stop-bench).
+  const [keys, records] = await Promise.all([tx.store.getAllKeys(), tx.store.getAll()]);
+  records.forEach((r, i) => {
+    // (a delete that fails aborts the transaction: tx.done says so, once)
+    if ((r as { recordingId: string }).recordingId === recordingId) tx.store.delete(keys[i]!).catch(() => {});
+  });
   await tx.done;
 }
 

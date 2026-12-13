@@ -1,4 +1,7 @@
+import type { EncodedPacketSink } from 'mediabunny';
 import { Analyzer } from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
+import { withLostSound } from '../audio/timedJoin';
+import { opusPacketSamples } from '../audio/webmGapRepair';
 import { contourToMidi, type FollowResult } from '../scoreFollow';
 import { followScore } from './followScore';
 import { openAudioInput } from '../audio/clipExtract';
@@ -66,6 +69,9 @@ export type ScoreFollowRequest =
      *  alignment's unit): the alignment's tempo search starts from it alone
      *  rather than from every candidate (followScore.ts FOLLOW_DEFAULTS.bpms). */
     bpm?: number;
+    /** Silence where the recording lost sound (decodeSpan): a live
+     *  recording being made, whose detections stand on the wall clock. */
+    lostSound?: true;
     /** What [from, to) gave the engine, kept from an alignment of it: not
      *  decoded nor listened to again — another score on the same stretch
      *  (N3b: an edit aligned anew). No samples are sent then. */
@@ -143,11 +149,34 @@ async function openFor(audio: Blob, keep: string | undefined): Promise<OpenAudio
   return { ...kept.open, owned: false };
 }
 
+/** The Opus packets decoded from `t0` on, `seconds` of them: their timestamps
+ *  and lengths (seconds) — the first from `t0`, which may fall inside it (the
+ *  stretch is cut there). Null when no packet holds `t0` or a length cannot be
+ *  read: the stretch is then left as decoded. */
+async function packetsOf(sink: EncodedPacketSink, t0: number, seconds: number): Promise<Array<{ t: number; d: number }> | null> {
+  let p = await sink.getPacket(t0);
+  const out: Array<{ t: number; d: number }> = [];
+  for (let sum = 0; p && sum < seconds; p = await sink.getNextPacket(p)) {
+    const n = opusPacketSamples(p.data);
+    if (!n) return null;
+    let t = p.timestamp, d = n / 48000;
+    if (out.length === 0) {
+      if (t0 < t - 0.001 || t0 > t + d + 0.001) return null;
+      d = Math.max(0, t + d - t0);
+      t = t0;
+    }
+    out.push({ t, d });
+    sum += d;
+  }
+  return out.length ? out : null;
+}
+
 /** Mono samples of [from, to) of a recording at its own rate — only that
  *  stretch is decoded, however long the recording. Halved (pairs averaged)
  *  until the rate is one the engine takes: a 96 kHz import. Null when the
- *  recording cannot be decoded here. `keep`: see `kept`. */
-async function decodeSpan(audio: Blob, from: number, to: number, onRatio: (r: number) => void, keep?: string): Promise<{ pcm: Float32Array; rate: number } | null> {
+ *  recording cannot be decoded here. `keep`: see `kept`. `lostSound`:
+ *  silence where a live recording lost sound, see below. */
+async function decodeSpan(audio: Blob, from: number, to: number, onRatio: (r: number) => void, keep?: string, lostSound = false): Promise<{ pcm: Float32Array; rate: number } | null> {
   const { mb, input, owned } = await openFor(audio, keep);
   try {
     const track = await input.getPrimaryAudioTrack();
@@ -158,7 +187,7 @@ async function decodeSpan(audio: Blob, from: number, to: number, onRatio: (r: nu
     if (codec && codec.startsWith('pcm-s24')) return null;
     const sink = new mb.AudioSampleSink(track);
     const parts: Float32Array[] = [];
-    let rate = 0, total = 0;
+    let rate = 0, total = 0, first: number | null = null;
     let plane = new Float32Array(0);
     for await (const sample of sink.samples(from, to)) {
       try {
@@ -173,6 +202,7 @@ async function decodeSpan(audio: Blob, from: number, to: number, onRatio: (r: nu
           for (let i = 0; i < frames; i++) mono[i]! += plane[i]! / channels;
         }
         parts.push(mono);
+        first ??= sample.timestamp;
         total += frames;
         onRatio((sample.timestamp - from) / (to - from));
       } finally {
@@ -183,6 +213,15 @@ async function decodeSpan(audio: Blob, from: number, to: number, onRatio: (r: nu
     let pcm = new Float32Array(total);
     let at = 0;
     for (const p of parts) { pcm.set(p, at); at += p.length; }
+    // A live recording's holes, from its packets: silence where sound was lost
+    // (timedJoin.ts) — the decoder gave the stretch end to end. Only when
+    // asked: a live recording being made, its detections on the wall clock
+    // (holes included). An import, a re-analysis, a stored file are read
+    // end to end by the analysis — a repaired one has no hole left.
+    if (lostSound && codec === 'opus' && first !== null) {
+      const packets = await packetsOf(new mb.EncodedPacketSink(track), first, total / rate);
+      if (packets) pcm = withLostSound(pcm, rate, packets);
+    }
     while (rate > RATE_MAX) {
       const half = new Float32Array(pcm.length >> 1);
       for (let i = 0; i < half.length; i++) half[i] = (pcm[2 * i]! + pcm[2 * i + 1]!) / 2;
@@ -413,7 +452,7 @@ ctx.onmessage = (e) => {
       // on the notes already decoded: its samples are for the player only.
       const wanted = msg.samples !== false;
       const decoding = scanned && !wanted ? Promise.resolve(null)
-        : decodeSpan(msg.audio, span.from, span.to, r => progress('decode', r), msg.keep).then((d) => {
+        : decodeSpan(msg.audio, span.from, span.to, r => progress('decode', r), msg.keep, msg.lostSound === true).then((d) => {
           if (d && wanted) {
             const copy = d.pcm.slice();
             ctx.postMessage({ type: 'decoded', pcm: copy, rate: d.rate, from: span.from, to: span.to }, [copy.buffer]);

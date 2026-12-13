@@ -20,9 +20,10 @@ import { FOLLOW_HOP } from '../../transcriptor/src/unified/recipe.ts';
 import { recordSoundLevel, type LevelSource } from './micLevel';
 import type { BoundAligner } from './boundSuggestClient';
 import type { FinishingState } from './ui/finishingModal';
+import { FinishingSteps } from './finishingSteps';
+import type { SessionClock } from './reviewLink';
 import { NoveltyStore, type TempoReading } from './liveTempo';
 import { withTempo, DetectionTempoCache, insideTempo } from './tempoSummary';
-import { detectionOfAlignKey } from './boundSuggest';
 
 // ── Live session orchestrator ─────────────────────────────────────────────────
 // One MediaStream, two parallel consumers:
@@ -107,9 +108,15 @@ export class LiveSession {
   private releaseLock: () => void = () => {};
   private readonly tracker = new DetectionTracker();
   private pauseStartedAt = 0;
+  /** A pause pushed and not yet resumed — from the moment it is pushed, the
+   *  phase only following once the source is suspended: a stop meanwhile
+   *  still owes it its length. */
+  private pauseOpen = false;
   private pausedAccumMs = 0;
-  /** Where the recording was paused, in its own seconds (Analysis.pauses). */
+  /** Where the recording was paused, in its own seconds (Analysis.pauses), and
+   *  how long each pause lasted, wall clock (Analysis.pauseDurations). */
   private readonly pauses: number[] = [];
+  private readonly pauseDurations: (number | null)[] = [];
   /** Raw per-window results with a wall-clock cross-reference — doubles as
    *  (a) a diagnostic dump for comparing the worker's sample-counted clock
    *  (tWindowStart/End) against real elapsed time during a LIVE recording,
@@ -137,6 +144,11 @@ export class LiveSession {
 
   readonly sessionId = crypto.randomUUID();
   startedAt = 0;
+  /** What dates this recording's seconds (reviewLink.ts): its start and the
+   *  pauses so far. Undefined until it has started. */
+  get clock(): SessionClock | undefined {
+    return this.startedAt ? { startMs: this.startedAt, pauses: this.pauses, pauseDurations: this.pauseDurations } : undefined;
+  }
   /** Editable during recording (renderLive title input) — same field `stop()` persists under. */
   name = '';
   /** The settings' name template, read when the recording starts with the
@@ -275,6 +287,7 @@ export class LiveSession {
       // the user's word, applied again to the replayed detections.
       confirmations: this.tracker.snapshot(),
       ...(this.pauses.length ? { pauses: [...this.pauses] } : {}),
+      ...(this.pauseDurations.length ? { pauseDurations: Array.from(this.pauseDurations, d => d ?? null) } : {}),
       ...(this.keepAudio ? {} : { discardAudio: true as const }),
     };
     void saveSessionMeta(session).catch(() => { /* best-effort — stop() still writes the final copy */ });
@@ -414,7 +427,7 @@ export class LiveSession {
   private followRatings(): void {
     const settled = this.tracker.takeSettled();
     if (settled.length === 0 || !this.startedAt) return;
-    const session = { id: this.sessionId, date: new Date(this.startedAt).toISOString() };
+    const session = { id: this.sessionId, date: new Date(this.startedAt).toISOString(), pauses: this.pauses, pauseDurations: this.pauseDurations };
     void import('./ratingFollow').then(m => m.repinSettledRatings(session, settled)).catch(() => { /* best-effort */ });
   }
 
@@ -540,7 +553,14 @@ export class LiveSession {
     this.pauses.push(this.getElapsedMs() / 1000);
     // Stamped before the await: a system cut is dated from when it was seen.
     this.pauseStartedAt = Date.now();
-    await this.source.suspend(auto);
+    this.pauseOpen = true;
+    try {
+      await this.source.suspend(auto);
+    } catch (e) {
+      // not paused after all: its length is never read (Analysis.pauseDurations)
+      this.pauseOpen = false;
+      throw e;
+    }
     this.setAutoPaused(auto);
     this.setPhase('paused');
     void refreshLiveForeground();
@@ -591,6 +611,10 @@ export class LiveSession {
     }
     this.recorder?.resume();
     this.pausedAccumMs += Date.now() - this.pauseStartedAt;
+    // at its own pause's index: a pause that never got its length (a suspend
+    // that threw) leaves a hole, never shifts the later ones
+    this.pauseDurations[this.pauses.length - 1] = (Date.now() - this.pauseStartedAt) / 1000;
+    this.pauseOpen = false;
     this.setAutoPaused(false);
     this.setPhase('recording');
     void refreshLiveForeground();
@@ -600,34 +624,37 @@ export class LiveSession {
   /** Stops everything and persists the session (audio + annotations). */
   async stop(): Promise<Analysis> {
     this.finishingFrom = this.aligner?.endedSoFar() ?? 0;
+    // stopped while paused, or while pausing: that pause lasted until now
+    if (this.pauseOpen) {
+      this.pauseDurations[this.pauses.length - 1] = (Date.now() - this.pauseStartedAt) / 1000;
+      this.pauseOpen = false;
+    }
+    // Each step shown as it goes (finishingSteps.ts): the repair, Drive's step
+    // and a step that does not happen are put in or taken out as they come.
+    // The recognition finished first, its last bounds with it, then the file
+    // (2026-12-13, the user's order).
+    const steps = this.steps = new FinishingSteps(
+      ['last', ...(this.keepAudio ? ['check' as const, 'write' as const] : []), 'save'],
+      () => this.reportFinishing(),
+    );
     this.setPhase('stopping');
-    this.reportFinishing();
+    steps.begin('last');
     try {
-      const fileResult = await this.recorder!.stop();
-      // The file from here on; the chunks stay in the database, the only
-      // copy, until it is written (below).
-      this.aligner?.setAudio(async () => fileResult.blob);
-      // Its holes filled (webmGapRepair.ts): the tunes over enough of them
-      // are put on their passes again, on the repaired file, before anything
-      // else the aligner has waiting — the bounds read in the chunks slid by
-      // what was missing inside each. Then, as always, the tunes still to do.
-      // No holes, nothing redone (2026-12-10, the user's plan).
-      const redone = fileResult.holes?.length ? this.tracker.toRealign(fileResult.holes) : [];
-      if (redone.length) this.aligner?.redo(redone);
-      this.reportFinishing();
+      const recorded = await this.recorder!.stop();
       const { events, tFinal } = await this.recognition!.stop();
       this.applyEvents(events, true);
       // The last tunes, finalized only now: a second or two each. Waited for
-      // to the last, however long (2026-12-11, the user): the modal shows
-      // how it goes, and its buttons let a tune go, or all of them — a bound
-      // not refined is only a bound left as the recognition put it (the
-      // bound editor refines it on opening).
-      this.reportFinishing();
+      // to the last (2026-12-11, the user): the modal shows how it goes.
+      // Nothing to skip since 2026-12-13 (the user: the bounds are put on
+      // their passes fast enough now). Read in the chunks, as all along the
+      // recording: decoded with silence where packets were lost (timedJoin.ts),
+      // their bounds are on the recognition's timeline, holes or not — the
+      // file's repair, below, moves none of them.
       await this.aligner?.drain();
       this.reportFinishing();
       const dominated = this.tracker.dominated();
       if (dominated.length > 0) {
-        const ref = { id: this.sessionId, date: new Date(this.startedAt).toISOString() };
+        const ref = { id: this.sessionId, date: new Date(this.startedAt).toISOString(), pauses: this.pauses, pauseDurations: this.pauseDurations };
         void import('./ratingFollow').then(m => m.settleDominatedRatings(ref, dominated)).catch(() => { /* best-effort */ });
       }
 
@@ -650,17 +677,24 @@ export class LiveSession {
         // recording, and it wins.
         name: this.name || generatedSessionName(source, date, this.nameTemplate),
         date,
-        duration: Math.max(tFinal, fileResult.durationMs / 1000),
-        mimeType: fileResult.mimeType,
+        duration: Math.max(tFinal, recorded.durationMs / 1000),
+        mimeType: recorded.mimeType,
         source,
         // Each tune's tempo. A crash recovery has no readings, and saves none.
         annotations: withTempo(this.getDetections(), this.novelty),
         ...withSets(this.tracker.finalSets(() => crypto.randomUUID())),
         ...(this.pauses.length ? { pauses: [...this.pauses] } : {}),
+        ...(this.pauseDurations.length ? { pauseDurations: Array.from(this.pauseDurations, d => d ?? null) } : {}),
       };
-      // Not kept: the chunks went with the recorder, and the file goes with
-      // this function — the bounds above were put on the passes from it.
-      if (this.keepAudio) await saveSessionAudio(session.id, fileResult.blob);
+      // Not kept: no file is made at all (the bounds were put on the passes
+      // from the chunks), and the chunks go below.
+      if (this.keepAudio) {
+        // the file made only now, kept: its holes filled, or its chunks copied
+        steps.begin('check');
+        const file = await this.recorder!.file({ step: key => steps.begin(key), ratio: r => steps.progress(r) });
+        steps.begin('write');
+        await saveSessionAudio(session.id, file);
+      }
       // Only now, the recording written: anything that failed before — the
       // write refused, the tab killed after hours — left the draft AND its
       // chunks, and recovery rebuilds the sound from them. Cleared earlier, it
@@ -674,10 +708,17 @@ export class LiveSession {
       // silently and the session lands on top of it; saved first, the two
       // diverged and the conflict modal made the user give up one or the other
       // (2026-10-06). Bounded: the session is saved regardless.
+      let saving = false;
       await Promise.race([
-        import('../services/driveService').then(m => m.refreshFromDrive()),
+        import('../services/driveService').then(m => {
+          // (the module in after the time allowed: the save has begun)
+          if (m.isDriveConnected() && !saving) steps.begin('drive');
+          return m.refreshFromDrive();
+        }),
         new Promise(resolve => setTimeout(resolve, REFRESH_BEFORE_SAVE_MAX_MS)),
       ]).catch(() => { /* best-effort */ });
+      saving = true;
+      steps.begin('save');
       await saveSessionMeta(session);
       // A cleanly-stopped session no longer needs its crash-recovery replay
       // source — drop it rather than keeping a growing raw-windows dump
@@ -686,6 +727,7 @@ export class LiveSession {
       // Its Drive backup, if one was sent, goes once the recording is safe —
       // possibly not yet, while the audio upload is still on its way.
       void import('./liveBackup').then(m => m.settleLiveBackup(session.id));
+      steps.end();
 
       this.setPhase('done');
       return session;
@@ -758,29 +800,21 @@ export class LiveSession {
   private finishingFrom = 0;
   /** Cleaned up: nothing more to say of the end (cleanup). */
   private finishingOver = false;
+  /** The steps of the stop (stop()). */
+  private steps: FinishingSteps | null = null;
 
   /** While stopping, so the screen hears of it (finishingModal). */
   private reportFinishing(): void {
-    if (this.phase !== 'stopping' || this.finishingOver) return;
+    if (this.phase !== 'stopping' || this.finishingOver || !this.steps) return;
     const at = this.aligner?.standing(this.finishingFrom) ?? null;
     this.cb.onFinishing?.({
+      steps: this.steps.view(),
       aligning: at && {
         index: at.index,
         total: at.total,
         ratio: at.ratio,
-        tune: detectionOfAlignKey(this.getDetections(), at.job.key) ?? null,
-        skip: () => this.aligner?.skip(at.job.key),
-        skipAll: () => this.skipAllBounds(),
       },
     });
-  }
-
-  /** « Tout passer » at the end: the tunes not yet put on their passes keep
-   *  the recognition's bounds, and the recording is saved now. */
-  private skipAllBounds(): void {
-    this.alignerOff = true;
-    this.aligner?.dispose();
-    this.reportFinishing();
   }
 
   private startAligner(): void {
@@ -804,6 +838,8 @@ export class LiveSession {
         // each tune's tempo, measured on the novelty heard so far: the
         // alignment's tempo search starts from it (boundSuggestClient.ts)
         span => insideTempo(span, this.novelty)?.rate ?? null,
+        // its chunks hold the holes the detections, on the wall clock, count
+        true,
       );
       this.aligner.offer(this.tracker.toAlign());
     }).catch(() => { /* not loaded: the bounds stay the recogniser's */ });

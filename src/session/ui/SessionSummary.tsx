@@ -16,7 +16,7 @@ import { signal, type Signal } from '@preact/signals';
 import {
   deleteSession, loadSessionAudio, mutateAnalysis, analysisWithDefaults, forgetSessionAudio,
   uploadSessionAudio, unsyncSessionAudio, fetchSyncedAudio, autoUploadState,
-  audioDownloadProgress, audioArrivals, downloadSyncedAudioOnce, keepSyncedAudioHere,
+  audioDownloadProgress, audioArrivals, downloadSyncedAudioOnce, keepSyncedAudioHere, refreshSessionAudioIfStale,
 } from '../db';
 import { isDriveConnected } from '../../services/driveService';
 import { isDriveAuthFailure } from '../../services/driveAuthFailure';
@@ -39,6 +39,7 @@ import { audioExtension } from '../../services/zip';
 import { fmtLongTime, TitleRow, DateRow, NotOnDriveBtn, driveAudioStateOf, type DriveAudioState } from './sessionUiShared';
 import { ClipControls, recutAttachedClip } from './clips';
 import { repinReviewEntry, absorbReviewEntry, dropReviewEntry, repinSessionDate } from './reviewRetarget';
+import { clockOf } from '../reviewLink';
 import { AnalysisNav } from './AnalysisNav';
 import { AnalysisFolderPicker } from './AnalysisFolderPicker';
 import { showBoundEditor, type TwinEdit } from './BoundEditor';
@@ -401,7 +402,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       if (!sameTunesets(a.tunesets, after)) a.tunesets = after;
     });
     const now_ = current();
-    const startMs = now_.date === null ? NaN : Date.parse(now_.date);
+    const clock = clockOf(now_);
     let blob: Blob | undefined | null = null;
     for (const r of after) {
       const was = setsBefore.get(r.id);
@@ -410,9 +411,9 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       if (Math.abs(was.span.start - now.span.start) < 0.001 && Math.abs(was.span.end - now.span.end) < 0.001) continue;
       const setCard = setCardFor(now.tuneIds, getContext().user.cards);
       if (!setCard) continue;
-      if (!Number.isNaN(startMs)) {
+      if (clock !== null) {
         await repinSetReview(ctx, setCard.id, setReviewId(session.id, r.id),
-          { startMs, end: was.span.end }, { startMs, end: now.span.end }).catch(() => false);
+          { clock, end: was.span.end }, { clock, end: now.span.end }).catch(() => false);
       }
       if (blob === null) blob = await loadSessionAudio(session.id).catch(() => undefined);
       if (blob) await recutSetClip(ctx, now_, setCard.id, was.span, now.span, blob).catch(() => false);
@@ -431,7 +432,8 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   // object URL whenever it's replaced (forgotten) or on unmount.
   useEffect(() => {
     let cancelled = false;
-    void loadSessionAudio(session.id).then(async blob => {
+    // the copy here first brought up to date, if another device repaired it
+    void refreshSessionAudioIfStale(session.id).catch(() => {}).then(() => loadSessionAudio(session.id)).then(async blob => {
       if (cancelled || !blob) return;
       const why = await unreadableAudio(blob);
       if (cancelled) return;
@@ -1054,7 +1056,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     playing: sounds(ann.id, { start: ann.start, end: ann.end ?? session.duration }),
     playFromDrive: !playUrl && !!synced,
     playLoadingId: playUrl ? null : drivePlayer.loadingId,
-    sessionStartMs: session.date === null ? undefined : Date.parse(session.date),
+    clock: clockOf(session) ?? undefined,
     sessionId: session.id,
     onOpenCard: (cardId) => onOpenCard(cardId, detKey(ann.id)),
     onCardAdded: bump,
@@ -1376,7 +1378,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       fromKey: setKey(chain),
       getPinnedDeckIds: () => deckPins('analyser'),
       onChanged: bump,
-      sessionStartMs: session.date === null ? undefined : Date.parse(session.date),
+      clock: clockOf(session) ?? undefined,
       onToggleLike: (r) => editSet(r.id, s => { if (s.liked) delete s.liked; else s.liked = true; }),
       onEditNotes: (r, notes) => editSet(r.id, s => { if (notes.trim()) s.notes = notes; else delete s.notes; }),
       showNotes: cardNotes,
@@ -1589,15 +1591,14 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
             const now_ = current();
             await repinSessionDate(ctx, now_, now_.annotations, previousDate);
             // The sets' ratings are filed the same way, so they move too.
-            if (date === null || previousDate === null) return;
-            const from = Date.parse(previousDate), to = Date.parse(date);
-            if (Number.isNaN(from) || Number.isNaN(to)) return;
+            const from = clockOf({ ...now_, date: previousDate }), to = clockOf(now_);
+            if (from === null || to === null) return;
             for (const r of now_.tunesets ?? []) {
               const now = setNow(r.detectionIds, now_);
               const setCard = now ? setCardFor(now.tuneIds, getContext().user.cards) : undefined;
               if (!now || !setCard) continue;
               await repinSetReview(ctx, setCard.id, setReviewId(session.id, r.id),
-                { startMs: from, end: now.span.end }, { startMs: to, end: now.span.end });
+                { clock: from, end: now.span.end }, { clock: to, end: now.span.end });
             }
           })();
         }}

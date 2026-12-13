@@ -17,7 +17,7 @@ import { fmtLongTime } from './sessionUiShared';
 import { tuneName } from './tuneNames';
 import type { ClipSessionRef } from './clips';
 import { SetClipControls, TunesetDeckButton, setReviewId } from './tunesetShared';
-import { reviewEntryTs } from '../reviewLink';
+import { reviewEntryTs, type SessionClock } from '../reviewLink';
 import { TUNESET_NAME_SEPARATOR } from '../../services/stateNormalise';
 import { withChains, type ListAnn, type ListChain, type ListGap } from './timelineModel';
 import { FeedSilence, setRows, withCutMark, type SetOpens } from './setBreaks';
@@ -49,8 +49,8 @@ export interface TunesetCardOptions {
   /** Its note shown on the card, under its header (NotesShown) — the
    *  analyser's "Show notes in the analysis", but in the Simple view. */
   showNotes?: boolean;
-  /** Unix ms of the session's t=0 — what a rating is filed against. */
-  sessionStartMs?: number;
+  /** What dates the session's seconds — what a rating is filed against. */
+  clock?: SessionClock;
   /** Where the clip controls go — absent on the feeds, which have none. */
   clip?: { audioAvailable: boolean; getAudio: () => Promise<Blob | undefined> };
   /** The span line and its clip controls. Default true; the analysis's simple
@@ -145,7 +145,7 @@ export function TunesetDetectionCard({ chain, opts, children }: {
   const rank = opts.position && <span class="tabular-nums">{opts.position.at}/{opts.position.of}</span>;
 
   const reviewId = opts.record ? setReviewId(opts.session.id, opts.record.id) : null;
-  const reviewTs = opts.sessionStartMs !== undefined && !open ? reviewEntryTs(opts.sessionStartMs, span.end) : null;
+  const reviewTs = opts.clock !== undefined && !open ? reviewEntryTs(opts.clock, span.end) : null;
   const showReview = !!setCard && !!reviewId && tracked && (reviewTs !== null || !!ratingOf(setCard.id, reviewId, reviewTs));
 
   return (

@@ -3,7 +3,7 @@ import { createFileSource } from './audio/sources';
 import type { PcmSource } from './audio/sources';
 import { RecognitionClient } from './recognitionClient';
 import { describeFailure } from '../services/networkRequest';
-import { saveSessionMeta, saveSessionAudio } from './db';
+import { saveSessionMeta, saveSessionAudio, replaceSessionAudioCopy, isSessionAudioSynced } from './db';
 import { keepRecordings } from './keepRecordings';
 import { ANALYSIS_SAMPLE_RATE, HOP_S_IMPORT, IMPORT_MIN_S } from './sessionConfig';
 import { FOLLOW_HOP } from '../../transcriptor/src/unified/recipe.ts';
@@ -13,9 +13,10 @@ import { DetectionTracker } from './detectionState';
 import type { IndexProgress } from './recognition/indexStore';
 import type { BoundAligner } from './boundSuggestClient';
 import type { FinishingState } from './ui/finishingModal';
+import { FinishingSteps } from './finishingSteps';
+import { clockOf, type SessionClock } from './reviewLink';
 import { NoveltyStore, type TempoReading } from './liveTempo';
 import { withTempo, DetectionTempoCache, insideTempo } from './tempoSummary';
-import { detectionOfAlignKey } from './boundSuggest';
 
 // ── Import session orchestrator ───────────────────────────────────────────────
 // Turns a user-provided audio file into a full Cadence session: the original
@@ -23,7 +24,7 @@ import { detectionOfAlignKey } from './boundSuggest';
 // pipeline runs over the decoded PCM faster than real time, through the exact
 // same worker path as live capture.
 
-export type ImportPhase = 'idle' | 'initializing' | 'decoding' | 'analyzing' | 'extracting' | 'saving' | 'done' | 'cancelled' | 'error';
+export type ImportPhase = 'idle' | 'initializing' | 'extracting' | 'checking' | 'repairing' | 'decoding' | 'analyzing' | 'saving' | 'done' | 'cancelled' | 'error';
 
 // ── ETA estimation ─────────────────────────────────────────────────────────
 // Pure helpers (exported for unit testing) backing onWindow()'s progress
@@ -83,6 +84,8 @@ export interface ImportSessionCallbacks {
   /** 0 → 1 while a video's audio is being copied out of it (phase
    *  'extracting'). Never called for a file that keeps its own bytes. */
   onExtractProgress?: (ratio: number) => void;
+  /** 0 → 1 while a WebM with holes is being repaired (phase 'repairing'). */
+  onRepairProgress?: (ratio: number) => void;
   /** The file to play from now on — a video's extracted audio, which the
    *  browser can open where the video itself could not. Fires once, before the
    *  analysis starts, and only when a file was actually replaced. */
@@ -149,6 +152,17 @@ export class ImportSession {
    *  carried over by save() and heeded when bounds are put on the passes.
    *  Empty for a fresh import: a file has none anyone knows of. */
   pauses: number[] = [];
+  /** How long those pauses lasted (Analysis.pauseDurations), carried over the same way. */
+  pauseDurations: (number | null)[] = [];
+  /** A live recording re-analysed: its length (Analysis.duration), which the
+   *  repair of its holes must not run past (keepRepaired). Null otherwise. */
+  liveDurationS: number | null = null;
+
+  /** What dates the analysis's seconds (reviewLink.ts): the date given, and the
+   *  pauses of the live recording being re-analyzed. */
+  get clock(): SessionClock | undefined {
+    return clockOf({ date: this.dateOverride, pauses: this.pauses, pauseDurations: this.pauseDurations }) ?? undefined;
+  }
   /** Whether save() stores the file: "Keep the recordings" when the import
    *  began (keepRecordings.ts). A re-analysis sets it back on — it re-runs a
    *  recording already kept, and is no new one. */
@@ -239,6 +253,12 @@ export class ImportSession {
         this.setPhase('cancelled');
         return null;
       }
+      // And a WebM with holes repaired, before anything reads it either.
+      await this.keepRepaired();
+      if (this.cancelRequested) {
+        this.setPhase('cancelled');
+        return null;
+      }
 
       this.setPhase('decoding');
       this.source = await createFileSource(this.playbackFile);
@@ -270,16 +290,18 @@ export class ImportSession {
 
       this.applyEvents(events, true);
       // The last detections, finalized only now: a second or two each.
-      // Waited for to the last, however long (2026-12-11, the user): the
-      // modal shows how it goes, and its buttons let a tune go, or all of
-      // them — a bound not refined is only a bound left as the recognition
-      // put it (the bound editor refines it on opening).
+      // Waited for to the last (2026-12-11, the user): the modal shows how it
+      // goes. Nothing to skip since 2026-12-13 (the user: the bounds are put
+      // on their passes fast enough now).
       this.finishingFrom = this.aligner?.endedSoFar() ?? 0;
       this.finishing = true;
-      this.reportFinishing();
+      const steps = this.steps = new FinishingSteps(['last', 'save'], () => this.reportFinishing());
+      steps.begin('last');
       await this.aligner?.drain();
-      this.reportFinishing();
-      return await this.save();
+      steps.begin('save');
+      const saved = await this.save();
+      steps.end();
+      return saved;
     } catch (err) {
       this.setPhase('error');
       // The network in its words (2026-12-06); anything else as before.
@@ -301,28 +323,20 @@ export class ImportSession {
   /** The aligner's count of jobs done when the end began: its tunes are
    *  counted from there (finishingModal's "tune i of n"). */
   private finishingFrom = 0;
+  /** The steps of the end (finishingSteps.ts). */
+  private steps: FinishingSteps | null = null;
 
   private reportFinishing(): void {
-    if (!this.finishing) return;
+    if (!this.finishing || !this.steps) return;
     const at = this.aligner?.standing(this.finishingFrom) ?? null;
     this.cb.onFinishing?.({
+      steps: this.steps.view(),
       aligning: at && {
         index: at.index,
         total: at.total,
         ratio: at.ratio,
-        tune: detectionOfAlignKey(this.getDetections(), at.job.key) ?? null,
-        skip: () => this.aligner?.skip(at.job.key),
-        skipAll: () => this.skipAllBounds(),
       },
     });
-  }
-
-  /** « Tout passer » at the end: the tunes not yet put on their passes keep
-   *  the recognition's bounds, and the analysis is saved now. */
-  private skipAllBounds(): void {
-    this.alignerOff = true;
-    this.aligner?.dispose();
-    this.reportFinishing();
   }
 
   /** The bounds put on the tunes' passes as the analysis
@@ -414,7 +428,7 @@ export class ImportSession {
     const settled = this.tracker.takeSettled();
     const dominated = final ? this.tracker.dominated() : [];
     if (this.dateOverride !== null && (settled.length > 0 || dominated.length > 0)) {
-      const ref = { id: this.sessionId, date: this.dateOverride };
+      const ref = { id: this.sessionId, date: this.dateOverride, pauses: this.pauses, pauseDurations: this.pauseDurations };
       void import('./ratingFollow').then(async m => {
         await m.repinSettledRatings(ref, settled);
         await m.settleDominatedRatings(ref, dominated);
@@ -514,6 +528,55 @@ export class ImportSession {
     this.cb.onPlaybackFile?.(this.playbackFile);
   }
 
+  /** A WebM whose packets' timestamps have holes — a live recording of a
+   *  device that could not keep up, made before the stop repaired them
+   *  (2026-12-10), or one from elsewhere — repaired before anything reads it
+   *  (2026-12-13, the user: « on garantit toujours avoir un audio sain »): the
+   *  analysis, the bounds, the playback and what is stored, all on the
+   *  repaired file. A re-analysis too, which replaces the recording kept with
+   *  it. Any other file is told apart from its header at once; a WebM without
+   *  holes costs a read of its packets' headers (~1 s for 4 hours on a
+   *  desktop); a repair not sure of itself leaves the file as it is. */
+  private repaired = false;
+
+  private async keepRepaired(): Promise<void> {
+    const file = this.playbackFile;
+    // By its first bytes (EBML), never its name or type: a re-analysis hands
+    // over a File named after the analysis, typed as Drive answered — maybe
+    // application/octet-stream. Anything else than a WebM in Opus is left to
+    // openOpusWebm, which reads the header only.
+    const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    if (head[0] !== 0x1a || head[1] !== 0x45 || head[2] !== 0xdf || head[3] !== 0xa3) return;
+    this.setPhase('checking');
+    // A cancel stops the reading at its next pause (a thrown error, below).
+    const stopIfCancelled = () => { if (this.cancelRequested) throw new Error('cancelled'); };
+    try {
+      const { detectGaps, repairGaps } = await import('./audio/webmGapRepair');
+      const gaps = await detectGaps(file, stopIfCancelled);
+      if (!gaps?.hasGaps || this.cancelRequested) return;
+      this.setPhase('repairing');
+      const span = Math.max(1, gaps.spanS);
+      const repaired = await repairGaps(file, {
+        // A live recording re-analysed is held to its own length, as at its
+        // stop (webmGapRepair.ts maxEndS): timestamps that ran on through a
+        // pause are not a hole to fill. A file imported has no such length:
+        // the one it was analysed at read its holes end to end.
+        ...(this.liveDurationS !== null ? { maxEndS: this.liveDurationS + 1 } : {}),
+        reached: (s, pass) => { stopIfCancelled(); this.cb.onRepairProgress?.(Math.min(1, (pass + s / span) / 2)); },
+      });
+      console.debug(`[import] holes: ${gaps.missingS.toFixed(3)} s missing${repaired ? `, repaired (${repaired.report.lostFrames} lost frames)` : ', not repaired'}`);
+      if (!repaired) return;
+      this.repaired = true;
+      // the repair's type, a WebM's always: what is stored and sent goes by it
+      this.audioFile = new File([repaired.blob], file.name, { type: repaired.blob.type });
+      this.cb.onPlaybackFile?.(this.playbackFile);
+    } catch (e) {
+      // anything the reading of the file could not do, or a cancel: the file
+      // goes on as it is (start() then sees the cancel)
+      if (!this.cancelRequested) console.debug('[import] the holes could not be looked for or repaired, file kept as it is', e);
+    }
+  }
+
   private async audioOnly(): Promise<{ blob: Blob; extension: string } | null> {
     let announced = false;
     const announce = () => {
@@ -592,12 +655,30 @@ export class ImportSession {
       ...withSets(this.tracker.finalSets(() => crypto.randomUUID())),
       ...(this.notes ? { notes: this.notes } : {}),
       ...(this.pauses.length ? { pauses: [...this.pauses] } : {}),
+      ...(this.pauseDurations.length ? { pauseDurations: [...this.pauseDurations] } : {}),
     };
     // A video's picture is dropped before anything is stored — see
     // extractAudioOnly for what is and is not allowed to happen to the file.
     // Everything else is stored untouched: no webm duration bug, native
     // seeking, and the exact bytes that were analysed.
-    if (this.keepAudio) await saveSessionAudio(session.id, this.playbackFile);
+    //
+    // A re-analysis that had to repair the recording replaces it everywhere
+    // (2026-12-13, the user: « si l'audio a dû être réparé, il faut sauvegarder
+    // l'audio et l'écraser »): kept here, even when it was only brought down
+    // from Drive for the occasion, and its copy on Drive replaced — the
+    // analysis now times the repaired one, which another device must play. A
+    // new import keeps to "Keep the recordings", repaired or not.
+    // Here first, then Drive's copy replaced — the new file up before the old
+    // one goes: whatever fails, the recording is still somewhere, the repaired
+    // one here and the old one on Drive until the new one is there.
+    // Not on Drive yet: saved as any other, the user's standing choice deciding.
+    if (this.repaired && this.sourceOverride !== null) {
+      const onDrive = await isSessionAudioSynced(session.id);
+      await saveSessionAudio(session.id, this.playbackFile, onDrive ? false : undefined);
+      if (onDrive) await replaceSessionAudioCopy(session.id).catch(() => { /* retried by the automatic copy */ });
+    } else if (this.keepAudio) {
+      await saveSessionAudio(session.id, this.playbackFile);
+    }
     await saveSessionMeta(session);
     this.setPhase('done');
     return session;

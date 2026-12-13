@@ -302,15 +302,6 @@ export function alignKey(d: { settingId: string; start: number; end: number | nu
   return `${d.settingId}|${d.start.toFixed(3)}|${d.end === null ? '-' : d.end.toFixed(3)}`;
 }
 
-/** The shown detection `key` was asked for: by its decoder's bounds — those
- *  `detected` keeps once it is answered. Undefined when the decoder has
- *  revised it since. For naming the tune being worked out (finishingModal). */
-export function detectionOfAlignKey<D extends { settingId: string; start: number; end: number | null; detected?: { start: number; end: number } }>(
-  dets: readonly D[], key: string,
-): D | undefined {
-  return dets.find(d => alignKey(d.detected ? { settingId: d.settingId, ...d.detected } : d) === key);
-}
-
 /** A detection as alignedBounds sees it, in playing order. `end`: where it
  *  ends as far as is known. `suggestion`: its suggested bounds — undefined
  *  while not worked out, and then it does not move. */

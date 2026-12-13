@@ -132,9 +132,9 @@ function runFollowWorker<T>(
   kept?: FollowWorker,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
-    // Stopped before it began — a bound alignment skipped while its score was
-    // being drawn (finishingModal): nothing to start, and the abort below
-    // would never come to stop it.
+    // Stopped before it began — a bound alignment let go while its score was
+    // being drawn (the aligner disposed): nothing to start, and the abort
+    // below would never come to stop it.
     if (signal?.aborted) return;
     const worker = kept ? kept.take() : newFollowWorker();
     const stop = () => { if (kept) kept.dispose(); else worker.terminate(); };
@@ -259,10 +259,12 @@ export function followSpan(
   /** The stretch's measured tempo, crotchets a minute: the tempo search's
    *  one candidate (the worker's request). */
   bpm?: number,
+  /** Silence where a live recording lost sound (the worker's request). */
+  lostSound = false,
 ): Promise<SessionFollow | FollowFailure> {
   const request: ScoreFollowRequest = {
     type: 'follow', audio, score, settingId, from, to, samples: false,
-    ...(kept ? { keep: kept.key } : {}), ...(bpm ? { bpm } : {}),
+    ...(kept ? { keep: kept.key } : {}), ...(bpm ? { bpm } : {}), ...(lostSound ? { lostSound: true as const } : {}),
   };
   const ratio = overallRatio();
   return runFollowWorker<SessionFollow | FollowFailure>(request, signal, (msg, end) => {

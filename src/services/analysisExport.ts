@@ -9,6 +9,7 @@ import { safeFileName } from './attachmentNames';
 import { theSessionNumberOf } from '../session/recognition/indexedId';
 import { titleOrUnnamed } from '../session/unnamedTune';
 import { certaintyOf, certaintyPercent } from '../session/recognition/certainty';
+import { clockOf, wallMs } from '../session/reviewLink';
 
 // ── Read-only exports of an analysis ─────────────────────────────────────────
 // The .cds package (sessionShareService.ts) exists to travel BACK into Cadence:
@@ -42,6 +43,17 @@ function localDate(iso: string, seconds = false): string {
   if (!seconds) return toDateStr(d);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${toDateStr(d)} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/** The wall-clock instant of second `t` of the recording, as localDate prints
+ *  it to the second — the date always (2026-12-13, the user: an analysis may
+ *  run over midnight, a pause over a night) — or null without a date. The
+ *  recording's seconds leave its pauses out; this puts back those before `t`
+ *  (reviewLink.ts wallMs). A file imported is taken to have had none: a pause
+ *  its recorder joined leaves no trace (the user's known limit). */
+function absoluteOf(session: Analysis): ((t: number, start?: boolean) => string) | null {
+  const clock = clockOf(session);
+  return clock ? (t: number, start = false) => localDate(new Date(wallMs(clock, t, start)).toISOString(), true) : null;
 }
 
 function safeName(session: Analysis): string {
@@ -91,9 +103,17 @@ function breaksBefore(dets: Detection[], session: Analysis): boolean[] {
  *  went that day (the user: « cette information ne sert pas vraiment »). */
 function analysisFacts(session: Analysis): Array<[label: string, value: string]> {
   const notes = session.notes?.trim();
+  // Where the recording was paused, and for how long (2026-12-13): why the
+  // absolute times jump there. A length not known (an analysis from before
+  // they were kept, a crash) says so.
+  const pauses = (session.pauses ?? []).map((p, i) => {
+    const d = session.pauseDurations?.[i];
+    return `${hms(p)} (${d == null ? 'length unknown' : `lasted ${hms(d)}`})`;
+  });
   return [
     ['Date', session.date ? localDate(session.date, true) : 'undefined'],
     ['Duration', hms(session.duration)],
+    ...(pauses.length ? [['Pauses', pauses.join(', ')] as [string, string]] : []),
     ...(notes ? [['Notes', notes] as [string, string]] : []),
   ];
 }
@@ -142,6 +162,8 @@ export function analysisTextReport(session: Analysis, { detailed = false, nameOf
   // width that a long tune title would blow through anyway.
   const label = (d: Detection) => `${nameOf(d)}${d.dance || d.meter ? ` (${[d.dance, d.meter].filter(Boolean).join(', ')})` : ''}`;
   const width = Math.min(56, Math.max(0, ...dets.map(d => label(d).length)));
+  // The wall-clock times, in brackets after the recording's (2026-12-13)
+  const absolute = absoluteOf(session);
 
   dets.forEach((d, i) => {
     if (brk[i]) out.push('');
@@ -149,7 +171,8 @@ export function analysisTextReport(session: Analysis, { detailed = false, nameOf
       d.userConfirmed ? 'confirmed' : d.manual ? '100%' : certaintyPercent(certaintyOf(d).p),
       d.liked ? 'liked' : '',
     ].filter(Boolean).join('  ');
-    out.push(`${hms(d.start)} - ${hms(endOf(d, session))}  ${label(d).padEnd(width + 2)}${marks}`.trimEnd());
+    const when = absolute ? `  (${absolute(d.start, true)} - ${absolute(endOf(d, session))})` : '';
+    out.push(`${hms(d.start)} - ${hms(endOf(d, session))}${when}  ${label(d).padEnd(width + 2)}${marks}`.trimEnd());
     // The detection's note under its line, indented, as written (2026-11-16).
     if (d.notes?.trim()) out.push(...d.notes.trim().split(/\r\n|\r|\n/).map(l => `    ${l}`.trimEnd()));
   });
@@ -205,8 +228,13 @@ export function analysisCsv(session: Analysis, nameOf: NameOf = rawName, setBrea
     ['Analysis', session.name],
     ...analysisFacts(session),
     [],
-    ['Start', 'End', 'Tune', 'Dance', 'Meter', 'Confidence %', 'Confirmed', 'Liked', 'Tempo', 'Beat', 'Quavers/min', 'TheSession', 'Setting', 'Notes'],
+    ['Start', 'End', 'Start date', 'End date', 'Tune', 'Dance', 'Meter', 'Confidence %', 'Confirmed', 'Liked', 'Tempo', 'Beat', 'Quavers/min', 'TheSession', 'Setting', 'Notes'],
   ];
+  // The wall-clock times, right after the recording's (2026-12-13, the user:
+  // columns may move, the one script that reads them will follow); empty
+  // without a date. Start and End say where in the recording, the dates
+  // when (the user's words).
+  const absolute = absoluteOf(session);
 
   const brk = setBreaks ? breaksBefore(dets, session) : dets.map(() => false);
   dets.forEach((d, i) => {
@@ -215,6 +243,8 @@ export function analysisCsv(session: Analysis, nameOf: NameOf = rawName, setBrea
     rows.push([
       hms(d.start),
       hms(endOf(d, session)),
+      absolute ? absolute(d.start, true) : '',
+      absolute ? absolute(endOf(d, session)) : '',
       nameOf(d),
       d.dance,
       d.meter,

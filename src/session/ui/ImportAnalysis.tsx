@@ -54,6 +54,10 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
     const phase = imp.getPhase();
     if (phase === 'decoding') return t('sessions.decoding');
     if (phase === 'analyzing') return '';
+    // remounted mid-step: its words until the next progress tick
+    if (phase === 'extracting') return t('sessions.extractingAudio');
+    if (phase === 'checking') return t('sessions.checkingAudio');
+    if (phase === 'repairing') return t('sessions.repairingAudio');
     return t('sessions.initializing');
   });
   /** The status line is an error: an explicit flag, where one used to be told
@@ -94,6 +98,8 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
         else if (phase === 'decoding') showStatus(t('sessions.decoding'));
         else if (phase === 'analyzing') showStatus('');
         else if (phase === 'extracting') showStatus(t('sessions.extractingAudio'));
+        else if (phase === 'checking') showStatus(t('sessions.checkingAudio'));
+        else if (phase === 'repairing') showStatus(t('sessions.repairingAudio'));
       },
       onIndexProgress: p => showStatus(indexProgressText(p)),
       onCardsUnreachable: setCardsUnreachable,
@@ -101,6 +107,9 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
       // nothing else is happening yet. Its cost follows the size of the file,
       // so on a long video it is worth a number.
       onExtractProgress: (ratio) => showStatus(t('sessions.extractingAudio') + ` ${Math.round(ratio * 100)}%`),
+      // A WebM with holes, repaired before the analysis: its cost follows the
+      // length of the recording, so it is worth a number too.
+      onRepairProgress: (ratio) => showStatus(t('sessions.repairingAudio') + ` ${Math.round(ratio * 100)}%`),
       // A video's audio, extracted. Nothing on this screen plays it any more,
       // but it settles the warning below — an m4a or a WAV opens where the
       // video it came from did not, and the summary is where that will matter.
@@ -175,7 +184,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
     // consolidating, or even open, can be rated (2026-10-10, see LiveSession).
     // The date is the one the file's own modification time guessed, editable
     // in the row above.
-    sessionStartMs: imp.dateOverride ? Date.parse(imp.dateOverride) : undefined,
+    clock: imp.clock,
     sessionId: imp.sessionId,
   };
 
@@ -205,7 +214,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
           // moves it too. Same call the summary makes (2026-09-23).
           void repinSessionDate(
             ctx,
-            { id: imp.sessionId, date },
+            { id: imp.sessionId, date, pauses: imp.pauses, pauseDurations: imp.pauseDurations },
             imp.getDetections(),
             previousDate,
           ).then(moved => { if (moved) setDetections(imp.getDetections()); });
@@ -276,7 +285,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
                 onToggleLike: (r) => { imp.toggleSetLike(r.id); setDetections(imp.getDetections()); },
                 onEditNotes: (r, notes) => { imp.setSetNotes(r.id, notes); setDetections(imp.getDetections()); },
                 showNotes: cardNotes,
-                sessionStartMs: imp.dateOverride ? Date.parse(imp.dateOverride) : undefined,
+                clock: imp.clock,
                 details,
                 study,
                 position,

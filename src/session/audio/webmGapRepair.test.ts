@@ -304,16 +304,16 @@ describe('repairLiveRecording', () => {
     expect(repaired!.type).toBe('audio/webm;codecs=opus');
   });
 
-  it('tells where the holes were when it repairs, and only then', async () => {
-    const told: number[] = [];
-    await repairLiveRecording(webm(HEALTHY), 61_000, r => told.push(r.holes.length));
-    await repairLiveRecording(webm(GAPPY), 30_000, r => told.push(r.holes.length));
+  it('tells the finishing modal when it repairs, and how far it is (2026-12-13)', async () => {
+    const told: string[] = [];
+    let last = 0;
+    const progress = { repairing: () => told.push('repairing'), ratio: (r: number) => { last = r; } };
+    await repairLiveRecording(webm(HEALTHY), 61_000, progress);
     expect(told).toEqual([]);
-    await repairLiveRecording(webm(GAPPY), 69_000, r => told.push(r.holes.length));
-    // The 111 of 40 ms and 4 of 300 ms at least: the 5 ms ones, too short
-    // alone, add up to a 20 ms frame now and then.
-    expect(told).toHaveLength(1);
-    expect(told[0]).toBeGreaterThanOrEqual(115);
+    await repairLiveRecording(webm(GAPPY), 69_000, progress);
+    expect(told).toEqual(['repairing']);
+    expect(last).toBeGreaterThan(0.5);
+    expect(last).toBeLessThanOrEqual(1);
   });
 
   it('never throws: anything it cannot do leaves the recording to the usual path', async () => {

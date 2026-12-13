@@ -29,6 +29,8 @@ import { NetworkFailure, isOffline } from '../services/networkRequest';
 // for the network. They happen when asked — a button, a passage played from a
 // card — or, since 2026-10-09, in the background when this device was told to
 // bring everything here (audioDownloads.ts). All of them go through `fetch`.
+// One exception, the user's (2026-12-13): a copy here made out of date by a
+// repair elsewhere is replaced when its analysis is opened (refreshIfStale).
 //
 // store.ts and driveService are imported lazily, for session/db.ts's reason
 // (its storeModule): they read sessionStorage at evaluation, which a test
@@ -78,7 +80,9 @@ export interface CompanionAudioHost {
    *  be traced back (services/driveOrphans.ts reads it). */
   fileName: (id: string, mimeType: string) => string;
   /** This device's lists and choice, per user (userLocalKeys.ts). */
-  keys: { wanted: UserKey; freed: UserKey; wifiOnly: UserKey };
+  /** `replace`: the copies on Drive this device is to replace (replaceCopy);
+   *  without it, none ever is. */
+  keys: { wanted: UserKey; freed: UserKey; wifiOnly: UserKey; replace?: UserKey };
   /** A copy just landed on Drive. */
   onUploaded?: (id: string) => void;
 }
@@ -154,6 +158,8 @@ export function companionAudio(host: CompanionAudioHost) {
     }
     const { mutate } = await storeModule();
     await mutate(user => host.drop(user, [id]));
+    // a replacement waiting (replaceCopy) would put it back
+    markUploadWanted(id, false);
   }
 
   // ── This device's lists ─────────────────────────────────────────────────────
@@ -244,8 +250,14 @@ export function companionAudio(host: CompanionAudioHost) {
 
   function markUploadWanted(id: string, on: boolean): void {
     uploadsWanted.set(id, on);
+    // a replacement is a wanted upload: settled with it
+    if (!on) toReplace?.set(id, false);
     publishUploadState();
   }
+
+  /** The copies on Drive to replace with the one here (replaceCopy) — said,
+   *  never inferred: runUpload sends over a copy on Drive only for these. */
+  const toReplace = host.keys.replace ? deviceIdList(host.keys.replace) : null;
 
   /** The last attempt failed for want of a token. Read synchronously by the
    *  token renewal (DrivePendingWork.pending), inside a pointerdown: a window
@@ -284,8 +296,11 @@ export function companionAudio(host: CompanionAudioHost) {
     if (ids.length === 0) return;
     const drive = await driveModule();
     // Disconnected from Drive, or the option switched off since: kept, and
-    // sent if either comes back — they were wanted when they were made.
-    if (!drive.isDriveConnected() || !navigator.onLine || !await syncByDefault()) return;
+    // sent if either comes back — they were wanted when they were made. A copy
+    // to replace (replaceCopy) goes whatever the option: the user put that
+    // recording on Drive.
+    if (!drive.isDriveConnected() || !navigator.onLine) return;
+    const auto = await syncByDefault();
     if (uploadHeldForWifi()) return;
     _retryRunning = true;
     _awaitingToken = false;
@@ -297,6 +312,7 @@ export function companionAudio(host: CompanionAudioHost) {
         // (liveSession.stop), and a retry can land between the two. The upload
         // that save started is already under way.
         if (!known.has(id) || _uploading.has(id)) continue;
+        if (!auto && !await isSynced(id)) continue;
         await attemptWantedUpload(id);
         // No token: every other one would fail the same way. The next one
         // that arrives sends them all.
@@ -371,6 +387,9 @@ export function companionAudio(host: CompanionAudioHost) {
    *  button — call `upload` directly and await that. */
   async function save(id: string, audio: Blob, sync?: boolean): Promise<void> {
     await host.local.put(id, audio);
+    // here now, whatever this device had freed (a re-analysis keeps the
+    // recording it repaired, importSession.ts)
+    audioFreed.set(id, false);
     // Usage just moved by however long the recording was — tens or hundreds of
     // megabytes. Re-read it so the header's capacity warning reflects reality
     // now rather than at the next launch, which is a whole evening too late.
@@ -397,15 +416,20 @@ export function companionAudio(host: CompanionAudioHost) {
   }
 
   async function runUpload(id: string, interactive: boolean): Promise<void> {
-    if (await isSynced(id)) {
+    const old = await syncedOf(id);
+    const audio = await host.local.get(id);
+    // On Drive already — unless this device was told to replace it (a
+    // re-analysis repaired the recording here, replaceCopy) and the copy
+    // there is still the smaller: a repair only ever adds frames, and `bytes`
+    // is always the size of the file uploaded (below).
+    if (old && !(toReplace?.read().includes(id) && audio && audio.size > old.bytes)) {
       markUploadWanted(id, false);
       return;
     }
-    const audio = await host.local.get(id);
     if (!audio) throw new Error('no_local_audio');
     const mimeType = audio.type || await host.mimeType(id) || 'audio/webm';
-    const fileId = await (await driveModule())
-      .uploadCompanionFile(host.fileName(id, mimeType), audio, interactive);
+    const drive = await driveModule();
+    const fileId = await drive.uploadCompanionFile(host.fileName(id, mimeType), audio, interactive);
     await recordSynced(id, { fileId, mimeType, bytes: audio.size });
     markUploadWanted(id, false);
     host.onUploaded?.(id);
@@ -582,6 +606,26 @@ export function companionAudio(host: CompanionAudioHost) {
     return host.local.get(id);
   }
 
+  /** Brings down the copy on Drive when the one here is out of date
+   *  (2026-12-13): a re-analysis on another device repaired the recording and
+   *  replaced it there. A repair only ever adds frames, and a recording is
+   *  never replaced otherwise: the copy here is out of date when it is SMALLER
+   *  than Drive's — never the other way, which would put an old file in place
+   *  of a repaired one. Called where the recording is about to be played (an
+   *  analysis opened), never by a mere "is it here?". The one download a
+   *  reading makes (see this file's head), on any network, the user's call
+   *  (2026-12-13: « on télécharge l'audio Drive dans tous les cas pour maj la
+   *  version locale »): the analysis is timed on the repaired recording, and
+   *  it happens once per repair. Its percentage shows on the play button
+   *  meanwhile (SessionSummary's comingFromDrive). Drive out of reach, the
+   *  copy here stays. */
+  async function refreshIfStale(id: string): Promise<void> {
+    const local = await host.local.get(id);
+    const entry = local ? await syncedOf(id) : undefined;
+    if (!local || !entry || !(entry.bytes > local.size)) return;
+    await fetch(id, false).catch(() => null);
+  }
+
   async function probe(id: string, interactive = false): Promise<SyncedAudioProbe | null> {
     const entry = await syncedOf(id);
     if (!entry) return null;
@@ -625,6 +669,27 @@ export function companionAudio(host: CompanionAudioHost) {
    *  automatic download leaves them on Drive — which is what makes "only bring
    *  the next ones here" possible. An explicit request ignores it. */
   const audioFreed = deviceIdList(host.keys.freed);
+
+  /** Replaces the record's file on Drive with the one now saved on this
+   *  device (a re-analysis that had to repair it, 2026-12-13). The new file
+   *  goes up first, then the record points at it (runUpload): whatever fails
+   *  or waits — Drive out of reach, a token, Wi-Fi — the record keeps
+   *  pointing at a file that is there, and the replacement stays wanted,
+   *  retried as the automatic copy is. Nothing when the recording is not on
+   *  Drive.
+   *
+   *  The old file is NOT trashed here: another device whose state still
+   *  names it would find it gone and drop the record (reconcile), its drop
+   *  then synced over the new one; a snapshot may name it too. Unreferenced
+   *  everywhere, it is the orphans' sweep's (services/driveOrphans.ts) — the
+   *  one gesture that deletes a companion file. */
+  async function replaceCopy(id: string): Promise<void> {
+    if (!toReplace || !await isSynced(id)) return;
+    toReplace.set(id, true);
+    markUploadWanted(id, true);
+    if (!(await driveModule()).isDriveConnected() || uploadHeldForWifi()) return;
+    void attemptWantedUpload(id);
+  }
 
   /** Keeps on this device a recording already brought down for one visit
    *  (downloadOnce), without fetching it again — what runDownload does once it
@@ -730,7 +795,7 @@ export function companionAudio(host: CompanionAudioHost) {
     isSynced, syncedOf, syncByDefault,
     uploadOnWifiOnly, setUploadOnWifiOnly,
     autoUploadState, initUploadRetry,
-    save, queueUpload, upload, pendingUploads, uploadPending,
+    save, replaceCopy, refreshIfStale, queueUpload, upload, pendingUploads, uploadPending,
     reconcile, freeable, freeSynced, unsync, untrashResurrected,
     load, probe, downloadOnce, keepHere, fetch, downloadProgress, arrivals,
     freedIds, driveOnly, forget, forgetMarks,

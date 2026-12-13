@@ -1,16 +1,16 @@
 import { describe, it, expect, vi } from 'vitest';
 
 // The recorder's stop leaves the chunks where they are (2026-11-15): until the
-// caller has written the file it returns, they are the only copy of the
+// caller has written the file it makes, they are the only copy of the
 // recording. An iPhone lost the sound of evenings of several hours to a stop
-// that cleared them first and then failed to save.
+// that cleared them first and then failed to save. The file is made apart,
+// only when it is kept (file(), 2026-12-13).
 
 const { store, cleared, repair, patched } = vi.hoisted(() => ({
   store: [] as Array<{ recordingId: string; seq: number; blob: Blob }>,
   cleared: { count: 0 },
   repair: {
     result: null as Blob | null,
-    holes: [] as Array<{ at: number; lengthS: number }>,
     calls: [] as Array<{ size: number; durationMs: number }>,
   },
   patched: { calls: 0 },
@@ -24,9 +24,8 @@ vi.mock('../db', () => ({
 }));
 vi.mock('../../services/saveHealth', () => ({ reportSaveFailure: () => {} }));
 vi.mock('./webmGapRepair', () => ({
-  repairLiveRecording: async (whole: Blob, durationMs: number, onRepaired?: (r: { holes: typeof repair.holes }) => void) => {
+  repairLiveRecording: async (whole: Blob, durationMs: number) => {
     repair.calls.push({ size: whole.size, durationMs });
-    if (repair.result) onRepaired?.({ holes: repair.holes });
     return repair.result;
   },
 }));
@@ -60,7 +59,8 @@ describe('SessionFileRecorder.stop', () => {
     const rec = new SessionFileRecorder({} as MediaStream, 'rec-1');
     rec.start();
     (rec as unknown as { recorder: FakeMediaRecorder }).recorder.requestData();
-    const { blob, mimeType } = await rec.stop();
+    const { mimeType } = await rec.stop();
+    const blob = await rec.file();
 
     expect(mimeType).toBe('audio/mp4');
     expect(blob.size).toBe(5);
@@ -82,10 +82,11 @@ describe('SessionFileRecorder.stop, WebM', () => {
     const rec = new SessionFileRecorder({} as MediaStream, id);
     rec.start();
     (rec as unknown as { recorder: FakeMediaRecorder }).recorder.requestData();
-    const out = await rec.stop();
+    const { durationMs } = await rec.stop();
+    const blob = await rec.file();
     vi.unstubAllGlobals();
     FakeMediaRecorder.supported = 'audio/mp4';
-    return out;
+    return { blob, durationMs };
   }
 
   it('keeps the repaired file when there is one, and nothing else is done to it', async () => {
@@ -101,19 +102,10 @@ describe('SessionFileRecorder.stop, WebM', () => {
     expect(store.filter(c => c.recordingId === 'rec-2')).toHaveLength(2);
   });
 
-  it('hands on where the repair put its lost frames', async () => {
-    repair.result = new Blob([new Uint8Array(9)], { type: 'audio/webm;codecs=opus' });
-    repair.holes = [{ at: 12.5, lengthS: 0.3 }, { at: 40, lengthS: 0.06 }];
-    const { holes } = await record('rec-4');
-    expect(holes).toEqual([{ at: 12.5, lengthS: 0.3 }, { at: 40, lengthS: 0.06 }]);
-    repair.holes = [];
-  });
-
   it('falls back to exactly the duration patch when the repair gives nothing', async () => {
     repair.result = null;
     patched.calls = 0;
-    const { blob, holes } = await record('rec-3');
-    expect(holes).toBeUndefined();
+    const { blob } = await record('rec-3');
     expect(patched.calls).toBe(1);
     expect(await blob.text()).toBe('patched' + String.fromCharCode(1, 2, 3, 4, 5));
     expect(store.filter(c => c.recordingId === 'rec-3')).toHaveLength(2);

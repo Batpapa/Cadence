@@ -233,7 +233,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
     // which is when it is in the ear. Waiting for the decoder to converge
     // means the moment has passed. See DetectionCard for where such a rating
     // is filed, and detectionState.ts for what a confirmation holds to.
-    sessionStartMs: live.startedAt || undefined,
+    clock: live.clock,
     sessionId: live.sessionId,
     getPinnedDeckIds: () => deckPins('analyser'),
     onToggleLike: (id) => { live.toggleLike(id); setDetections(live.getDetections()); },
@@ -390,7 +390,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
                 onToggleLike: (r) => { live.toggleSetLike(r.id); setDetections(live.getDetections()); },
                 onEditNotes: (r, notes) => { live.setSetNotes(r.id, notes); setDetections(live.getDetections()); },
                 showNotes: cardNotes,
-                sessionStartMs: live.startedAt || undefined,
+                clock: live.clock,
                 details,
                 study,
                 position,

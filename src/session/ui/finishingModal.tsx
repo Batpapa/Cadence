@@ -2,7 +2,8 @@ import { render } from 'preact';
 import { signal, type Signal } from '@preact/signals';
 import { t } from '../../services/i18nService';
 import { showModal, closeModalOf } from '../../components/modal';
-import { tuneName } from './tuneNames';
+import { CheckIcon } from '../../components/icons';
+import type { FinishingStep, FinishingStepKey } from '../finishingSteps';
 
 // ── The end of an analysis, when it takes a while ────────────────────────────
 // Stopping a recording or finishing an import saves it, and first waits for
@@ -13,88 +14,76 @@ import { tuneName } from './tuneNames';
 // no announcement.
 //
 // Since 2026-12-11 (the user, on the mockup of that day) there is no time
-// limit to the wait any more: the modal shows which tune is being worked out,
-// of how many, and how far its work is — a real stall shows as a bar that no
-// longer moves — and whoever waits decides: « Passer » lets that tune go
-// (it keeps the recognition's bounds, which the bound editor refines on
-// opening anyway) and goes on with the next, « Tout passer » lets everything
-// left go and saves at once.
+// limit to the wait. On 2026-12-13 (the user) its « Passer » and « Tout
+// passer » went (the bounds are put on their passes fast enough now), and it
+// lists every step of the end (finishingSteps.ts), each with, on its right,
+// how far it is while in hand, then how long it took — the last bounds' tunes
+// as the progress of the recognition's end.
 
-/** The tune being put on its passes at the end of an analysis. */
-export interface FinishingTune {
-  /** Its rank among the tunes of this end, and how many those are in all:
-   *  done, in hand and waiting. */
-  index: number;
-  total: number;
-  /** What names it (tuneNames.ts) — null when the decoder has revised it
-   *  since it was asked for. */
-  tune: { tuneId: string; title?: string } | null;
-  /** How far its work is, 0 to 1. */
-  ratio: number;
-  /** Lets this one go, and goes on with the next. */
-  skip: () => void;
-  /** Lets go of it and of everything after it: the analysis is saved now. */
-  skipAll: () => void;
-}
+/** The bounds' work at the end of an analysis: the tune in hand, its rank
+ *  among the tunes of this end and how many those are in all (done, in hand
+ *  and waiting), how far its work is (0 to 1). */
+export interface FinishingTune { index: number; total: number; ratio: number }
 
-/** What the end of an analysis is doing: a tune being put on its passes, or
- *  null — only saving. */
-export interface FinishingState { aligning: FinishingTune | null }
+/** What the end of an analysis is doing: its steps, and the bounds' work
+ *  during the recognition's end (its step's progress). */
+export interface FinishingState { steps: FinishingStep[]; aligning: FinishingTune | null }
 
 const FINISHING_DELAY_MS = 2000;
 
-/** What the modal says and offers, from the state. « Passer » alone on the
- *  last tune: letting it go is letting everything go. Nothing to press while
- *  it is only saving. */
-export function finishingView(state: FinishingState): {
-  line: string;
-  tune: { name: string; percent: string; ratio: number } | null;
-  buttons: Array<'skipAll' | 'skip'>;
-} {
-  const a = state.aligning;
-  if (!a) return { line: t('sessions.finishing.saving'), tune: null, buttons: [] };
-  const ratio = Math.min(1, Math.max(0, a.ratio));
-  return {
-    line: t('sessions.finishing.aligning', { i: a.index, n: a.total }),
-    tune: {
-      name: a.tune ? tuneName(a.tune).text : '',
-      percent: t('sessions.finishing.percent', { n: Math.round(ratio * 100) }),
-      ratio,
-    },
-    buttons: a.index < a.total ? ['skipAll', 'skip'] : ['skip'],
-  };
+/** A step as the modal shows it: its words, and on its right how far it is
+ *  (in hand, when that can be told) or how long it took (done, a second or
+ *  more) — nothing else (2026-12-13, the user). */
+export interface FinishingRow {
+  key: FinishingStepKey;
+  status: FinishingStep['status'];
+  label: string;
+  right: string | null;
+}
+
+const LABELS: Record<FinishingStepKey, string> = {
+  last: 'sessions.finishing.step.last',
+  check: 'sessions.finishing.step.check',
+  repair: 'sessions.finishing.step.repair',
+  copy: 'sessions.finishing.step.copy',
+  write: 'sessions.finishing.step.write',
+  drive: 'sessions.finishing.step.drive',
+  save: 'sessions.finishing.step.save',
+};
+
+/** How far the bounds are, all their tunes as one: the tunes done, and the
+ *  share of the one in hand. */
+function boundsRatio(a: FinishingTune): number {
+  return a.total > 0 ? (a.index - 1 + Math.min(1, Math.max(0, a.ratio))) / a.total : 0;
+}
+
+/** The modal's rows, from the state. */
+export function finishingView(state: FinishingState): FinishingRow[] {
+  return state.steps.map((s) => {
+    const ratio = s.key === 'last' && s.status === 'current' && state.aligning ? boundsRatio(state.aligning) : s.ratio;
+    let right: string | null = null;
+    if (s.status === 'current' && ratio !== null) right = t('sessions.finishing.percent', { n: Math.round(Math.min(1, Math.max(0, ratio)) * 100) });
+    if (s.status === 'done' && s.seconds !== null && s.seconds >= 1) right = t('sessions.finishing.seconds', { n: Math.round(s.seconds) });
+    return { key: s.key, status: s.status, label: t(LABELS[s.key]), right };
+  });
 }
 
 function FinishingBody({ state }: { state: Signal<FinishingState> }) {
-  const a = state.value.aligning;
-  const view = finishingView(state.value);
+  const rows = finishingView(state.value);
   return (
-    <div>
-      <div class="flex items-center gap-3 text-sm text-muted">
-        <span class="shrink-0 w-4 h-4 rounded-full border-2 border-accent border-t-transparent animate-spin" />
-        <span>{view.line}</span>
-      </div>
-      {view.tune && (
-        <>
-          <div class="flex justify-between gap-2 ml-7 mt-2.5 mb-1.5 text-[13px] text-primary">
-            <span class="min-w-0 truncate">{view.tune.name}</span>
-            <span class="shrink-0 text-dim tabular-nums">{view.tune.percent}</span>
-          </div>
-          <div class="ml-7 h-1.5 rounded-full bg-elevated overflow-hidden">
-            <div class="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${view.tune.ratio * 100}%` }} />
-          </div>
-        </>
-      )}
-      {a && view.buttons.length > 0 && (
-        <div class="flex justify-end gap-2 mt-4">
-          {view.buttons.map(b => (
-            <button key={b} class="btn-outline" onClick={b === 'skip' ? a.skip : a.skipAll}>
-              {t(b === 'skip' ? 'sessions.finishing.skip' : 'sessions.finishing.skipAll')}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+    <ul class="flex flex-col gap-2">
+      {rows.map(row => (
+        <li key={row.key} class={`flex items-center gap-3 text-sm ${row.status === 'current' ? 'text-primary' : row.status === 'done' ? 'text-muted' : 'text-dim'}`}>
+          <span class="shrink-0 w-4 h-4 flex items-center justify-center">
+            {row.status === 'done' && <span class="text-accent"><CheckIcon size={14} /></span>}
+            {row.status === 'current' && <span class="w-4 h-4 rounded-full border-2 border-accent border-t-transparent animate-spin" />}
+            {row.status === 'todo' && <span class="w-1.5 h-1.5 rounded-full bg-current" />}
+          </span>
+          <span class="min-w-0 flex-1">{row.label}</span>
+          {row.right && <span class="shrink-0 text-dim tabular-nums text-[13px]">{row.right}</span>}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -113,7 +102,7 @@ export function finishingTrackerFor(engine: object): (state: FinishingState | nu
  *  over — the modal opens only if it is still going FINISHING_DELAY_MS after
  *  the first, and closes with the null. */
 function finishingTracker(): (state: FinishingState | null) => void {
-  const state = signal<FinishingState>({ aligning: null });
+  const state = signal<FinishingState>({ steps: [], aligning: null });
   let timer: ReturnType<typeof setTimeout> | null = null;
   let body: HTMLElement | null = null;
   return (next) => {
@@ -125,9 +114,7 @@ function finishingTracker(): (state: FinishingState | null) => void {
         body = document.createElement('div');
         render(<FinishingBody state={state} />, body);
         // Not to be dismissed: there is nothing to go back to, and the
-        // analysis is saved whatever the modal does — its buttons only
-        // shorten the wait. In the body rather than the footer: they come
-        // and go with the state, and the footer's are set once.
+        // analysis is saved whatever the modal does.
         showModal(t('sessions.finishing.title'), body, [], { dismissable: false });
       }, FINISHING_DELAY_MS);
       return;

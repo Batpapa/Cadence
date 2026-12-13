@@ -20,7 +20,7 @@ import { TuneDeckButton } from './TuneDeckButton';
 import { getContext } from '../../store';
 import { viterbiPickOf, hasRecognisedSetting, keyOffsetOf, type Detection, type DetectionAlternate } from '../model';
 import { reviewEntryIndex } from '../../services/reviewEntries';
-import { detectionReviewId, reviewEntryTs } from '../reviewLink';
+import { detectionReviewId, reviewEntryTs, type SessionClock } from '../reviewLink';
 import { currentPick, provisionalEnd } from '../detectionState';
 import { fmtDateTime } from '../../services/dateFormat';
 import { RATING_BUTTONS, ratingButtonClass } from '../../components/ratingButtons';
@@ -124,7 +124,7 @@ export interface DetectionCardOptions {
    *  it at — but one already given is still shown, and can still be taken
    *  back: clearing a session's date used to make its ratings vanish from the
    *  screen that made them (2026-09-23). */
-  sessionStartMs?: number;
+  clock?: SessionClock;
   /** The analysis this feed belongs to. Half of what identifies a rating given
    *  from one of its detections — see reviewLink.ts. The same id on the live,
    *  import and summary screens, so a rating given while recording is still
@@ -570,8 +570,8 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
   // was played, and that keeps the decoder from handing the stretch to another
   // tune — or retracting it — with the rating left on the wrong card.
   const reviewId = detectionReviewId(opts.sessionId, ann.id);
-  const reviewTs = opts.sessionStartMs !== undefined
-    ? reviewEntryTs(opts.sessionStartMs, provisionalEnd(ann))
+  const reviewTs = opts.clock !== undefined
+    ? reviewEntryTs(opts.clock, provisionalEnd(ann))
     : null;
   // Where a rating filed before ids existed would sit — only a closed
   // detection can have one.

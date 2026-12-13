@@ -24,6 +24,9 @@ export interface ClipSessionRef {
   name: string;
   date: string | null;
   duration: number;
+  /** The pauses and how long they lasted: what dates its seconds (reviewLink.ts). */
+  pauses?: readonly number[];
+  pauseDurations?: readonly (number | null)[];
 }
 
 /** Stable identity of a clip — session id fragment + start second, so it

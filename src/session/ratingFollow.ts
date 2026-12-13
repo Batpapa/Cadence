@@ -1,7 +1,7 @@
 import { getContext } from '../store';
 import { cardOfTuneId } from './detections';
 import { reviewEntryIndex, retargetedHistory } from '../services/reviewEntries';
-import { detectionReviewId, reviewEntryTs } from './reviewLink';
+import { detectionReviewId, reviewEntryTs, clockOf } from './reviewLink';
 import type { Detection } from './model';
 
 // ── Ratings given while the recording runs ───────────────────────────────────
@@ -20,15 +20,9 @@ import type { Detection } from './model';
 // Silent, as every other move of a rating is (reviewRetarget.ts's
 // retargetReview): the user corrected nothing, the recording simply settled.
 
-type SessionRef = { id: string; date: string | null };
+type SessionRef = { id: string; date: string | null; pauses?: readonly number[]; pauseDurations?: readonly (number | null)[] };
 
 interface Move { key: string; id: string; next: { id: string; ts: number } | null }
-
-function startOf(session: SessionRef): number | null {
-  if (session.date === null) return null;
-  const ms = Date.parse(session.date);
-  return Number.isNaN(ms) ? null : ms;
-}
 
 /** Where `ann`'s rating is, if it has one: the card's key in cardWorks. */
 function ratedAt(ann: Detection, id: string): string | null {
@@ -54,14 +48,14 @@ async function apply(moves: Move[]): Promise<void> {
 
 /** Moves the ratings of detections just finalized to their definitive end. */
 export async function repinSettledRatings(session: SessionRef, settled: readonly Detection[]): Promise<void> {
-  const startMs = startOf(session);
-  if (startMs === null) return;
+  const clock = clockOf(session);
+  if (clock === null) return;
   const moves: Move[] = [];
   for (const ann of settled) {
     if (ann.end === null) continue;
     const id = detectionReviewId(session.id, ann.id);
     const key = ratedAt(ann, id);
-    if (key) moves.push({ key, id, next: { id, ts: reviewEntryTs(startMs, ann.end) } });
+    if (key) moves.push({ key, id, next: { id, ts: reviewEntryTs(clock, ann.end) } });
   }
   await apply(moves);
 }
@@ -71,7 +65,7 @@ export async function settleDominatedRatings(
   session: SessionRef,
   dominated: ReadonlyArray<{ loser: Detection; winner: Detection }>,
 ): Promise<void> {
-  const startMs = startOf(session);
+  const clock = clockOf(session);
   const moves: Move[] = [];
   for (const { loser, winner } of dominated) {
     const id = detectionReviewId(session.id, loser.id);
@@ -79,8 +73,8 @@ export async function settleDominatedRatings(
     if (!key) continue;
     if (loser.tuneId !== winner.tuneId) { moves.push({ key, id, next: null }); continue; }
     // Without a date there is no instant to move it to: it stays as it is.
-    if (startMs === null || winner.end === null) continue;
-    moves.push({ key, id, next: { id: detectionReviewId(session.id, winner.id), ts: reviewEntryTs(startMs, winner.end) } });
+    if (clock === null || winner.end === null) continue;
+    moves.push({ key, id, next: { id: detectionReviewId(session.id, winner.id), ts: reviewEntryTs(clock, winner.end) } });
   }
   await apply(moves);
 }

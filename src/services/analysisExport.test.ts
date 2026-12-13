@@ -56,6 +56,12 @@ function analysis(dets: Detection[]): Analysis {
  *  time, the day and, with `seconds`, the time to the second. Built from the
  *  Date's local fields, so the tests hold in any time zone they run in. */
 const TEST_DATE = '2024-07-21T20:00:00.000Z';
+/** The test analysis's instant `s` seconds in, as the exports print it. */
+function stampAt(s: number): string {
+  const d = new Date(Date.parse(TEST_DATE) + s * 1000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
 function localStamp(seconds = false): string {
   const d = new Date(TEST_DATE);
   const p = (n: number) => String(n).padStart(2, '0');
@@ -93,14 +99,14 @@ describe('analysis CSV export', () => {
     exportAnalysisCSV(analysis([det({ title: 'Cooley\u2019s, The' })]));
     const rows = csvRows();
     expect(rows[1]).toContain('"Cooley\u2019s, The"');
-    expect(rows[0]!.split(',')).toHaveLength(14);
+    expect(rows[0]!.split(',')).toHaveLength(16);
   });
 
   it("links each detection to its TheSession tune and setting, which a name alone cannot identify", () => {
     exportAnalysisCSV(analysis([det({ tuneId: 'thesession:63', settingId: 'thesession:12345' })]));
     const rows = csvRows().map(r => r.split(','));
-    expect(rows[0]!.slice(11, 13)).toEqual(['TheSession', 'Setting']);
-    expect(rows[1]!.slice(11, 13)).toEqual(['https://thesession.org/tunes/63', '12345']);
+    expect(rows[0]!.slice(13, 15)).toEqual(['TheSession', 'Setting']);
+    expect(rows[1]!.slice(13, 15)).toEqual(['https://thesession.org/tunes/63', '12345']);
   });
 
   it("puts the detection's note last, its line breaks flattened", () => {
@@ -115,10 +121,39 @@ describe('analysis CSV export', () => {
     exportAnalysisCSV(analysis([det({ start: 0, end: 90, quaverRate: 7.05 }), det({ start: 100, end: 200 }),
       det({ start: 300, end: 400, dance: 'jig', meter: '6/8', quaverRate: 6.3 })]));
     const rows = csvRows().map(r => r.split(','));
-    expect(rows[0]!.slice(8, 11)).toEqual(['Tempo', 'Beat', 'Quavers/min']);
-    expect(rows[1]!.slice(8, 11)).toEqual(['106', 'minim', '423']);
-    expect(rows[2]!.slice(8, 11)).toEqual(['', '', '']);
-    expect(rows[3]!.slice(8, 11)).toEqual(['126', 'dotted crotchet', '378']);
+    expect(rows[0]!.slice(10, 13)).toEqual(['Tempo', 'Beat', 'Quavers/min']);
+    expect(rows[1]!.slice(10, 13)).toEqual(['106', 'minim', '423']);
+    expect(rows[2]!.slice(10, 13)).toEqual(['', '', '']);
+    expect(rows[3]!.slice(10, 13)).toEqual(['126', 'dotted crotchet', '378']);
+  });
+
+  // The wall-clock times (2026-12-13): the date and the time to the second,
+  // the pauses before each instant put back; empty without a date.
+  it('gives each detection its absolute start and end, the pauses before it put back', () => {
+    const a = analysis([det({ start: 30, end: 90 }), det({ start: 4000, end: 4100 })]);
+    a.pauses = [3600];
+    a.pauseDurations = [86400];
+    exportAnalysisCSV(a);
+    const rows = csvRows().map(r => r.split(','));
+    expect(rows[0]!.slice(0, 4)).toEqual(['Start', 'End', 'Start date', 'End date']);
+    expect(rows[1]!.slice(2, 4)).toEqual([stampAt(30), stampAt(90)]);
+    // after a pause of a whole day: the next day
+    expect(rows[2]!.slice(2, 4)).toEqual([stampAt(4000 + 86400), stampAt(4100 + 86400)]);
+  });
+
+  it('leaves the absolute times empty without a date', () => {
+    const a = analysis([det({ start: 30, end: 90 })]);
+    a.date = null;
+    exportAnalysisCSV(a);
+    expect(csvRows()[1]!.split(',').slice(2, 4)).toEqual(['', '']);
+  });
+
+  it('says where the recording was paused, and for how long', () => {
+    const a = analysis([det({})]);
+    a.pauses = [2530, 5400];
+    a.pauseDurations = [903];
+    exportAnalysisCSV(a);
+    expect(csvLines()).toContain('Pauses,"00:42:10 (lasted 00:15:03), 01:30:00 (length unknown)"');
   });
 
   it('falls back to the recording duration for a detection left open', () => {
@@ -148,7 +183,7 @@ describe("analysis CSV export, the analysis's own block", () => {
     exportAnalysisCSV(analysis([det({}), det({ start: 100, end: 200 })]));
     expect(csvLines().slice(0, 5)).toEqual([
       'Analysis,Tocane', `Date,${localStamp(true)}`, 'Duration,01:00:00', '',
-      'Start,End,Tune,Dance,Meter,Confidence %,Confirmed,Liked,Tempo,Beat,Quavers/min,TheSession,Setting,Notes',
+      'Start,End,Start date,End date,Tune,Dance,Meter,Confidence %,Confirmed,Liked,Tempo,Beat,Quavers/min,TheSession,Setting,Notes',
     ]);
   });
 
@@ -206,6 +241,12 @@ describe('analysis TXT export, detailed', () => {
     expect(lines[5]).toBe('');
   });
 
+  it('puts the absolute times in brackets after the recording\'s', () => {
+    exportAnalysisTXT(analysis([det({ start: 5, end: 65 })]), { detailed: true });
+    const line = captured[0]!.split('\r\n').find(l => /^\d\d:/.test(l))!;
+    expect(line.startsWith(`00:00:05 - 00:01:05  (${stampAt(5)} - ${stampAt(65)})  `)).toBe(true);
+  });
+
   it('says "undefined" when the analysis has no date', () => {
     const a = analysis([det({})]);
     a.date = null;
@@ -222,9 +263,9 @@ describe('the two formats stay in step', () => {
     const d = det({ start: 61, end: 125, title: 'The Butterfly', dance: 'slip jig', meter: '9/8', liked: true });
     exportAnalysisCSV(analysis([d]));
     exportAnalysisTXT(analysis([d]), { detailed: true });
-    const [start, end, tune, dance, meter, confidence, , liked] = csvRows()[1]!.split(',');
+    const [start, end, absStart, absEnd, tune, dance, meter, confidence, , liked] = csvRows()[1]!.split(',');
     const line = captured[1]!.split('\r\n').find(l => /^\d\d:/.test(l))!;
-    for (const v of [start, end, tune, dance, meter, `${confidence}%`]) expect(line).toContain(v!);
+    for (const v of [start, end, absStart, absEnd, tune, dance, meter, `${confidence}%`]) expect(line).toContain(v!);
     expect(liked).toBe('yes');
     expect(line).toContain('liked');
   });
@@ -314,7 +355,7 @@ describe('set breaks (set detection, 2026-10-19)', () => {
 
   it('the CSV gets an empty row', () => {
     exportAnalysisCSV(analysis(dets()), undefined, { setBreaks: true });
-    expect(csvRows().map(r => r.split(',')[2] ?? '')).toEqual(['Tune', 'A', 'B', '', 'C']);
+    expect(csvRows().map(r => r.split(',')[4] ?? '')).toEqual(['Tune', 'A', 'B', '', 'C']);
   });
 
   it('a hole of exactly 15 s is a break, as on screen', () => {

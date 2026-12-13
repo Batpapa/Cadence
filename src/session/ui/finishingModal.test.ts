@@ -1,44 +1,46 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { FinishingTune } from './finishingModal';
+import type { FinishingStep } from '../finishingSteps';
 
-// What the end of an analysis says and offers (2026-12-11, the user's
-// mockup): the tune in hand, of how many, its name and how far its work is;
-// « Passer » and « Tout passer », « Passer » alone on the last tune; only the
-// saving, with nothing to press, once no tune is left.
+// What the end of an analysis shows (2026-12-13, the user): every step, and on
+// its right how far it is while in hand (when that can be told), then how long
+// it took once done — nothing under a second. The last bounds' tunes as the
+// progress of the recognition's end.
+// Nothing to press.
 
 vi.mock('../../services/i18nService', () => ({
   t: (key: string, vars?: Record<string, unknown>) => (vars ? `${key} ${JSON.stringify(vars)}` : key),
 }));
-vi.mock('./tuneNames', () => ({ tuneName: (d: { tuneId: string }) => ({ text: `name of ${d.tuneId}`, exact: true }) }));
 vi.mock('../../components/modal', () => ({ showModal: () => {}, closeModalOf: () => {} }));
 
-const tune = (index: number, total: number, ratio: number, named = true): FinishingTune => ({
-  index, total, ratio, tune: named ? { tuneId: 'thesession:55' } : null, skip: () => {}, skipAll: () => {},
+const step = (key: FinishingStep['key'], status: FinishingStep['status'], ratio: number | null = null, seconds: number | null = null): FinishingStep => ({
+  key, status, ratio, seconds,
 });
 
 describe('the end of an analysis, as the modal shows it', () => {
-  it('names the tune in hand, its rank and its share done', async () => {
+  it('shows how far the step in hand is, how long a done one took, nothing for a step to come', async () => {
     const { finishingView } = await import('./finishingModal');
-    const v = finishingView({ aligning: tune(1, 3, 0.404) });
-    expect(v.line).toBe('sessions.finishing.aligning {"i":1,"n":3}');
-    expect(v.tune).toEqual({ name: 'name of thesession:55', percent: 'sessions.finishing.percent {"n":40}', ratio: 0.404 });
-    expect(v.buttons).toEqual(['skipAll', 'skip']);
+    const rows = finishingView({
+      steps: [step('check', 'done', null, 6.4), step('repair', 'current', 0.404), step('save', 'todo')],
+      aligning: null,
+    });
+    expect(rows).toEqual([
+      { key: 'check', status: 'done', label: 'sessions.finishing.step.check', right: 'sessions.finishing.seconds {"n":6}' },
+      { key: 'repair', status: 'current', label: 'sessions.finishing.step.repair', right: 'sessions.finishing.percent {"n":40}' },
+      { key: 'save', status: 'todo', label: 'sessions.finishing.step.save', right: null },
+    ]);
   });
 
-  it('offers « Passer » alone on the last tune', async () => {
+  it('shows no time for a step under a second, and nothing for a step whose progress is not known', async () => {
     const { finishingView } = await import('./finishingModal');
-    expect(finishingView({ aligning: tune(3, 3, 0.85) }).buttons).toEqual(['skip']);
-    expect(finishingView({ aligning: tune(1, 1, 0) }).buttons).toEqual(['skip']);
+    const rows = finishingView({ steps: [step('last', 'done', null, 0.9), step('write', 'current')], aligning: null });
+    expect(rows.map(r => r.right)).toEqual([null, null]);
   });
 
-  it('keeps the bar within its bounds, and goes without a name it no longer has', async () => {
+  it('counts the last bounds as the end of the recognition: the tunes done and the share of the one in hand', async () => {
     const { finishingView } = await import('./finishingModal');
-    const v = finishingView({ aligning: tune(2, 2, 1.2, false) });
-    expect(v.tune).toMatchObject({ name: '', ratio: 1, percent: 'sessions.finishing.percent {"n":100}' });
-  });
-
-  it('only says it is saving, with nothing to press, once no tune is left', async () => {
-    const { finishingView } = await import('./finishingModal');
-    expect(finishingView({ aligning: null })).toEqual({ line: 'sessions.finishing.saving', tune: null, buttons: [] });
+    const [row] = finishingView({ steps: [step('last', 'current')], aligning: { index: 2, total: 4, ratio: 0.5 } });
+    expect(row).toEqual({ key: 'last', status: 'current', label: 'sessions.finishing.step.last', right: 'sessions.finishing.percent {"n":38}' });
+    const [over] = finishingView({ steps: [step('last', 'current')], aligning: { index: 2, total: 2, ratio: 1.2 } });
+    expect(over!.right).toBe('sessions.finishing.percent {"n":100}');
   });
 });

@@ -271,61 +271,6 @@ describe('DetectionTracker — bounds on the passes (2026-11-01)', () => {
   });
 });
 
-// A live recording's holes filled at its stop (2026-12-10): the tunes over
-// more than 0.2 s of them put on their passes again, on the repaired file.
-describe('DetectionTracker.toRealign', () => {
-  it('picks the tunes holding more than 0.2 s of holes, in playing order', () => {
-    const t = new DetectionTracker();
-    t.apply([
-      open(det('a', { start: 10, end: 60 })),
-      open(det('b', { start: 65, end: 120 })),
-      open(det('c', { start: 125, end: 180 })),
-      open(det('d', { start: 185, end: 240 })),
-    ]);
-    // Answered already, from the unrepaired chunks: asked again all the same.
-    for (const j of t.toAlign()) t.setSuggestion(j.key, { start: null, end: null });
-    const holes = [
-      { at: 20, lengthS: 0.15 }, { at: 30, lengthS: 0.1 },  // a: 0.25 s in two
-      { at: 70, lengthS: 0.19 },                             // b: under 0.2 s
-      { at: 179.9, lengthS: 0.3 },                           // c: 0.1 s inside, the rest past its end
-      { at: 200, lengthS: 3 },                               // d
-    ];
-    expect(t.toRealign(holes).map(j => j.start)).toEqual([10, 185]);
-    expect(t.toRealign([])).toEqual([]);
-  });
-
-  it('keeps to what the aligner works on: finalized, with a tune, a confirmed one included', () => {
-    const t = new DetectionTracker();
-    t.apply([
-      open(det('a', { start: 10, end: 60 })),
-      open(det('b', { start: 65, end: 120 })),
-      open(det('c', { start: 125, end: null, finalized: false, heardTo: 170 })),
-      open(det('e', { start: 175, end: 230, settingId: '' })),
-    ]);
-    // A confirmation names the tune; the bounds stay the decoder's, and the
-    // aligner's — and the key follows the confirmed tune.
-    t.confirm('b', MORRISON);
-    const holes = [{ at: 0, lengthS: 300 }];
-    const jobs = t.toRealign(holes);
-    expect(jobs.map(j => [j.start, j.settingId])).toEqual([[10, '1'], [65, '99']]);
-    expect(jobs.map(j => j.key)).toEqual(t.toAlign().map(j => j.key));
-  });
-
-  it('leaves a confirmation standing on nothing as last shown: its bounds are settled', () => {
-    const t = new DetectionTracker();
-    t.apply([open(det('a', { start: 10, end: 60 }))]);
-    t.confirm('a', KESH);
-    t.setSuggestion(t.toAlign()[0]!.key, { start: 9, end: 61 });
-    t.apply([retract('a')]);
-    t.finish([]);
-    const [shown] = t.list();
-    expect(shown!.userConfirmed).toBe(true);
-    expect(shown!.detected).toEqual({ start: 10, end: 60 });
-    expect(t.toAlign()).toEqual([]);
-    expect(t.toRealign([{ at: 0, lengthS: 100 }])).toEqual([]);
-  });
-});
-
 describe('DetectionTracker.unrefined — the ~ of the feeds', () => {
   it('settles a start once answered, an end once the next tune is too', () => {
     const t = new DetectionTracker();

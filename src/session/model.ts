@@ -250,6 +250,15 @@ export interface Analysis {
    *  editor offers them as marks. Absent when there was none, and on every
    *  analysis recorded before this existed. */
   pauses?: number[];
+  /** How long each pause lasted, in seconds of the wall clock, in the order
+   *  of `pauses` (2026-12-13, the user: « on pourra enfin avoir un datage
+   *  absolu »): the recording's seconds leave them out, the instant a second
+   *  of it was played (reviewLink.ts wallMs) adds those before it. Absent on
+   *  every analysis recorded before this existed; shorter than `pauses` when
+   *  a crash interrupted the last one, and null for one whose length was
+   *  never read (a suspend that threw) — a pause not known counts as none,
+   *  and the exports say so. */
+  pauseDurations?: (number | null)[];
   /** The user's free notes on the analysis, markdown (2026-10-15). Absent = no
    *  note; a cleared note is deleted rather than stored empty. Everything that
    *  builds an Analysis from scratch over an existing one must carry it — a
