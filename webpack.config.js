@@ -37,10 +37,16 @@ const STANDALONE = [
   },
 ];
 
+/** The audio diagnostic (src/diagnostic/audio.ts, 2026-12-13): a page for a
+ *  tester's Safari, one folder down as the standalone pages are. Temporary —
+ *  goes with its folder once settled. */
+const AUDIO_DIAG = { entry: 'audioDiagnostic', file: 'audio-diagnostic', src: './src/diagnostic/audio.ts', page: 'diagnostic-audio/index.html' };
+
 /** A bundle's name, by its entry: the app's and its chunks keep exactly the
  *  names they had with a single entry. */
 function bundleName(chunkName, isDev) {
   const own = chunkName === EMBED_ENTRY ? 'thesession-embed'
+    : chunkName === AUDIO_DIAG.entry ? AUDIO_DIAG.file
     : STANDALONE.find(s => s.entry === chunkName)?.file;
   const base = own ?? 'bundle';
   return isDev ? `${base}.js` : `${base}.[contenthash].js`;
@@ -271,6 +277,7 @@ module.exports = (env, argv) => {
       main: './src/main.ts',
       [EMBED_ENTRY]: './src/thesessionEmbed/main.tsx',
       ...Object.fromEntries(STANDALONE.map(s => [s.entry, s.src])),
+      [AUDIO_DIAG.entry]: AUDIO_DIAG.src,
     },
     output: {
       path:       path.resolve(__dirname, 'dist'),
@@ -355,6 +362,12 @@ module.exports = (env, argv) => {
         title: s.title,
         description: s.description,
       })),
+      new HtmlWebpackPlugin({
+        template: './src/diagnostic/audio.html',
+        filename: AUDIO_DIAG.page,
+        chunks: [AUDIO_DIAG.entry],
+        publicPath: '../',
+      }),
       new CspPlugin(),
       new webpack.DefinePlugin({ __APP_VERSION__: JSON.stringify(info) }),
       new VersionPlugin(info),
