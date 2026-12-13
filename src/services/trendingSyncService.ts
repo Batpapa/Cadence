@@ -1,6 +1,7 @@
 import { loadPopularityDb, savePopularityDb, type PopularityDb } from '../trending/db';
 import { fetchPublishedHistory } from '../trending/publishedHistory';
-import { HttpError, effectiveStatus, fetchWithin, readJson } from './networkRequest';
+import { HttpError, NetworkFailure, effectiveStatus, fetchWithin, readJson } from './networkRequest';
+import { DATA_OWNER as OWNER, DATA_REPO as REPO, rawDataUrl, lfsDataUrl, isLfsPointer } from './theSessionData';
 
 // ── TheSession popularity history sync ────────────────────────────────────────
 // Ports Program.cs (TheSession_PopularityHistory) to the browser: both
@@ -14,11 +15,8 @@ import { HttpError, effectiveStatus, fetchWithin, readJson } from './networkRequ
 // same device just replay this exact same function on the handful of commits
 // published since the last run (usually 0-1) — no separate "incremental" path.
 
-const OWNER = 'adactio';
-const REPO = 'TheSession-data';
 const FILE_PATH = 'json/tune_popularity.json';
 const API_BASE = 'https://api.github.com';
-const RAW_BASE = 'https://raw.githubusercontent.com';
 const BATCH_SIZE = 10;
 const CHECKPOINT_EVERY_N_BATCHES = 5;
 
@@ -61,10 +59,16 @@ async function fetchAllCommits(onPage?: (foundSoFar: number) => void): Promise<C
 }
 
 async function fetchSnapshot(sha: string): Promise<RawTuneEntry[]> {
-  const url = `${RAW_BASE}/${OWNER}/${REPO}/${sha}/${FILE_PATH}`;
+  let text = await snapshotText(rawDataUrl(sha, FILE_PATH), sha);
+  // a commit since the repository went to Git LFS (theSessionData.ts)
+  if (isLfsPointer(text)) text = await snapshotText(lfsDataUrl(sha, FILE_PATH), sha);
+  try { return JSON.parse(text) as RawTuneEntry[]; } catch { throw new NetworkFailure('not_json'); }
+}
+
+async function snapshotText(url: string, sha: string): Promise<string> {
   const res = await fetchWithin(url, GITHUB_TIMEOUT_MS);
   if (!res.ok) throw new HttpError(effectiveStatus(res), `Snapshot fetch failed (${sha}): ${res.status}`);
-  return (await readJson(res)) as RawTuneEntry[];
+  return res.text();
 }
 
 /** Appends this snapshot's values to every known tuneId (null if absent this week),

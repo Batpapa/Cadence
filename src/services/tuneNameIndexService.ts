@@ -2,6 +2,7 @@ import { loadTuneNameIndexDb, saveTuneNameIndexDb, loadTuneAliasIndexDb, saveTun
 import { rankByRelevance } from './nameSearch';
 import { normalizeDisplayName } from './tuneDisplayName';
 import { fetchWithin, watchdog, isOffline, readJson, effectiveStatus, HttpError, NetworkFailure, RequestTimeoutError } from './networkRequest';
+import { DATA_OWNER as OWNER, DATA_REPO as REPO, rawDataUrl, lfsDataUrl, isLfsPointer } from './theSessionData';
 
 // ── Local TheSession tune-name search ─────────────────────────────────────────
 // Same adactio/TheSession-data repo as trendingSyncService.ts (both
@@ -22,11 +23,8 @@ import { fetchWithin, watchdog, isOffline, readJson, effectiveStatus, HttpError,
 // stored index stays a fraction of the 24 MB source despite covering every
 // tune.
 
-const OWNER = 'adactio';
-const REPO = 'TheSession-data';
 const FILE_PATH = 'json/tunes.json';
 const API_BASE = 'https://api.github.com';
-const RAW_BASE = 'https://raw.githubusercontent.com';
 
 interface RawSettingEntry {
   tune_id: string;
@@ -56,7 +54,18 @@ export interface IndexSyncProgress {
 }
 
 async function downloadJson<T>(path: string, onProgress?: (p: IndexSyncProgress) => void): Promise<T> {
-  const url = `${RAW_BASE}/${OWNER}/${REPO}/main/${path}`;
+  let merged = await download(rawDataUrl('main', path), path, onProgress);
+  // the repository keeps its JSON in Git LFS since 2026-12-13 (theSessionData.ts)
+  if (isLfsPointer(merged)) merged = await download(lfsDataUrl('main', path), path, onProgress);
+
+  onProgress?.({ phase: 'processing' });
+  // No JSON: a Wi-Fi login page answered in GitHub's place — the network.
+  try { return JSON.parse(new TextDecoder().decode(merged)) as T; } catch { throw new NetworkFailure('not_json'); }
+}
+
+/** `url`'s bytes, streamed: progress as they come, given up when GitHub stays
+ *  silent too long. */
+async function download(url: string, path: string, onProgress?: (p: IndexSyncProgress) => void): Promise<Uint8Array> {
   if (isOffline()) throw new NetworkFailure('offline');
   const ctrl = new AbortController();
   const dog = watchdog(GITHUB_STALL_MS, () => ctrl.abort());
@@ -85,10 +94,7 @@ async function downloadJson<T>(path: string, onProgress?: (p: IndexSyncProgress)
   const merged = new Uint8Array(loadedBytes);
   let off = 0;
   for (const c of chunks) { merged.set(c, off); off += c.length; }
-
-  onProgress?.({ phase: 'processing' });
-  // No JSON: a Wi-Fi login page answered in GitHub's place — the network.
-  try { return JSON.parse(new TextDecoder().decode(merged)) as T; } catch { throw new NetworkFailure('not_json'); }
+  return merged;
 }
 
 /** One row per tune_id — first setting encountered wins (name/type/meter

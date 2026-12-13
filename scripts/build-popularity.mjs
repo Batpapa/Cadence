@@ -50,10 +50,22 @@ async function fetchAllCommits() {
   return commits.reverse(); // newest-first from the API; applied oldest-first
 }
 
-async function fetchSnapshot(sha) {
-  const res = await fetch(`https://raw.githubusercontent.com/${OWNER}/${REPO}/${sha}/${FILE_PATH}`);
+async function snapshotText(url, sha) {
+  const res = await fetch(url);
   if (!res.ok) throw new Error(`Snapshot fetch failed (${sha}): ${res.status}`);
-  return res.json();
+  return res.text();
+}
+
+/** Since 2026-12-13 the repository keeps its JSON in Git LFS: for a commit
+ *  made since, raw.githubusercontent.com gives the LFS pointer and
+ *  media.githubusercontent.com the file (404 there for an older commit).
+ *  src/services/theSessionData.ts's rule — keep the two in step. */
+async function fetchSnapshot(sha) {
+  let text = await snapshotText(`https://raw.githubusercontent.com/${OWNER}/${REPO}/${sha}/${FILE_PATH}`, sha);
+  if (text.length <= 1024 && text.startsWith('version https://git-lfs.github.com/spec/')) {
+    text = await snapshotText(`https://media.githubusercontent.com/media/${OWNER}/${REPO}/${sha}/${FILE_PATH}`, sha);
+  }
+  return JSON.parse(text);
 }
 
 /** trendingSyncService.ts's applySnapshot, line for line. */
