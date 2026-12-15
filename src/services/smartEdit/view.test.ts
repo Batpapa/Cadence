@@ -3,6 +3,7 @@ import type { AppState } from '../../types';
 import { smartView, viewJson, VIEW_FORMAT } from './view';
 import { smartEditInstructions } from './instructions';
 import { OPS_FORMAT, parseAnswer } from './ops';
+import { noteFile } from '../notes';
 
 function state(): AppState {
   return {
@@ -40,16 +41,20 @@ describe('what the AI is shown', () => {
 
   it("shows a deck's notes when it has some, and nothing when it has none", () => {
     const s = state();
-    s.decks['d1']!.notes = 'Open with the polka';
-    expect(smartView(s, false).decks[0]!.notes).toBe('Open with the polka');
-    expect('notes' in smartView(state(), false).decks[0]!).toBe(false);
+    s.decks['d1']!.attachments = [noteFile('Open with the polka', 'Note', false)];
+    expect(smartView(s, false).decks[0]!.attachments).toEqual([
+      { index: 0, type: 'file', name: 'Note.md', mimeType: 'text/markdown', bytes: 19, note: true, text: 'Open with the polka' },
+    ]);
+    expect('attachments' in smartView(state(), false).decks[0]!).toBe(false);
   });
 
   it("shows a folder's notes the same way", () => {
     const s = state();
-    s.folders['f2']!.notes = 'Spring gigs';
-    expect(smartView(s, false).folders[1]).toEqual({ id: 'f2', name: 'Sub', parentId: 'f1', notes: 'Spring gigs' });
-    expect('notes' in smartView(state(), false).folders[1]!).toBe(false);
+    s.folders['f2']!.attachments = [noteFile('Spring', 'Gigs', true)];
+    expect(smartView(s, false).folders[1]).toEqual({ id: 'f2', name: 'Sub', parentId: 'f1', attachments: [
+      { index: 0, type: 'file', name: 'Gigs.md', mimeType: 'text/markdown', bytes: 6, note: true, collapsed: true, text: 'Spring' },
+    ] });
+    expect('attachments' in smartView(state(), false).folders[1]!).toBe(false);
   });
 
   it('shows attachments by name and size only, unless content is asked for', () => {

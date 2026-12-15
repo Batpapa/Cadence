@@ -499,6 +499,13 @@
 .markdown pre code { @apply bg-transparent p-0 text-primary/90 text-xs rounded-none; }
 .markdown blockquote { @apply border-l-2 border-accent/40 pl-3 text-muted italic mb-3; }
 .markdown strong { @apply font-semibold text-primary; }
+/* A note shown on a page — pinned on a card, deck or folder, an analysis's or a
+   detection's — sits in a block of its own (a ground, an accent line): its
+   first and last elements' margins would only pad the block, the last
+   paragraph's mb-3 most of all (2026-12-15, the user: the ground made the
+   band taller than its text). */
+.note-shown .markdown > :first-child { margin-top: 0; }
+.note-shown .markdown > :last-child { margin-bottom: 0; }
 
 /* ── ||Spoiler|| — click-to-reveal hidden text (notes & markdown files) ── */
 .spoiler { @apply bg-elevated border border-border rounded px-1.5 cursor-pointer; }

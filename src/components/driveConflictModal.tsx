@@ -5,6 +5,7 @@ import { t } from '../services/i18nService';
 import { showModal, closeModal, renderModalBody, MODAL_W } from './modal';
 import { ChevronDownIcon } from './icons';
 import { applyExternalData } from '../services/migration';
+import { normaliseState } from '../services/stateNormalise';
 import {
   markSyncedAfterApply, adoptDriveVersionAsBase, setConflictPending,
   syncToCloud, manualSync, getLocalTimestamp, getDeviceId,
@@ -62,7 +63,14 @@ export async function applyDriveState(
  *  is strictly worse than the behaviour this replaced. */
 function normalisedDrive(raw: AppState): AppState {
   try {
-    return applyExternalData(structuredClone(raw) as unknown as Record<string, unknown>, appState.value.id);
+    const state = applyExternalData(structuredClone(raw) as unknown as Record<string, unknown>, appState.value.id);
+    // And normalised, as every applied state is (commitState): what an older
+    // bundle wrote — a note in the old text field, an attachment with no id
+    // (services/notes.ts, attachmentIds.ts) — is settled on the way in, so
+    // leaving it unsettled here would show a difference that is none (the
+    // review, 2026-12-15).
+    normaliseState(state);
+    return state;
   } catch {
     return raw;
   }

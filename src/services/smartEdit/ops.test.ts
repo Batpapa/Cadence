@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { AppState, Card } from '../../types';
 import { applyOps, parseAnswer, prepare, hasDeletions, OPS_FORMAT, type ApplyContext } from './ops';
+import { isNote, noteFile, noteText } from '../notes';
+import type { Attachment } from '../../types';
+
+/** The texts of the notes of a list (services/notes.ts), in order. */
+const texts = (holder: { attachments?: Attachment[] } | undefined) => (holder?.attachments ?? []).filter(isNote).map(noteText);
 
 const card = (id: string, name: string, extra: Partial<Card> = {}): Card => ({
   id, guid: `g-${id}`, name, defaultImportance: 1, tags: [], content: { notes: '', attachments: [] }, ...extra,
@@ -85,34 +90,34 @@ describe('creating and referring', () => {
   it("writes a deck's notes, and removes them on an empty text rather than storing it (2026-12-06)", () => {
     const created = run([{ op: 'createDeck', id: 'new:d', name: 'Repertoire', notes: '## Set list\nOpen with the polka' }]);
     expect(created.errors).toEqual([]);
-    expect(Object.values(created.s.decks).find(d => d.name === 'Repertoire')!.notes).toBe('## Set list\nOpen with the polka');
+    expect(texts(Object.values(created.s.decks).find(d => d.name === 'Repertoire'))).toEqual(['## Set list\nOpen with the polka']);
 
     const updated = run([{ op: 'updateDeck', id: 'd1', notes: 'Key of D first' }]);
     expect(updated.errors).toEqual([]);
-    expect(updated.s.decks['d1']!.notes).toBe('Key of D first');
+    expect(texts(updated.s.decks['d1'])).toEqual(['Key of D first']);
     expect(updated.summary.changes[0]!.fields).toEqual(['notes']);
 
     const s = state();
-    s.decks['d1']!.notes = 'old';
+    s.decks['d1']!.attachments = [noteFile('old', 'Note', false)];
     const cleared = run([{ op: 'updateDeck', id: 'd1', notes: '  ' }], s);
     expect(cleared.errors).toEqual([]);
-    expect('notes' in cleared.s.decks['d1']!).toBe(false);
+    expect('attachments' in cleared.s.decks['d1']!).toBe(false);
   });
 
   it("writes a folder's notes the same way (2026-12-06)", () => {
     const created = run([{ op: 'createFolder', id: 'new:f', name: 'Repertoire', notes: 'Spring gigs' }]);
     expect(created.errors).toEqual([]);
-    expect(Object.values(created.s.folders).find(f => f.name === 'Repertoire')!.notes).toBe('Spring gigs');
+    expect(texts(Object.values(created.s.folders).find(f => f.name === 'Repertoire'))).toEqual(['Spring gigs']);
 
     const updated = run([{ op: 'updateFolder', id: 'f1', notes: 'Kept for sessions' }]);
     expect(updated.errors).toEqual([]);
-    expect(updated.s.folders['f1']!.notes).toBe('Kept for sessions');
+    expect(texts(updated.s.folders['f1'])).toEqual(['Kept for sessions']);
     expect(updated.summary.changes[0]!.fields).toEqual(['notes']);
 
     const s = state();
-    s.folders['f1']!.notes = 'old';
+    s.folders['f1']!.attachments = [noteFile('old', 'Note', false)];
     const cleared = run([{ op: 'updateFolder', id: 'f1', notes: '' }], s);
-    expect('notes' in cleared.s.folders['f1']!).toBe(false);
+    expect('attachments' in cleared.s.folders['f1']!).toBe(false);
   });
 
   it('refuses a new: id used before the operation that creates it', () => {
@@ -149,7 +154,7 @@ describe('creating and referring', () => {
     const { s, errors } = run([{ op: 'createCard', id: 'new:t', externalId: 'thesession:1', tags: ['mine'], notes: 'n' }], state(), fetched);
     expect(errors).toEqual([]);
     const t = Object.values(s.cards).find(c => c.externalId === 'thesession:1')!;
-    expect([t.name, t.tags, t.defaultImportance, t.content.notes]).toEqual(['Fetched', ['reel', 'mine'], 3, 'n']);
+    expect([t.name, t.tags, t.defaultImportance, texts(t.content)]).toEqual(['Fetched', ['reel', 'mine'], 3, ['n']]);
     expect(t.id).not.toBe('tmp');
 
     const s2 = state();
@@ -163,8 +168,44 @@ describe('updating', () => {
     const { s, errors, summary } = run([{ op: 'updateCard', id: 'c1', tags: ['reel'], notes: '||A||' }]);
     expect(errors).toEqual([]);
     expect(s.cards['c1']).toMatchObject({ name: 'Cooley\'s', tags: ['reel'], type: 'tune' });
-    expect(s.cards['c1']!.content.notes).toBe('||A||');
+    expect(texts(s.cards['c1']!.content)).toEqual(['||A||']);
     expect(summary.changes[0]).toMatchObject({ kind: 'card', action: 'update', fields: ['tags', 'notes'] });
+  });
+
+  it('writes `notes` into the first note, the same note, and adds one only when there is none (2026-12-15)', () => {
+    const s = state();
+    const first = { ...noteFile('old', 'Chords', true), itemId: 'n1' };
+    const second = noteFile('other', 'Ornaments', false);
+    s.cards['c1']!.content.attachments = [first, second];
+    const one = run([{ op: 'updateCard', id: 'c1', notes: 'new' }], s);
+    expect(one.errors).toEqual([]);
+    const atts = one.s.cards['c1']!.content.attachments;
+    expect(texts(one.s.cards['c1']!.content)).toEqual(['new', 'other']);
+    // Same note: its id, name and fold kept.
+    expect(atts[0]).toMatchObject({ itemId: 'n1', name: 'Chords.md', collapsed: true });
+
+    const removed = run([{ op: 'updateCard', id: 'c1', notes: '' }], one.s);
+    expect(texts(removed.s.cards['c1']!.content)).toEqual(['other']);
+
+    expect(run([{ op: 'updateCard', id: 'c1', notes: ['a list'] }]).errors[0]!.code).toBe('badField');
+  });
+
+  it('removes attachments by the data\'s indices even when `notes` adds a note at the head', () => {
+    const s = state();
+    s.cards['c1']!.content.attachments = [{ type: 'file', name: 'x.pdf', mimeType: 'application/pdf', data: '' } as Attachment];
+    const { errors } = run([{ op: 'updateCard', id: 'c1', notes: 'new note', removeAttachments: [{ index: 0, match: 'x.pdf' }] }], s);
+    expect(errors).toEqual([]);
+    expect(s.cards['c1']!.content.attachments.map(a => (a as { name: string }).name)).toEqual(['Note.md']);
+  });
+
+  it('adds a text file as a note, unfolded unless said otherwise', () => {
+    const { s, errors } = run([{ op: 'updateCard', id: 'c1', addAttachments: [
+      { type: 'file', name: 'Chords.md', text: 'D G A' },
+      { type: 'file', name: 'Lyrics.txt', text: 'la la', collapsed: true },
+    ] }]);
+    expect(errors).toEqual([]);
+    const notes = s.cards['c1']!.content.attachments.filter(isNote);
+    expect(notes.map(n => [n.name, n.collapsed])).toEqual([['Chords.md', false], ['Lyrics.txt', true]]);
   });
 
   it('keeps a tune of a set a tune', () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { cardPackageBlob, cardDependencies, ownCopyOf, parseCardPackage, readCardPackage } from './importExport';
 import { readZipBlob } from './zip';
+import { isNote, noteText } from './notes';
 import type { Attachment, Card } from '../types';
 
 // ── The gate an export cannot get past ──────────────────────────────────────
@@ -92,6 +93,26 @@ describe('parseCardPackage', () => {
     const [imported] = await parseCardPackage(new File([json], 'old.cdc'));
     expect(imported!.name).toBe('Cooley');
     expect((imported!.content.attachments[0] as { data: string }).data).toBe('QUJD');
+  });
+
+  it('makes the single text of notes the first note, « Notes.md » unfolded (2026-12-15)', async () => {
+    const old = JSON.stringify({ schemaVersion: 12, cards: [{ id: 'c1', name: 'Old', content: { notes: 'Roll on the B', attachments: [
+      { type: 'file', name: 'x.abc', mimeType: 'text/vnd.abc', data: 'QUJD' },
+    ] } }] });
+    const [a] = await parseCardPackage(new File([old], 'old.cdc'));
+    const atts = a!.content.attachments;
+    expect(atts.map(x => (x as { name: string }).name)).toEqual(['Notes.md', 'x.abc']);
+    expect(isNote(atts[0]!) && noteText(atts[0]!)).toBe('Roll on the B');
+    expect((atts[0] as { collapsed?: boolean }).collapsed).toBe(false);
+    // Kept empty, for older bundles.
+    expect(a!.content.notes).toBe('');
+  });
+
+  it('keeps a note\'s fold, and only a real one', async () => {
+    const file = (collapsed: unknown) => ({ type: 'file', name: 'n.md', mimeType: 'text/markdown', data: 'QUJD', collapsed });
+    const json = JSON.stringify({ schemaVersion: 13, cards: [{ id: 'c2', name: 'New', content: { notes: '', attachments: [file(false), file('yes')] } }] });
+    const [b] = await parseCardPackage(new File([json], 'new.cdc'));
+    expect(b!.content.attachments.map(x => (x as { collapsed?: boolean }).collapsed)).toEqual([false, undefined]);
   });
 
   it('keeps a version\'s transcription marks, and only well-formed ones', async () => {

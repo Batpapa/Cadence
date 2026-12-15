@@ -4,6 +4,7 @@ import { addDefaultSamples, addIrishSamples, irishSampleTuneIds } from './sample
 import { normaliseState } from './stateNormalise';
 import type { TuneResult } from './theSessionService';
 import type { AppState } from '../types';
+import { isNote, noteText } from './notes';
 
 /** A stand-in for what TheSession returns — invented, never its data. */
 function fakeTune(id: number): TuneResult {
@@ -31,7 +32,7 @@ describe('sample library', () => {
     expect(Object.keys(tree)).toEqual(['Langue', 'Géographie']);
     expect(tree['Langue']!['Anglais']).toEqual(['Chien', 'Maison', 'Voiture', 'Manger', 'Amour']);
     expect(tree['Géographie']!['Capitales']).toHaveLength(6);
-    expect(Object.values(s.cards).every(c => /\|\|.+\|\|/.test(c.content.notes))).toBe(true);
+    expect(Object.values(s.cards).every(c => c.content.attachments.filter(isNote).length === 1 && /\|\|.+\|\|/.test(noteText(c.content.attachments.find(isNote)!)))).toBe(true);
 
     const en = emptyState();
     addDefaultSamples(en, 'en');

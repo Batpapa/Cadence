@@ -6,6 +6,7 @@ import {
   listCompanionChildren, trashCompanionFile, driveBlobSize, type DriveChild,
 } from './driveService';
 import { snapshotStates } from './snapshotService';
+import { attachmentLists } from './attachmentOwners';
 
 /** Google's own name for a folder — the one thing a listing must never treat
  *  as a file. */
@@ -81,8 +82,10 @@ function oldEnough(child: DriveChild, now: number): boolean {
 /** Every Drive file id the SERVER state points at, by kind. */
 function referenced(state: AppState): { attachments: Set<string>; recordings: Set<string> } {
   const attachments = new Set<string>();
-  for (const card of Object.values(state.cards ?? {})) {
-    for (const att of card.content?.attachments ?? []) {
+  // Every list, the decks' and folders' too (attachmentOwners.ts): a file one
+  // of them holds is not an orphan.
+  for (const list of attachmentLists(state)) {
+    for (const att of list.attachments) {
       if (att.type === 'file' && att.external?.driveFileId) attachments.add(att.external.driveFileId);
     }
   }

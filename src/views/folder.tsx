@@ -1,11 +1,14 @@
 import { useState, useRef } from 'preact/hooks';
 import { appState, navigate, mutate, getContext, leaveDeletedPage } from '../store';
+import { mutateWithRule } from '../services/attachmentStore';
 import { fromAttrs, originOf } from '../components/navOrigin';
 import { generateId, DAY_NAMES_KEYS, timeAgo, pct, availabilityColor } from '../utils';
 import { addTouchDragSupport } from '../components/touchDrag';
 import { TrashIcon, StarIcon, LibraryIcon, WandIcon, FolderIcon, ChevronDownIcon, PlusIcon } from '../components/icons';
-import { IconButton, EmptyState } from '../components/ui';
-import { NotesSection } from '../components/notesSection';
+import { IconButton } from '../components/ui';
+import { AttachmentList } from '../components/attachmentList';
+import { ownedContentOptions } from '../components/ownedContent';
+import { hasPinnedNotes } from '../services/notes';
 import { promptModal, confirmModal, confirmModalWithOption } from '../components/modal';
 import { showCreateDeckModal } from '../components/sidebar';
 import { StudyButton, ShrinkLabel, ShrinkIcon, useHiddenHeaderLabels } from '../components/studyModal';
@@ -551,7 +554,10 @@ export function FolderView({ folderId }: { folderId: string | null }) {
               label={t('folder.deleteFolder')}
               onClick={() => {
                 const doDelete = (deleteOrphans: boolean) => {
-                  void mutate(u => {
+                  // With the rule (attachmentStore.ts): the Drive copies of
+                  // the files the folders and decks held — and the cards
+                  // deleted with them — are condemned, as deleting one would.
+                  void mutateWithRule(u => {
                     if (deleteOrphans) removeCards(u, orphanedCardsAfterDeckRemoval(collectFolderDeckIds(u, folderId!), u));
                     deleteFolderRecursive(u, folderId!);
                   });
@@ -582,20 +588,11 @@ export function FolderView({ folderId }: { folderId: string | null }) {
         </div>
       </div>
 
-      {/* ── Notes (a folder, not the home) ── the card page's section (2026-12-06) */}
-      {folder && (
-        <NotesSection
-          notes={folder.notes ?? ''}
-          tour="folder-notes"
-          onSave={(text) => {
-            void mutate(s => {
-              const f = s.folders[folder.id];
-              if (!f) return;
-              if (text.trim()) f.notes = text;
-              else delete f.notes;
-            });
-          }}
-        />
+      {/* ── Pinned notes ── their text as the first section of a folder (2026-12-15, the user: on a
+          question card, the note IS the card). The rest of the content further
+          down, in its own section. */}
+      {folder && hasPinnedNotes(folder.attachments) && (
+        <div data-tour="folder-pinned"><AttachmentList options={{ ...ownedContentOptions('folder', folder.id, folder.attachments ?? []), part: 'pinned' }} /></div>
       )}
 
       {/* ── Dashboard (root only) ── */}
@@ -629,7 +626,9 @@ export function FolderView({ folderId }: { folderId: string | null }) {
       <div class="space-y-2" data-tour="folders">
         <div class="flex items-center justify-between">
           <span class="section-title">{t('folder.section.folders')}</span>
-          <button class="btn-ghost text-xs min-h-8 inline-flex items-center gap-1.5" onClick={() =>
+          {/* A bare +, its name in its tooltip, as the « Pièces jointes »'s (the user,
+              2026-12-15). */}
+          <IconButton label={t('folder.newFolder')} onClick={() =>
             promptModal(t('modal.newFolder.title'), t('modal.newFolder.label'), '', name => {
               mutate(s => {
                 const id = generateId();
@@ -639,12 +638,11 @@ export function FolderView({ folderId }: { folderId: string | null }) {
               });
             })
           }>
-            <PlusIcon size={12} />{t('folder.newFolder')}
-          </button>
+            <PlusIcon size={14} />
+          </IconButton>
         </div>
-        {folderIds.length === 0 ? (
-          <EmptyState>{t('folder.empty.folders')}</EmptyState>
-        ) : (
+        {/* None: nothing said, as an empty « Pièces jointes » says nothing (the user). */}
+        {folderIds.length > 0 && (
           <div class="space-y-1">
             {folderIds.map(subId => {
               const sub = user.folders[subId]; if (!sub) return null;
@@ -694,13 +692,11 @@ export function FolderView({ folderId }: { folderId: string | null }) {
       <div class="space-y-2" data-tour="decks">
         <div class="flex items-center justify-between">
           <span class="section-title">{t('folder.section.decks')}</span>
-          <button class="btn-ghost text-xs min-h-8 inline-flex items-center gap-1.5" data-tour="new-deck" onClick={() => showCreateDeckModal(getContext(), folderId)}>
-            <PlusIcon size={12} />{t('folder.newDeck')}
-          </button>
+          <IconButton data-tour="new-deck" label={t('folder.newDeck')} onClick={() => showCreateDeckModal(getContext(), folderId)}>
+            <PlusIcon size={14} />
+          </IconButton>
         </div>
-        {deckIds.length === 0 ? (
-          <EmptyState>{t('folder.empty.decks')}</EmptyState>
-        ) : (
+        {deckIds.length > 0 && (
           <div class="space-y-1">
             {deckIds.map(deckId => {
               const deck = user.decks[deckId]; if (!deck) return null;
@@ -758,6 +754,12 @@ export function FolderView({ folderId }: { folderId: string | null }) {
           </div>
         )}
       </div>
+
+      {/* ── Pièces jointes (a folder, not the home) ── notes, files and links, as on a
+          card (2026-12-15), after the folders and decks it holds (the user). */}
+      {folder && (
+        <div data-tour="folder-content"><AttachmentList options={ownedContentOptions('folder', folder.id, folder.attachments ?? [])} /></div>
+      )}
     </div>
   );
 }

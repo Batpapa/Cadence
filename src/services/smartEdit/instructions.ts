@@ -61,7 +61,8 @@ These are the mistakes that are easy to make and costly for the user. They apply
 - **Do only what was asked.** Anything you do not mention stays exactly as it is — never restate something just to restate it.
 - **If the request is unclear, or would delete things the user did not clearly ask to delete, ask** instead of producing operations.
 - **Never make up a TheSession or irishtune.info id.** Only use one the user gave, or a detection's \`externalId\` from the analyses. A wrong id silently links a different tune (see "Tunes, sets, TheSession and irishtune.info").
-- **\`tags\`, \`aliases\`, \`notes\` and \`tunes\` replace the whole current value** in an update: to add one tag, give the full list.
+- **\`tags\`, \`aliases\` and \`tunes\` replace the whole current value** in an update: to add one tag, give the full list.
+- **Notes are text attachments** (\`.md\` or \`.txt\` files with \`note: true\`) on a card, a deck or a folder. The \`notes\` field of an operation is a shortcut onto the FIRST note: it replaces that note's text, or adds a note « Note.md » at the top when there is none; \`""\` removes it. On a card, other notes are added with \`addAttachments\` like any file (\`{"type": "file", "name": "Chords.md", "text": "…"}\`), and are pinned (their text shown at the top of the card, deck or folder, and while studying) unless \`"collapsed": true\`.
 - **Deleting a card or a profile deletes its review history**, which cannot be rebuilt. Deleting a folder deletes the decks inside it.
 - **Copy ids exactly** from the data, and **create something before referring to it.**
 - **Say what you left out and why** (low confidence, ambiguous names, things you could not do), so the user can ask again.
@@ -160,12 +161,12 @@ A longer one. The request: "Create a deck Reels in my Irish folder with two new 
 
 - \`format\`: \`"${VIEW_FORMAT}"\` (see "Formats"). \`exportedAt\`: when the view was made.
 - \`profiles\`: \`{id, name, current?}\`. Each profile has its own review history. At least one must always remain.
-- \`folders\`: \`{id, name, parentId, notes?}\` — \`parentId\` null means the top level.
-- \`decks\`: \`{id, name, folderId, favorite?, notes?, cards: [{cardId, importance?}]}\` — \`importance\` here overrides the card's own for this deck only.
-- \`cards\`: \`{id, name, type?, tags, aliases?, externalId?, defaultImportance, computedName?, tunes?, notes, attachments}\`.
+- \`folders\`: \`{id, name, parentId, attachments?}\` — \`parentId\` null means the top level. \`attachments\` as on a card (notes, files, links), absent when there are none.
+- A note is an attachment of type \`"file"\` with \`note: true\`: its \`text\` is Markdown (plain for a \`.txt\`), included whenever Cadence holds it — a note kept outside the data shows no \`text\`: leave it alone unless asked. Cadence extra: \`||text||\` (on one line) is hidden until tapped — use it for answers and hints. Every note is in the attachments. \`collapsed: true\`: unpinned; otherwise pinned, its text also shown in full at the top of the card, deck or folder, and while studying.
+- \`decks\`: \`{id, name, folderId, favorite?, attachments?, cards: [{cardId, importance?}]}\` — \`importance\` here overrides the card's own for this deck only.
+- \`cards\`: \`{id, name, type?, tags, aliases?, externalId?, defaultImportance, computedName?, tunes?, attachments}\`.
   - \`type\`: absent for an ordinary card, \`"tune"\` for one piece of music, \`"tuneset"\` for a set of tunes played back to back.
   - \`defaultImportance\`: how often the card is prioritised — 1 normal, 2 twice as important, 0.5 half.
-  - \`notes\`: Markdown. Cadence extra: \`||text||\` (on one line) is hidden until tapped — use it for answers and hints.
   - \`tunes\` (sets only): \`[{cardId, title, repeat?}]\`, in playing order; \`repeat\` = how many times that tune goes round (absent = once).
   - \`attachments\`: each has an \`index\` (its position on the card) and a \`type\`: \`"file"\` (\`name\`, \`mimeType\`, \`bytes\`, and \`text\` or \`base64\` when contents are included), \`"embed"\` (a link: \`url\`, \`mode\`, \`title?\`) or \`"card"\` (a reference to another card: \`cardId\`, \`title\`). A file with \`generated: true\` is a set's score, rebuilt by Cadence from its tunes.
 - \`attachmentContentIncluded\`: when false, attachments are given by name and size only: what is inside them can be neither read nor changed.
@@ -184,13 +185,11 @@ Every operation is an object with an \`"op"\` field and only the fields listed f
 ### Folders
 - \`{"op": "createFolder", "id": "new:…", "name": "…", "parentId"?: "…" | null, "notes"?: "…"}\`
 - \`{"op": "updateFolder", "id": "…", "name"?: "…", "parentId"?: "…" | null, "notes"?: "…"}\` — \`parentId\` moves it (null = top level); not into itself or one of its own sub-folders.
-  - \`notes\` (markdown, as on a card) **replaces** the whole current value; \`""\` removes them.
 - \`{"op": "deleteFolder", "id": "…"}\` — also deletes its sub-folders and every deck inside them. The cards stay in the library.
 
 ### Decks
 - \`{"op": "createDeck", "id": "new:…", "name": "…", "folderId"?: "…" | null, "favorite"?: true, "notes"?: "…", "cards"?: [{"cardId": "…", "importance"?: 2}]}\`
 - \`{"op": "updateDeck", "id": "…", "name"?: "…", "folderId"?: "…" | null, "favorite"?: true | false, "notes"?: "…"}\`
-  - \`notes\` (markdown, as on a card) **replaces** the whole current value; \`""\` removes them.
 - \`{"op": "deleteDeck", "id": "…"}\` — the cards stay in the library.
 - \`{"op": "addToDeck", "deckId": "…", "cards": [{"cardId": "…", "importance"?: 2}]}\` — a card already in the deck only has its importance updated.
 - \`{"op": "removeFromDeck", "deckId": "…", "cardIds": ["…"]}\` — each card must be in the deck.
@@ -199,7 +198,7 @@ Every operation is an object with an \`"op"\` field and only the fields listed f
 - \`{"op": "createCard", "id": "new:…", "name": "…", "type"?: "tune" | "tuneset", "tags"?: […], "aliases"?: […], "defaultImportance"?: 1, "notes"?: "…", "externalId"?: "…", "preferredSetting"?: …, "tunes"?: […], "computedName"?: true, "attachments"?: […], "decks"?: ["deck id", …]}\`
   - \`name\` is required — except with an \`externalId\`, where it is left out (see "Tunes, sets, TheSession and irishtune.info" below).
 - \`{"op": "updateCard", "id": "…", "name"?: "…", "type"?: "tune" | "tuneset" | null, "tags"?: […], "aliases"?: […], "defaultImportance"?: 1, "notes"?: "…", "tunes"?: […], "computedName"?: true | false, "removeAttachments"?: [{"index": 0, "match": "…"}], "addAttachments"?: […]}\`
-  - \`tags\`, \`aliases\`, \`notes\` and \`tunes\` **replace** the whole current value.
+  - \`tags\`, \`aliases\` and \`tunes\` **replace** the whole current value; \`notes\` is the first note's text (see the rules above).
   - \`removeAttachments\`: the attachment's \`index\` from the data, and \`match\` = its \`name\` (file), \`url\` (embed) or \`cardId\` (card reference), exactly. Put all removals for a card in one operation.
   - \`type\`: null makes it an ordinary card. A card that is a tune of some set must stay a tune. A card that stops being a set loses its tunes.
   - \`externalId\` can only be given when creating.

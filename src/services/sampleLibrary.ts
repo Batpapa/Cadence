@@ -5,6 +5,7 @@ import { fetchTuneById, tuneResultToCard, type TuneResult } from './theSessionSe
 import { CARD_TYPE_TUNESET } from './cardTypeService';
 import { defaultTuneRepeat, tunesetAbcPlaceholder } from './abcService';
 import { TUNESET_NAME_SEPARATOR } from './stateNormalise';
+import { NEW_NOTE_NAME, noteFile } from './notes';
 
 // ── A first library to learn from (2026-10-30) ───────────────────────────────
 // A brand-new user can start with a few example folders, decks and cards that
@@ -140,7 +141,7 @@ export async function fetchIrishSampleTunes(): Promise<TuneResult[]> {
 }
 
 function newCard(name: string, notes: string): Card {
-  return { id: generateId(), name, defaultImportance: 1, tags: [], content: { notes, attachments: [] } };
+  return { id: generateId(), name, defaultImportance: 1, tags: [], content: { notes: '', attachments: [noteFile(notes, NEW_NOTE_NAME, false)] } };
 }
 
 /** Writes a folder and what it holds into `s`, at the root. `deckCards` gives

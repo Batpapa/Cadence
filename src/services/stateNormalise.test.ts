@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { normaliseState } from './stateNormalise';
 import type { AppState, Card, CardRef, CardReferenceAttachment } from '../types';
+import { isNote, noteText } from './notes';
 
 function card(id: string, over: Partial<Card> = {}): Card {
   return {
@@ -79,7 +80,10 @@ describe('normaliseState — reference titles', () => {
     expect(a.name).toBe('Holder');
     expect(a.tags).toEqual(['x']);
     expect(a.defaultImportance).toBe(3);
-    expect(a.content.notes).toBe('keep me');
+    // Its single text of notes is taken in as a note (services/notes.ts, the
+    // one other thing a commit does to a card), its text intact.
+    expect(a.content.attachments.filter(isNote).map(noteText)).toEqual(['keep me']);
+    expect(a.content.attachments.some(x => x.type === 'card')).toBe(true);
     expect(s.cards['t']!.name).toBe('Fresh');
   });
 

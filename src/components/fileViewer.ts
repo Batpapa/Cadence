@@ -190,6 +190,11 @@ export function showPreviewModal(
   // is a finer one to place the bounds of a part on. PDFs since 2026-10-15
   // (group feedback): a page read at the dialog's size is a page read small.
   const isScore = isAbcFile(entry);
+  // A note (services/notes.ts, 2026-12-15): kept centred as its box grows
+  // with its text — the one viewer whose height changes by the user's typing,
+  // not under a finger pressing the same place (the user); and with the
+  // full-screen button every other viewer has.
+  const isNoteText = !isScore && isText(entry);
   // Transcribed, from the header (2026-11-28, the user: an icon there, the same
   // for a recording and a film, not one more row in the dialog): a recording's
   // region as its player has it, a film's whole sound — its setup is where the
@@ -215,13 +220,13 @@ export function showPreviewModal(
     maxWidth: isScore && opts?.initialFace === 'both' && save ? BOTH_FACES_WIDTH : modalWidth(entry),
     // The version arrows and the Sheet / ABC tabs are pressed again and again,
     // and every version, every face, is its own height (reported 2026-10-23).
-    pinTop: true,
+    pinTop: !isNoteText,
     // A score lays itself out in the dialog's whole height: its tools, the
     // score taking what is left, its controls (2026-11-20, the user).
     fill: isScore,
     onDismiss,
     guardDismiss: (dismiss) => hooks.guardClose?.(dismiss) ?? false,
-    expandable: isScore || m.startsWith('audio/') || m === 'application/pdf',
+    expandable: isScore || isNoteText || m.startsWith('audio/') || m === 'application/pdf',
     onExpandedChange: (expanded) => hooks.onExpanded?.(expanded),
     titleEdit: onRename
       ? {

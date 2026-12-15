@@ -25,6 +25,8 @@ export interface ContextMenuItem {
   /** Optional leading glyph. The row is already a flex line with a gap, so a
    *  menu where only some entries carry one still keeps its labels aligned. */
   icon?: ComponentChild;
+  /** The walkthrough's name for this entry (walkthrough/targets.ts). */
+  tour?: string;
 }
 
 /** A labelled divider grouping the items that follow it. Used where a menu
@@ -126,6 +128,7 @@ export function useContextMenu(items: ContextMenuEntry[]) {
       ) : (
         <button
           key={item.label}
+          data-tour={item.tour}
           class={`menu-item border-none${item.danger ? ' menu-item-danger' : ''}`}
           onClick={() => { close(); item.onClick(); }}
         >

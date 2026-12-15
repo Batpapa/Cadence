@@ -11,6 +11,7 @@ import { externalAttachmentBlobs, type ExportGate } from './attachmentStore';
 import { sanitizeAudioPresets } from './audioPresets';
 import { buildZipBlob, readZipBlob, isZipBlob, type ZipBlobEntry } from './zip';
 import { buildBackup } from './fullBackup';
+import { isNote, noteText, takeTextNotes } from './notes';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -270,6 +271,9 @@ function sanitizeAttachment(raw: unknown): unknown {
     if (typeof raw['mimeType'] !== 'string') raw['mimeType'] = 'text/plain';
     if (typeof raw['name'] !== 'string') raw['name'] = 'file.txt';
     sanitizeAudioPresets(raw);
+    // A note's fold (services/notes.ts): a boolean or nothing — anything else
+    // would be read as folded anyway, by a reader that asks for `false`.
+    if ('collapsed' in raw && typeof raw['collapsed'] !== 'boolean') delete raw['collapsed'];
     // A transcription's marks (types.ts, `transcribed`): only well-formed
     // ones kept — they are walked as a list, by shape.
     if ('transcribed' in raw) {
@@ -343,8 +347,11 @@ function sanitizeCard(raw: unknown): Card {
       ? card['tunes'].filter(isRecord).map(sanitizeCardRef)
       : [];
   }
-  if (typeof content['notes'] !== 'string') content['notes'] = '';
   content['attachments'] = Array.isArray(content['attachments']) ? content['attachments'].map(sanitizeAttachment) : [];
+  // Notes are text attachments (services/notes.ts): the single text a package
+  // of before V13 carries — or one written by hand, which an AI writes as
+  // often as not — becomes the first, « Notes.md », unfolded.
+  takeTextNotes(content, true);
   card['content'] = content;
   return card as unknown as Card;
 }
@@ -478,7 +485,9 @@ function cardFacts(card: Card, user: AppState): CardFacts {
     tunes: (card.tunes ?? [])
       .map(ref => `${ref.title}${ref.repeat && ref.repeat > 1 ? ` ×${ref.repeat}` : ''}`)
       .join('; '),
-    notes: card.content.notes,
+    // The notes' texts (services/notes.ts), those in hand: one outside the
+    // blob would have to come down first, which a report does not wait for.
+    notes: card.content.attachments.filter(isNote).map(noteText).filter(t => t.trim()).join('\n\n'),
     reviewCount: String(history.length),
     reviews: history.map(e => `${new Date(e.ts).toISOString().slice(0, 10)}:${e.rating}`).join('; '),
   };

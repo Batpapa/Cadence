@@ -1607,7 +1607,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       {/* Its note, whatever the view (2026-11-28, the user) — under the date,
           before the player: read before listening. */}
       {notesShown && session.notes?.trim() && (
-        <div class="mt-3"><NotesShown notes={session.notes} /></div>
+        <div class="mt-3"><NotesShown notes={session.notes} ground /></div>
       )}
 
       {/* A refusal said rather than a ▶ that does nothing: play() is not

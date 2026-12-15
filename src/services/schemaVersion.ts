@@ -5,4 +5,4 @@
  *  out of this file for version.json (`schemaVersion`), and updateRequired.ts
  *  compares against it — neither may pull in migration.ts and what it imports.
  *  Keep the line below exactly as it is written: a plain number. */
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;

@@ -1,4 +1,4 @@
-import type { AppState, Attachment, Card, CardRef, Deck, Folder, SessionRating } from '../../types';
+import type { AppState, Attachment, Card, CardRef, SessionRating } from '../../types';
 import { generateId } from '../../utils';
 import { arrayBufferToBase64 } from '../fileTransfer';
 import { removeCards } from '../cardService';
@@ -7,6 +7,8 @@ import { CARD_TYPES, applyCardType, isTune, isTuneset } from '../cardTypeService
 import { findSetsContaining } from '../cardRefService';
 import { safeExternalUrl } from '../embedService';
 import { typeFromUrl } from '../remoteFile';
+import { NEW_NOTE_NAME, isNote, noteFile } from '../notes';
+import { newItemId } from '../attachmentIds';
 
 // ── Smart edit: the operations (2026-10-11) ──────────────────────────────────
 // What an external tool (a script, an AI) sends back is a LIST OF OPERATIONS,
@@ -216,10 +218,25 @@ function bool(op: Op, field: string): boolean {
   return op[field] as boolean;
 }
 
-/** A deck's or a folder's notes as their pages store them: absent rather
- *  than empty. */
-function setNotes(target: Deck | Folder, text: string): void {
-  if (text.trim()) target.notes = text; else delete target.notes;
+/** An operation's `notes` (services/notes.ts): a shortcut onto the FIRST note
+ *  of a list — notes are text attachments since 2026-12-15, and most requests
+ *  ask for nothing more than "the notes". Its text replaced, same note; none
+ *  yet, a « Note.md » unfolded at the head; `""` removes it. More notes are
+ *  attachments like any other. Returns the list to store. */
+function withFirstNote(list: Attachment[], text: string): Attachment[] {
+  const at = list.findIndex(isNote);
+  if (!text.trim()) return at === -1 ? list : list.filter((_, i) => i !== at);
+  if (at === -1) return [noteFile(text, NEW_NOTE_NAME, false, newItemId()), ...list];
+  const old = list[at] as Extract<Attachment, { type: 'file' }>;
+  // Inline from here: the rule sends it out again if it belongs there, and
+  // condemns the old copy (mutateWithRule, which applies these operations).
+  const { external: _external, ...kept } = old;
+  const next = { ...kept, data: noteFile(text, '', false).data };
+  return list.map((a, i) => (i === at ? next : a));
+}
+
+function notesText(op: Op): string {
+  return str(op, 'notes');
 }
 
 function positive(v: unknown, field: string): number {
@@ -336,7 +353,7 @@ class Runner {
     const label = name(op);
     const parentId = this.parent(op, 'parentId');
     this.s.folders[id] = { id, name: label, folderIds: [], deckIds: [] };
-    if (op['notes'] !== undefined) setNotes(this.s.folders[id]!, str(op, 'notes'));
+    if (op['notes'] !== undefined) this.setOwnNotes(this.s.folders[id]!, notesText(op));
     if (parentId) this.s.folders[parentId]!.folderIds.push(id); else this.s.rootFolderIds.push(id);
     this.note('folder', id, 'create', label);
   }
@@ -352,7 +369,7 @@ class Runner {
       moveFolderToParent(this.s, id, parentId);
       fields.push('parentId');
     }
-    if (op['notes'] !== undefined) { setNotes(folder, str(op, 'notes')); fields.push('notes'); }
+    if (op['notes'] !== undefined) { this.setOwnNotes(folder, notesText(op)); fields.push('notes'); }
     this.note('folder', id, 'update', folder.name, fields);
   }
 
@@ -397,7 +414,7 @@ class Runner {
     const folderId = this.parent(op, 'folderId');
     this.s.decks[id] = { id, name: label, entries: [] };
     if (op['favorite'] !== undefined && bool(op, 'favorite')) this.s.decks[id]!.favorite = true;
-    if (op['notes'] !== undefined) setNotes(this.s.decks[id]!, str(op, 'notes'));
+    if (op['notes'] !== undefined) this.setOwnNotes(this.s.decks[id]!, notesText(op));
     moveDeckToParent(this.s, id, folderId);
     if (op['cards'] !== undefined) this.addEntries(id, list(op, 'cards'));
     this.note('deck', id, 'create', label);
@@ -412,7 +429,7 @@ class Runner {
       if (bool(op, 'favorite')) deck.favorite = true; else delete deck.favorite;
       fields.push('favorite');
     }
-    if (op['notes'] !== undefined) { setNotes(deck, str(op, 'notes')); fields.push('notes'); }
+    if (op['notes'] !== undefined) { this.setOwnNotes(deck, notesText(op)); fields.push('notes'); }
     if ('folderId' in op) { moveDeckToParent(this.s, id, this.parent(op, 'folderId')); fields.push('folderId'); }
     this.note('deck', id, 'update', deck.name, fields);
   }
@@ -467,6 +484,12 @@ class Runner {
     });
   }
 
+  /** A deck's or a folder's first note (withFirstNote); no list kept empty. */
+  private setOwnNotes(owner: { attachments?: Attachment[] }, text: string): void {
+    const list = withFirstNote(owner.attachments ?? [], text);
+    if (list.length) owner.attachments = list; else delete owner.attachments;
+  }
+
   private attachment(raw: unknown): Attachment {
     if (!raw || typeof raw !== 'object') throw new Fail('badField', { field: 'attachments' });
     const a = raw as Op;
@@ -480,7 +503,12 @@ class Runner {
       const mimeType = optStr(a, 'mimeType')?.trim()
         || typeFromUrl(`https://cadence.invalid/${encodeURIComponent(fileName)}`)
         || (hasText ? 'text/plain' : 'application/octet-stream');
-      return { type: 'file', name: fileName, mimeType, data: hasText ? utf8Base64(a['text'] as string) : b64 };
+      // A note's fold (services/notes.ts), for a text file: unfolded unless
+      // said otherwise, as the « Note » entry makes one.
+      const file: Attachment = { type: 'file', name: fileName, mimeType, data: hasText ? utf8Base64(a['text'] as string) : b64, itemId: newItemId() };
+      if (a['collapsed'] !== undefined && typeof a['collapsed'] !== 'boolean') throw new Fail('badField', { field: 'collapsed' });
+      if (isNote(file)) file.collapsed = a['collapsed'] === true;
+      return file;
     }
     if (a['type'] === 'embed') {
       const url = str(a, 'url').trim();
@@ -514,7 +542,7 @@ class Runner {
       card.defaultImportance = positive(op['defaultImportance'], 'defaultImportance');
       fields.push('defaultImportance');
     }
-    if (op['notes'] !== undefined) { card.content.notes = str(op, 'notes'); fields.push('notes'); }
+    if (op['notes'] !== undefined) { card.content.attachments = withFirstNote(card.content.attachments, notesText(op)); fields.push('notes'); }
     if (op['tunes'] !== undefined) {
       if (!isTuneset(card)) throw new Fail('tunesNotSet');
       card.tunes = this.tunes(card, op['tunes']);
@@ -573,7 +601,8 @@ class Runner {
     const card = this.card(op['id']);
     const fields: string[] = [];
     if (op['name'] !== undefined) { card.name = name(op); fields.push('name'); }
-    this.common(card, op, fields);
+    // Removals first: their indices are the data's, which `notes` (the first
+    // note, withFirstNote) may shift by adding or removing a note at the head.
     if (op['removeAttachments'] !== undefined) {
       const atts = card.content.attachments;
       const doomed = list(op, 'removeAttachments').map(raw => {
@@ -588,6 +617,7 @@ class Runner {
       card.content.attachments = atts.filter((_, i) => !doomed.includes(i));
       fields.push('removeAttachments');
     }
+    this.common(card, op, fields);
     if (op['addAttachments'] !== undefined) {
       card.content.attachments.push(...list(op, 'addAttachments').map(a => this.attachment(a)));
       fields.push('addAttachments');

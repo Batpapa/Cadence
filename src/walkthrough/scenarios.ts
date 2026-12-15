@@ -7,6 +7,7 @@ import { irishTradEnabled, theSessionOffered, irishTuneInfoOffered, tuneAnalyser
 import { transcriptionsOf } from '../transcription/model';
 import { sessionsOf } from '../session/detections';
 import { CARD_TYPE_TUNE, isTuneset } from '../services/cardTypeService';
+import { isNote, noteText } from '../services/notes';
 import { decksInSidebarOrder, revealDeckInSidebar } from '../components/sidebar';
 
 // ── Guided walkthroughs (2026-10-27) ─────────────────────────────────────────
@@ -196,6 +197,11 @@ export const SCENARIOS: ReadonlyArray<Scenario> = [
       const created = () => cardCount() > before;
       // With no deck at all, Cadence asks nothing and the card is made at once.
       const hasDecks = () => deckIds().length > 0;
+      // The card made here, and whether a note of it has been written yet
+      // (services/notes.ts): what the note's step waits for.
+      const beforeIds = new Set(Object.keys(appState.value.cards));
+      const newCard = () => Object.values(appState.value.cards).find(c => !beforeIds.has(c.id));
+      const noteWritten = () => !!newCard()?.content.attachments.some(a => isNote(a) && !!noteText(a).trim());
       return [
         { target: 'nav-library', action: 'click', titleKey: 'walkthrough.createCard.library.title', textKey: 'walkthrough.createCard.library.text' },
         { target: 'new-card', action: 'click', titleKey: 'walkthrough.createCard.newCard.title', textKey: 'walkthrough.createCard.newCard.text' },
@@ -217,10 +223,15 @@ export const SCENARIOS: ReadonlyArray<Scenario> = [
         { target: 'card-tags', titleKey: 'walkthrough.createCard.tags.title', textKey: 'walkthrough.createCard.tags.text' },
         // The type only where there are types to choose (the Music extension).
         { target: 'card-type', titleKey: 'walkthrough.createCard.type.title', textKey: 'walkthrough.createCard.type.text', available: () => cardTypesOffered() },
-        { target: 'card-notes-edit', action: 'click', titleKey: 'walkthrough.createCard.notes.title', textKey: 'walkthrough.createCard.notes.edit' },
-        { target: 'card-notes-text', action: 'do', titleKey: 'walkthrough.createCard.notes.title', textKey: 'walkthrough.createCard.notes.write' },
-        { target: 'card-notes-edit', action: 'click', titleKey: 'walkthrough.createCard.notes.title', textKey: 'walkthrough.createCard.notes.save' },
-        { target: 'card-notes', titleKey: 'walkthrough.createCard.notes.title', textKey: 'walkthrough.createCard.notes.result' },
+        // A note (2026-12-15): the « Pièces jointes »'s +, its « Note » entry, the
+        // viewer — kept open until something is saved — then the note
+        // pinned at the top of the card.
+        { target: 'content-add', action: 'click', titleKey: 'walkthrough.createCard.notes.title', textKey: 'walkthrough.createCard.notes.edit' },
+        { target: 'content-add-note', action: 'click', titleKey: 'walkthrough.createCard.notes.title', textKey: 'walkthrough.createCard.notes.entry' },
+        { target: 'modal', action: 'do', until: noteWritten, deny: ['modal-close'],
+          titleKey: 'walkthrough.createCard.notes.title', textKey: 'walkthrough.createCard.notes.write' },
+        { target: 'modal-close', action: 'click', titleKey: 'walkthrough.createCard.notes.title', textKey: 'walkthrough.createCard.notes.save' },
+        { target: 'card-pinned', titleKey: 'walkthrough.createCard.notes.title', textKey: 'walkthrough.createCard.notes.result' },
         { target: 'card-attachments', titleKey: 'walkthrough.createCard.attachments.title', textKey: 'walkthrough.createCard.attachments.text' },
         { target: 'card-history', titleKey: 'walkthrough.createCard.history.title', textKey: 'walkthrough.createCard.history.text' },
         { target: 'card-stats', titleKey: 'walkthrough.createCard.stats.title', textKey: 'walkthrough.createCard.stats.text' },

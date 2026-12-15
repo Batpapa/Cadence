@@ -629,3 +629,69 @@ describe('when Drive turns out to be unreachable mid-pass', () => {
     expect(missing.every(m => m.reason === 'gone')).toBe(true);
   });
 });
+
+// ── Decks and folders hold attachments too (2026-12-15) ─────────────────────
+// Their « Pièces jointes » (attachmentOwners.ts). What is pinned down: every walk
+// counts their files as referenced, so nothing of theirs is swept, left out
+// of a backup, or left unsent — and a write anchored on one finds it again.
+
+describe('the attachments of a deck or a folder', () => {
+  const withDeckAndFolder = (deckAtts: Attachment[], folderAtts: Attachment[], thresholdKb?: number): AppState =>
+    ({
+      id: 'u', attachmentThresholdKb: thresholdKb, cards: {},
+      decks: { d1: { id: 'd1', name: 'Reels', entries: [], attachments: deckAtts } },
+      folders: { f1: { id: 'f1', name: 'Session', folderIds: [], deckIds: ['d1'], attachments: folderAtts } },
+    }) as unknown as AppState;
+  const pendingExternal = (id: string): Attachment =>
+    ({ type: 'file', name: id + '.pdf', mimeType: 'application/pdf', data: '', external: { id, bytes: 3 } }) as Attachment;
+
+  beforeEach(() => {
+    held.clear(); graveyard.clear(); hooks.onPut = null;
+    drive.connected = true; drive.unreachable = false; drive.downloads = 0;
+    snaps.states = []; snaps.broken = false;
+  });
+
+  it('keeps their local bytes through the sweep', async () => {
+    held.set('e-deck', new Blob([new Uint8Array([1])]));
+    held.set('e-folder', new Blob([new Uint8Array([2])]));
+    held.set('e-orphan', new Blob([new Uint8Array([3])]));
+    store.state = withDeckAndFolder([smallExternal('e-deck')], [smallExternal('e-folder')]);
+    expect(await sweepLocalAttachments()).toBe(1);
+    expect([...held.keys()].sort()).toEqual(['e-deck', 'e-folder']);
+  });
+
+  it('counts them in what waits for Drive, and writes the Drive id back onto them', async () => {
+    held.set('p1', new Blob([new Uint8Array([1])]));
+    store.state = withDeckAndFolder([pendingExternal('p1')], []);
+    const { uploadPendingAttachments, pendingAttachmentUploads } = await import('./attachmentStore');
+    expect((await pendingAttachmentUploads(store.state)).ids).toEqual(['p1']);
+    await uploadPendingAttachments();
+    const att = store.state.decks['d1']!.attachments![0] as { external: { driveFileId?: string } };
+    expect(att.external.driveFileId).toBe('drive-new');
+  });
+
+  it('puts their bytes in a backup, naming the deck when one cannot be fetched', async () => {
+    held.set('e-deck', new Blob([new Uint8Array([1, 2])]));
+    const { attachmentLists } = await import('./attachmentOwners');
+    const s = withDeckAndFolder([smallExternal('e-deck')], [smallExternal('e-lost')]);
+    const { blobs, missing } = await externalAttachmentBlobs(attachmentLists(s));
+    expect([...blobs.keys()]).toEqual(['e-deck']);
+    expect(missing).toEqual([{ card: 'Session', name: 'e-lost.abc', reason: 'gone' }]);
+  });
+
+  it('converts them like a card\'s, writing back into the right list', async () => {
+    store.state = withDeckAndFolder([bigInline('deck.mp3')], [bigInline('folder.mp3')]);
+    const r = await applyConversion();
+    expect(r.out).toBe(2);
+    for (const att of [store.state.decks['d1']!.attachments![0], store.state.folders['f1']!.attachments![0]]) {
+      const f = att as { data: string; external?: { id: string } };
+      expect(f.data).toBe('');
+      expect(held.has(f.external!.id)).toBe(true);
+    }
+  });
+
+  it('weighs them with the rest', () => {
+    const s = withDeckAndFolder([smallExternal('a')], [smallExternal('b')]);
+    expect(externalAttachmentBytes(s)).toBe(6);
+  });
+});

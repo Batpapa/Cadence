@@ -9,6 +9,7 @@ import { afterBootIdle } from '../bootSettled';
 import { signal } from '@preact/signals';
 import { isDriveAuthFailure } from './driveAuthFailure';
 import { NetworkFailure } from './networkErrors';
+import { attachmentLists, attachmentListOf, asLists, ownerKey, type AttachmentList, type AttachmentOwner } from './attachmentOwners';
 
 // ── Resolving an attachment's bytes ──────────────────────────────────────────
 // One module owns two questions, and nothing else may answer them by hand:
@@ -259,19 +260,21 @@ export async function mutateWithRule(recipe: (s: AppState) => void): Promise<voi
 
   const externalIds = (st: AppState) => {
     const ids = new Set<string>();
-    for (const { att } of externalFilesIn(Object.values(st.cards ?? {}))) ids.add(att.external.id);
+    for (const { att } of externalAttachments(st)) ids.add(att.external.id);
     return ids;
   };
   const still = externalIds(after);
-  for (const { att } of externalFilesIn(Object.values(before.cards ?? {}))) {
+  for (const { att } of externalAttachments(before)) {
     if (!still.has(att.external.id)) void condemnAttachmentFile(att);
   }
 
   const belongsOut = await attachmentRule(after);
   const changes: PlannedChange[] = [];
-  for (const [cardId, card] of Object.entries(after.cards ?? {})) {
-    const atts = card.content?.attachments ?? [];
-    const old = new Set((before.cards?.[cardId]?.content?.attachments ?? [])
+  // Every list, the decks' and folders' too (attachmentOwners.ts), each
+  // compared with the same owner's list before.
+  const beforeLists = new Map(attachmentLists(before).map(l => [ownerKey(l.owner), l.attachments]));
+  for (const { owner, attachments: atts } of attachmentLists(after)) {
+    const old = new Set((beforeLists.get(ownerKey(owner)) ?? [])
       .flatMap(a => a.type === 'file' && !a.external ? [a.name + '\0' + a.data] : []));
     for (let index = 0; index < atts.length; index++) {
       const att = atts[index];
@@ -280,7 +283,7 @@ export async function mutateWithRule(recipe: (s: AppState) => void): Promise<voi
       try {
         const built = await externaliseEntry({ name: att.name, data: att.data, mimeType: att.mimeType });
         if (!built.external) continue;
-        changes.push({ cardId, index, name: att.name, was: { data: att.data }, data: '', external: built.external, att: built });
+        changes.push({ owner, index, name: att.name, was: { data: att.data }, data: '', external: built.external, att: built });
       } catch (e) {
         // No room for the local row: it stays inline, as attachmentFor keeps it.
         console.warn('[attachments] keeping ' + att.name + ' in the blob — could not store it locally', e);
@@ -292,7 +295,7 @@ export async function mutateWithRule(recipe: (s: AppState) => void): Promise<voi
   await mutate(s => {
     filed.length = 0;
     for (const ch of changes) {
-      const att = s.cards[ch.cardId]?.content?.attachments?.[ch.index];
+      const att = attachmentListOf(s, ch.owner)?.[ch.index];
       if (!stillTheOneRead(att, ch)) continue;
       att.data = ch.data;
       att.external = ch.external;
@@ -435,27 +438,29 @@ export async function replaceExternalBytes(
 // ── Walking a library's externalised attachments ─────────────────────────────
 
 interface ExternalHit {
-  /** The card it hangs on. Carried along because a message about a file the
-   *  user has to go and find says nothing useful without it. */
-  card: Card;
+  /** The card, deck or folder it hangs on. Carried along because a message
+   *  about a file the user has to go and find says nothing useful without it. */
+  owner: AttachmentOwner;
   att: FileAttachment & { external: ExternalFile };
 }
 
-function externalFilesIn(cards: Iterable<Card>): ExternalHit[] {
+function externalFilesIn(lists: Iterable<AttachmentList>): ExternalHit[] {
   const out: ExternalHit[] = [];
-  for (const card of cards) {
-    for (const att of card.content?.attachments ?? []) {
+  for (const { owner, attachments } of lists) {
+    for (const att of attachments) {
       if (att.type === 'file' && att.external) {
-        out.push({ card, att: att as FileAttachment & { external: ExternalFile } });
+        out.push({ owner, att: att as FileAttachment & { external: ExternalFile } });
       }
     }
   }
   return out;
 }
 
-/** The same, over a whole state. */
+/** The same, over a whole state: its cards', decks' and folders' lists
+ *  (attachmentOwners.ts) — what the sweeps, the backlog and the purge count
+ *  as referenced. */
 function externalAttachments(user: AppState): ExternalHit[] {
-  return externalFilesIn(Object.values(user.cards ?? {}));
+  return externalFilesIn(attachmentLists(user));
 }
 
 /** What this library's externalised attachments weigh, read straight from the
@@ -480,7 +485,8 @@ export function externalAttachmentBytes(user: AppState): number {
 
 /** A file an export could not put back together. */
 export interface UnresolvedAttachment {
-  /** The card's name, so the message can say where to look. */
+  /** The name of the card — or deck, or folder — it hangs on, so the message
+   *  can say where to look. */
   card: string;
   name: string;
   reason: MissingReason;
@@ -513,7 +519,7 @@ function pastRecovery(e: unknown): boolean {
 
 function unresolved(hit: ExternalHit, e: unknown): UnresolvedAttachment {
   return {
-    card: hit.card.name,
+    card: hit.owner.name,
     name: hit.att.name,
     // Anything that is not one of the three known situations is reported as a
     // network failure: of the three it is the one the user can act on.
@@ -521,16 +527,17 @@ function unresolved(hit: ExternalHit, e: unknown): UnresolvedAttachment {
   };
 }
 
-/** Puts every externalised attachment of `cards` back inline, IN PLACE — so
- *  the caller passes a copy, this being the state the app is still running on.
+/** Puts every externalised attachment of `cards` (or of any lists,
+ *  attachmentOwners.ts) back inline, IN PLACE — so the caller passes a copy,
+ *  this being the state the app is still running on.
  *
  *  `external` is dropped as well as `data` refilled, which is the point: what
  *  comes out is a card in the shape every reader has always understood, so an
  *  older build, another person's device and the hand-crafted-file path all read
  *  it without having to know that externalisation exists. */
-export async function inlineExternalAttachments(cards: Iterable<Card>): Promise<UnresolvedAttachment[]> {
+export async function inlineExternalAttachments(cards: Iterable<Card | AttachmentList>): Promise<UnresolvedAttachment[]> {
   const missing: UnresolvedAttachment[] = [];
-  const hits = externalFilesIn(cards);
+  const hits = externalFilesIn(asLists(cards));
   for (let i = 0; i < hits.length; i++) {
     const hit = hits[i]!;
     try {
@@ -550,17 +557,18 @@ export async function inlineExternalAttachments(cards: Iterable<Card>): Promise<
   return missing;
 }
 
-/** The bytes of every externalised attachment of `cards`, by external id — for
- *  a format that carries them beside the state instead of inside it (.cdbf).
+/** The bytes of every externalised attachment of `cards` (or of any lists:
+ *  a backup gives them all, attachmentOwners.ts), by external id — for a
+ *  format that carries them beside the state instead of inside it (.cdbf).
  *
  *  Keyed by id rather than by card: an id names one immutable set of bytes, so
  *  two references to it are one entry in the archive rather than two. */
 export async function externalAttachmentBlobs(
-  cards: Iterable<Card>,
+  cards: Iterable<Card | AttachmentList>,
 ): Promise<{ blobs: Map<string, Blob>; missing: UnresolvedAttachment[] }> {
   const blobs = new Map<string, Blob>();
   const missing: UnresolvedAttachment[] = [];
-  const hits = externalFilesIn(cards);
+  const hits = externalFilesIn(asLists(cards));
   for (let i = 0; i < hits.length; i++) {
     const hit = hits[i]!;
     if (blobs.has(hit.att.external.id)) continue;
@@ -692,8 +700,8 @@ async function uploadAttachmentHere(externalId: string, interactive: boolean): P
   const adopted = await uploadedElsewhere(appState.value.id, externalId);
   if (adopted) {
     await mutate(s => {
-      for (const card of Object.values(s.cards ?? {})) {
-        for (const att of card.content?.attachments ?? []) {
+      for (const { attachments } of attachmentLists(s)) {
+        for (const att of attachments) {
           if (att.type === 'file' && att.external?.id === externalId) att.external.driveFileId = adopted;
         }
       }
@@ -713,8 +721,8 @@ async function uploadAttachmentHere(externalId: string, interactive: boolean): P
     const driveFileId = await drive.uploadCompanionFileInto(folder, found.att.name, blob, interactive);
 
     await mutate(s => {
-      for (const card of Object.values(s.cards ?? {})) {
-        for (const att of card.content?.attachments ?? []) {
+      for (const { attachments } of attachmentLists(s)) {
+        for (const att of attachments) {
           if (att.type === 'file' && att.external?.id === externalId) att.external.driveFileId = driveFileId;
         }
       }
@@ -787,8 +795,8 @@ export async function conversionPlan(user: AppState): Promise<ConversionPlan> {
   const belongsOut = await attachmentRule(user);
   const out = { count: 0, bytes: 0 };
   const back = { count: 0, bytes: 0 };
-  for (const card of Object.values(user.cards ?? {})) {
-    for (const att of card.content?.attachments ?? []) {
+  for (const { attachments } of attachmentLists(user)) {
+    for (const att of attachments) {
       if (att.type !== 'file') continue;
       if (att.external) {
         if (belongsOut(att.external.bytes)) continue;
@@ -818,7 +826,8 @@ export async function conversionPlan(user: AppState): Promise<ConversionPlan> {
  *  attachment must still be the one that was read: same external id (ids name
  *  immutable bytes), or, inline, the same data. */
 interface PlannedChange {
-  cardId: string;
+  /** Whose list: a card's, a deck's or a folder's (attachmentOwners.ts). */
+  owner: Pick<AttachmentOwner, 'kind' | 'id'>;
   index: number;
   name: string;
   /** What was there when the walk read it: its external id, or its inline data. */
@@ -857,8 +866,7 @@ export async function applyConversion(): Promise<{ out: number; back: number; fa
    *  asked, which is what the user is told at the end. */
   let doomed = false;
 
-  for (const [cardId, card] of Object.entries(user.cards ?? {})) {
-    const atts = card.content?.attachments ?? [];
+  for (const { owner, attachments: atts } of attachmentLists(user)) {
     for (let index = 0; index < atts.length; index++) {
       const att = atts[index];
       if (!att || att.type !== 'file') continue;
@@ -877,12 +885,12 @@ export async function applyConversion(): Promise<{ out: number; back: number; fa
           // `att` keeps the reference the state is about to lose: once the
           // bytes are back in the blob, nothing remembers which Drive file
           // they came from.
-          changes.push({ cardId, index, name: att.name, was: { externalId: att.external.id }, data: entry.data, att });
+          changes.push({ owner, index, name: att.name, was: { externalId: att.external.id }, data: entry.data, att });
         } else {
           if (!belongsOut(inlineBytes(att))) continue;
           const built = await externaliseEntry({ name: att.name, data: att.data, mimeType: att.mimeType });
           if (!built.external) continue;
-          changes.push({ cardId, index, name: att.name, was: { data: att.data }, external: built.external, data: '', att: built });
+          changes.push({ owner, index, name: att.name, was: { data: att.data }, external: built.external, data: '', att: built });
         }
       } catch (e) {
         failed++;
@@ -905,7 +913,7 @@ export async function applyConversion(): Promise<{ out: number; back: number; fa
     await mutate(s => {
       applied.length = 0;   // the recipe may run more than once
       for (const ch of changes) {
-        const att = s.cards[ch.cardId]?.content?.attachments?.[ch.index];
+        const att = attachmentListOf(s, ch.owner)?.[ch.index];
         if (!stillTheOneRead(att, ch)) continue;
         att.data = ch.data;
         if (ch.external) att.external = ch.external;
@@ -1259,8 +1267,8 @@ export async function reuploadResurrected(discarded: AppState): Promise<number> 
   }
   if (resend.size === 0) return untrashed;
   await mutate(s => {
-    for (const card of Object.values(s.cards ?? {})) {
-      for (const a of card.content?.attachments ?? []) {
+    for (const { attachments } of attachmentLists(s)) {
+      for (const a of attachments) {
         if (a.type === 'file' && a.external && resend.has(a.external.id)) delete a.external.driveFileId;
       }
     }
@@ -1290,13 +1298,14 @@ export function uploadAttachmentSoon(att: Attachment): void {
   void refreshAttachmentBacklog();
 }
 
-/** Condemns the Drive copies of everything hanging off `cards`, for a whole
- *  card being deleted. Same act as removing one attachment, in bulk.
+/** Condemns the Drive copies of everything hanging off `cards` (or any
+ *  lists: a deck or a folder being deleted), for a whole card being deleted.
+ *  Same act as removing one attachment, in bulk.
  *
  *  Nothing local is dropped here either — the sweep owns that, because it is
  *  the only thing that counts a snapshot as a reference. */
-export async function condemnCardAttachments(cards: Iterable<Card>): Promise<void> {
-  for (const { att } of externalFilesIn(cards)) await condemnAttachmentFile(att);
+export async function condemnCardAttachments(cards: Iterable<Card | AttachmentList>): Promise<void> {
+  for (const { att } of externalFilesIn(asLists(cards))) await condemnAttachmentFile(att);
 }
 
 // There is deliberately no "forget this attachment's bytes" any more. It

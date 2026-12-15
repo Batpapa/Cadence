@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { RefObject, ComponentChild } from 'preact';
 import type { Attachment, AudioPreset, FileAttachment, FileEntry, EmbedEntry, Card, CardRef, ResolvableFile } from '../types';
 import { identityOf, type AttachmentIdentity, type AudioPresetsBinding } from '../services/audioPresets';
@@ -9,10 +9,10 @@ import { hydratedEntry } from '../services/attachmentStore';
 import { showResolveFailure } from './resolveFailure';
 import {
   TrashIcon, PlusIcon, GearIcon, WrenchIcon, PencilIcon, ExternalLinkIcon, LinkIcon, PlayIcon,
-  MusicNoteIcon, FileAudioIcon, VideoIcon, ImageIcon, NotesIcon, FileIcon,
+  MusicNoteIcon, FileAudioIcon, VideoIcon, ImageIcon, NotesIcon, FileIcon, PinIcon,
 } from './icons';
 import { IconButton } from './ui';
-import { fromAttrs, originOf } from './navOrigin';
+import { fromAttrs, originOf, flashOrigin } from './navOrigin';
 import { useContextMenu } from './contextMenu';
 import { showPreviewModal } from './fileViewer';
 import type { PreviewSaveResult, AudioSyncBinding, AudioSyncCarry, PreviewModalOpts } from './viewerShared';
@@ -38,6 +38,9 @@ import { theSessionOffered, irishTuneInfoOffered, transcribeFromOffered } from '
 import { downloadIcon } from './playbackIcons';
 import { transcriptionOfVersion } from '../transcription/cardLinks';
 import { viewMimeType } from '../services/heic';
+import { NEW_NOTE_NAME, isNote, isCollapsed, isMarkdownNote, noteFile, noteText } from '../services/notes';
+import { newItemId } from '../services/attachmentIds';
+import { renderNotes } from './markdown';
 
 // ── MIME helpers ──────────────────────────────────────────────────────────────
 
@@ -237,7 +240,7 @@ function useReorderDrag(
   }, [index, editable]);
 }
 
-function AttachmentRow({ index, editable, onReorder, scratch, fromKey, children }: {
+function AttachmentRow({ index, editable, onReorder, scratch, fromKey, below, plain, leadsTo, children }: {
   index: number;
   editable: boolean;
   onReorder: (from: number, insertBefore: number) => void;
@@ -246,18 +249,103 @@ function AttachmentRow({ index, editable, onReorder, scratch, fromKey, children 
    *  when the card it opens is gone back from. By position: a set can hold
    *  one tune twice. */
   fromKey?: string;
+  /** No frame, the row a discreet heading over `below`: a pinned note's
+   *  text at the top reads as the card's text, not as a file (2026-12-15, the
+   *  user — on a question card, the note IS the card). */
+  plain?: boolean;
+  /** Under a plain row: the note's text. */
+  below?: ComponentChild;
+  /** A plain row's key of the row it leads to (fromAttrs): a tap anywhere on
+   *  it scrolls there and lights it up (the user, 2026-12-15). */
+  leadsTo?: string;
   children: preact.ComponentChildren;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useReorderDrag(ref, index, editable, scratch, onReorder);
+  const grip = editable && (
+    <span class="text-dim cursor-grab active:cursor-grabbing shrink-0 text-xs select-none">⠿</span>
+  );
+  // The same element either way — the drag is wired to it once (useReorderDrag).
+  if (plain) {
+    return (
+      // On a ground of its own, an accent line down its left (the user,
+      // 2026-12-15, after an analysis's note shown on its page — NotesShown):
+      // set apart from the page, and read as the card's own text.
+      <div
+        ref={ref}
+        class={`note-shown rounded-r-lg group bg-surface/50 border-l-2 border-accent px-3 py-2 space-y-1${leadsTo ? ' cursor-pointer' : ''}`}
+        title={leadsTo ? t('notes.showInContent') : undefined}
+        onClick={leadsTo ? (e) => goToRow(e, leadsTo) : undefined}
+        {...(fromKey ? fromAttrs(fromKey) : {})}
+      >
+        {(grip || children) && <div class="flex items-center gap-1 min-h-[24px]">{grip}{children}</div>}
+        {below}
+      </div>
+    );
+  }
   return (
     <div ref={ref} class="flex items-center gap-1 px-3 py-0.5 rounded border border-border group" {...(fromKey ? fromAttrs(fromKey) : {})}>
-      {editable && (
-        <span class="text-dim cursor-grab active:cursor-grabbing shrink-0 text-xs select-none">⠿</span>
-      )}
+      {grip}
       {children}
     </div>
   );
+}
+
+// ── Notes (2026-12-15, services/notes.ts) ────────────────────────────────────
+// A text file of the « Pièces jointes ». Folded, it is a row like any other; unfolded,
+// its text shows under its row, here and while studying. Written only in the
+// viewer, never in place (the user): a tap on its name opens it there.
+
+/** Rendered markdown, a DOM element from markdown.ts, inside a Preact tree. */
+function RenderedNotes({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { ref.current!.replaceChildren(renderNotes(text)); });
+  return <div ref={ref} />;
+}
+
+/** The heading over a pinned note's text (services/notes.ts): its name, and
+ *  nothing else — always shown, the pinned notes' names are their section's
+ *  titles (the user). No buttons up here: the whole block leads to the note's
+ *  row in the « Pièces jointes » (goToRow), which has them (the user, 2026-12-15). */
+function NoteHeading({ entry }: { entry: FileEntry }) {
+  return <span class="text-sm font-semibold text-primary truncate">{splitFileName(entry.name).base}</span>;
+}
+
+/** A tap on a pinned note: to its row in the « Pièces jointes », scrolled to and lit
+ *  up with the gold ring of a row gone back to (navOrigin.ts) — the row has
+ *  the pin, and opens the note. Except where the tap means something else:
+ *  a hidden passage it reveals, a link it opens, a selection just made (its
+ *  mouse release is a click too). */
+function goToRow(e: MouseEvent, rowKey: string): void {
+  const target = e.target instanceof Element ? e.target : null;
+  if (target?.closest('a, .spoiler')) return;
+  if (window.getSelection()?.toString()) return;
+  document.querySelector(`[data-from="${CSS.escape(rowKey)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  flashOrigin(document.body, rowKey);
+}
+
+/** An unfolded note's text, where it stands: markdown rendered, anything else
+ *  as written. One kept outside the blob comes down first, as an incipit's
+ *  score does (incipit.tsx) — never asking for a token: nobody tapped. */
+function NoteBody({ att }: { att: FileAttachment }) {
+  const external = att.external?.id;
+  const [fetched, setFetched] = useState<{ id: string; text: string | null } | null>(null);
+  useEffect(() => {
+    if (!external) return;
+    let live = true;
+    void hydratedEntry(att, false)
+      .then(e => { if (live) setFetched({ id: external, text: noteText(e) }); })
+      .catch(() => { if (live) setFetched({ id: external, text: null }); });
+    return () => { live = false; };
+    // eslint-disable-next-line
+  }, [external]);
+  const text = !external ? noteText(att) : fetched?.id === external ? fetched.text : undefined;
+  if (text === undefined) return <div class="text-xs text-dim">{t('notes.loading')}</div>;
+  if (text === null) return <div class="text-xs text-dim">{t('notes.unavailable')}</div>;
+  if (!text.trim()) return null;
+  return isMarkdownNote(att)
+    ? <RenderedNotes text={text} />
+    : <div class="text-sm leading-relaxed whitespace-pre-wrap break-words">{text}</div>;
 }
 
 /** Removing is instant and cannot be undone, and the trash icon now sits
@@ -342,8 +430,11 @@ function transcriber(card: Card | undefined): AudioPresetsBinding['onTranscribe'
 
 // ── Row content ──────────────────────────────────────────────────────────────
 
-function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename, onSetPreferredIndex, audioPresets, audioSync, onKeepRecording, onTranscribe, transcriptionOf, glyph, onOpen, onDownload }: {
+function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename, onSetPreferredIndex, audioPresets, audioSync, onKeepRecording, onTranscribe, transcriptionOf, glyph, onOpen, onDownload, pin }: {
   entry: FileEntry & { preferredIndex?: number };
+  /** A note's pin (services/notes.ts): whether it is pinned, and the way to
+   *  change it — absent where it cannot be changed (study). */
+  pin?: { pinned: boolean; toggle: () => void };
   onRemove: () => void;
   editable: boolean;
   onSave?: (data: string) => PreviewSaveResult | Promise<PreviewSaveResult>;
@@ -442,6 +533,11 @@ function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename,
         >
           {entry.name}
         </span>
+      )}
+      {pin && (
+        <IconButton label={t(pin.pinned ? 'notes.unpin' : 'notes.pin')} onClick={pin.toggle}>
+          <PinIcon size={14} filled={pin.pinned} />
+        </IconButton>
       )}
       {editable && onRename && draft === null && (
         <IconButton label={t('fileViewer.rename')} onClick={() => { settled.current = false; setDraft(base); }}>
@@ -861,10 +957,18 @@ function transcriptionLink(options: AttachmentListOptions, att: FileAttachment, 
   };
 }
 
-function fileSaver(options: AttachmentListOptions, att: FileAttachment, i: number): ((data: string) => void) | undefined {
+/** `at`: the file's position — or how to find it again at the moment of the
+ *  save, by its id (the review, 2026-12-15): a viewer stays open while a
+ *  Drive pull may reorder the list, and a position taken at opening would
+ *  write into whatever file now stands there. Gone: the save fails, said. */
+function fileSaver(options: AttachmentListOptions, att: FileAttachment, at: number | (() => number)): ((data: string) => PreviewSaveResult | Promise<PreviewSaveResult>) | undefined {
   const onUpdateFile = options.onUpdateFile;
+  const index = typeof at === 'function' ? at : () => at;
   return onUpdateFile && att.generatedBy !== 'tuneset' && att.generatedBy !== 'thesession'
-    ? (data) => onUpdateFile(i, data)
+    ? (data) => {
+      const j = index();
+      return j === -1 ? 'failed' : onUpdateFile(j, data);
+    }
     : undefined;
 }
 
@@ -873,7 +977,7 @@ function fileSaver(options: AttachmentListOptions, att: FileAttachment, i: numbe
 export interface AttachmentListOptions {
   attachments: Attachment[];
   editable: boolean;
-  onAdd?: (a: Attachment) => void;
+  onAdd?: (a: Attachment) => void | Promise<void>;
   /** Adds a recording made while reading the card's score — the
    *  Play-along's take. Wired in study too, where `onAdd` is not: playing
    *  along is a way to review. */
@@ -882,7 +986,7 @@ export interface AttachmentListOptions {
   onReorder?: (from: number, insertBefore: number) => void;
   /** Persists an edited file's content (currently only wired for the ABC
    *  raw-text editor in the preview modal). */
-  onUpdateFile?: (i: number, data: string) => void;
+  onUpdateFile?: (i: number, data: string) => void | Promise<void>;
   /** Persists the "★ default version" pick for a multi-tune ABC file — wired
    *  even where `editable` is false (study), since it's a viewing preference,
    *  not a content edit. */
@@ -904,6 +1008,16 @@ export interface AttachmentListOptions {
    *  an embed to an external link drops its `embedUrl`, and the entry that
    *  comes back is already built (see showEditLinkModal). */
   onUpdateLink?: (i: number, entry: EmbedEntry) => void;
+  /** `'pinned'`: the text of the pinned notes alone, in the list's order, for
+   *  the top of the card, deck or folder (2026-12-15, the user). Absent: the
+   *  « Pièces jointes », every item a row — a pinned note included, its pin on it. */
+  part?: 'pinned';
+  /** Pins or unpins the note at `i` (services/notes.ts). Absent: the pin is
+   *  shown as it was left, and not offered — study. */
+  onSetCollapsed?: (i: number, collapsed: boolean) => void;
+  /** Whether "Card" is among what can be added (2026-12-15): not on a deck or
+   *  a folder, whose « Pièces jointes » is notes, files and links. Default true. */
+  cardRefs?: boolean;
   /** The card these attachments belong to. Needed to resolve a set's
    *  generated score, whose stored `data` is empty by design, and as the card
    *  the audio player's clips go to by default. Without it, no clip button. */
@@ -1080,8 +1194,38 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
   const onSetAudioPresets = options.onSetAudioPresets;
   const onUpdateLink = options.onUpdateLink;
   const card = options.card;
+  const onSetCollapsed = options.onSetCollapsed;
 
   const scratch = useRef<DragScratch>({ draggedIdx: null, indicatorEl: null }).current;
+
+  // The list as it stands now, for a viewer opened earlier: its saves find
+  // their note again by id (the list may have moved meanwhile).
+  const latest = useRef(attachments);
+  latest.current = attachments;
+  /** Where `att` stands in the list NOW, by its id; its position at render
+   *  time when it has none yet (a list not settled). -1: gone. */
+  const indexNow = (att: Attachment, i: number): number =>
+    att.itemId ? latest.current.findIndex(a => a.itemId === att.itemId) : i;
+
+  /** The « Note » entry: a blank page opened straight in the viewer, its
+   *  source side, and added unfolded at its first save — not before, so that
+   *  a viewer closed without a word leaves nothing behind. The next saves
+   *  write into it, found by its id. */
+  const addNote = () => {
+    const draft = noteFile('', NEW_NOTE_NAME, false, newItemId());
+    let added = false;
+    // Awaited, so that a write that fails says so (the viewer keeps the text
+    // as unsaved): the review, 2026-12-15. `added` is set before the wait —
+    // the state carries the note from the commit, a failure being the disk's.
+    showPreviewModal(draft, async (data) => {
+      try {
+        if (!added) { added = true; await onAdd({ ...draft, data }); return; }
+        const i = latest.current.findIndex(a => a.itemId === draft.itemId);
+        if (i === -1) return 'failed';
+        await options.onUpdateFile?.(i, data);
+      } catch { return 'failed'; }
+    });
+  };
 
   // A score asked to open here on arrival (openOnArrival) — on the card's own
   // page only, the one a transcription leads to.
@@ -1122,9 +1266,12 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
     // A file has two sources — the device, or a text in the clipboard — and
     // which one is asked in a dialog of its own rather than as two entries
     // here: this menu says WHAT is being attached, not where it comes from.
+    // First: what a card was always given, its notes — now the first kind of
+    // content (services/notes.ts). Only where a note's text can be saved.
+    ...(options.onUpdateFile ? [{ label: t('fileViewer.addNote'), onClick: addNote, tour: 'content-add-note' }] : []),
     { label: t('fileViewer.addFile'), onClick: () => showAddFileModal(onAdd) },
     { label: t('fileViewer.addLink'), onClick: () => showAddLinkModal(onAdd) },
-    { label: t('fileViewer.addCard'), onClick: () => showCardRefPicker(onAdd) },
+    ...(options.cardRefs !== false ? [{ label: t('fileViewer.addCard'), onClick: () => showCardRefPicker(onAdd) }] : []),
     // Sets only, and once only — the entry disappears rather than being offered
     // and refused, like every other impossible action in this app.
     ...(card && isTuneset(card) && !hasAbc
@@ -1132,13 +1279,20 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
       : []),
   ]);
 
+  const pinned = (att: Attachment) => isNote(att) && !isCollapsed(att);
+  const pinnedPart = options.part === 'pinned';
+  const shown = (att: Attachment) => !pinnedPart || pinned(att);
+  // The pinned notes: their text, with nothing above — no title, no +.
+  if (pinnedPart && !attachments.some(pinned)) return null;
+
   return (
     <div class="space-y-2">
-      <div class="flex items-center justify-between">
+      {!pinnedPart && <div class="flex items-center justify-between">
         <span class="section-title">{t('fileViewer.attachments')}</span>
         {editable && (
           <>
             <IconButton
+              data-tour="content-add"
               label={t('fileViewer.addAttachment')}
               onClick={(e) => addMenu.open(e.clientX, e.clientY)}
             >
@@ -1147,13 +1301,25 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
             {addMenu.menu}
           </>
         )}
-      </div>
+      </div>}
 
-      {attachments.length > 0 && (
-        <div class="space-y-1">
-          {attachments.map((att, i) => (
-            <AttachmentRow key={i} index={i} editable={editable} onReorder={onReorder} scratch={scratch} fromKey={att.type === 'card' ? `ref:${i}` : att.type === 'file' ? fileRowKey(i) : undefined}>
-              {att.type === 'file' ? (
+      {attachments.some(shown) && (
+        <div class={pinnedPart ? 'space-y-2' : 'space-y-1'}>
+          {attachments.map((att, i) => !shown(att) ? null : (
+            <AttachmentRow
+              // At the top, a pinned note is moved from its row in the
+              // « Pièces jointes », not here.
+              key={i} index={i} editable={editable && !pinnedPart} onReorder={onReorder} scratch={scratch}
+              // Not at the top: the key is its row's, in the « Pièces jointes », which
+              // a pinned note's name leads to.
+              fromKey={pinnedPart ? undefined : att.type === 'card' ? `ref:${i}` : att.type === 'file' ? fileRowKey(i) : undefined}
+              below={pinnedPart && att.type === 'file' ? <NoteBody att={att} /> : undefined}
+              plain={pinnedPart}
+              leadsTo={pinnedPart ? fileRowKey(i) : undefined}
+            >
+              {pinnedPart && att.type === 'file' ? (
+                <NoteHeading entry={att} />
+              ) : att.type === 'file' ? (
                 <FileRowContent
                   entry={resolve(att) as FileEntry & { preferredIndex?: number }}
                   onRemove={() => onRemove(i)} editable={editable}
@@ -1164,7 +1330,7 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
                   // fused set is a single page — so neither editing its text
                   // nor starring a version applies to it. TheSession's is
                   // edited on a copy.
-                  onSave={fileSaver(options, att, i)}
+                  onSave={fileSaver(options, att, () => indexNow(att, i))}
                   editGate={att.generatedBy === 'thesession' ? theSessionGate(options, i) : undefined}
                   // Its name is derived from the set's, so it has none of its own to change.
                   onRename={onRenameFile && att.generatedBy !== 'tuneset' ? (name) => onRenameFile(i, name) : undefined}
@@ -1189,6 +1355,7 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
                       if (e) downloadBlob(base64ToBlob(e.data, e.mimeType), tunesetAbcFileName(card.name));
                     })
                     : undefined}
+                  pin={isNote(att) && onSetCollapsed ? { pinned: !isCollapsed(att), toggle: () => { const j = indexNow(att, i); if (j !== -1) onSetCollapsed(j, !isCollapsed(att)); } } : undefined}
                 />
               ) : att.type === 'card' ? (
                 <CardRefRowContent entry={att} onRemove={() => onRemove(i)} editable={editable} />

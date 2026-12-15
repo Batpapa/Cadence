@@ -5,6 +5,7 @@ import { EmptyState } from '../../components/ui';
 import { renderNotes } from '../../components/markdown';
 import { PencilIcon } from '../../components/icons';
 import { focusIfDesktop } from '../../services/device';
+import { fitTextarea } from '../../components/fitTextarea';
 
 // ── An analysis's notes (2026-10-15) ──────────────────────────────────────────
 // Free text on a whole analysis — who played, where, what happened. Behind a
@@ -42,6 +43,11 @@ function NotesBody({ box, onSave, placeholder }: { box: NotesBox; onSave: (notes
   useLayoutEffect(() => {
     if (editing && textareaRef.current) focusIfDesktop(textareaRef.current);
   }, [editing]);
+  // As tall as its text, within a share of the window (fitTextarea.ts) — the
+  // same box as a note's (textViewer.ts).
+  useLayoutEffect(() => {
+    if (editing && textareaRef.current) fitTextarea(textareaRef.current);
+  }, [editing, draft]);
 
   const setBoth = (v: string) => { box.draft = v; setDraft(v); };
 
@@ -73,7 +79,7 @@ function NotesBody({ box, onSave, placeholder }: { box: NotesBox; onSave: (notes
     <div class="w-full space-y-3">
       <textarea
         ref={textareaRef}
-        class="w-full h-72 font-mono text-xs p-3 border border-border rounded-lg bg-bg text-primary resize-y outline-none focus:border-accent"
+        class="w-full min-h-[7rem] font-mono text-xs p-3 border border-border rounded-lg bg-bg text-primary resize-none outline-none focus:border-accent"
         value={draft}
         placeholder={placeholder}
         onInput={(e) => setBoth((e.target as HTMLTextAreaElement).value)}
@@ -100,14 +106,19 @@ function NotesBody({ box, onSave, placeholder }: { box: NotesBox; onSave: (notes
  *  analyser's "Show notes in the analysis" (notesInAnalysis). Rendered as the
  *  dialog renders it, markdown and ||spoilers|| included. Read only: the
  *  notes button stays the way to edit it (the user, same day). Nothing at all
- *  for an empty note. */
-export function NotesShown({ notes }: { notes: string | undefined }) {
+ *  for an empty note.
+ *
+ *  An accent line down its left, as a note pinned on a card, deck or folder
+ *  (2026-12-15, the user: one look for a note shown on a page). `ground`: on
+ *  a ground of its own too — the analysis's note; not a detection's, whose
+ *  card already has a ground that varies (the user). */
+export function NotesShown({ notes, ground = false }: { notes: string | undefined; ground?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const text = notes?.trim() ? notes : '';
   useLayoutEffect(() => { ref.current?.replaceChildren(renderNotes(text)); }, [text]);
   if (!text) return null;
   return (
-    <div class="border-l-2 border-border pl-3 text-muted break-words">
+    <div class={`note-shown border-l-2 border-accent text-muted break-words ${ground ? 'rounded-r-lg bg-surface/50 px-3 py-2' : 'pl-3'}`}>
       <div ref={ref} />
     </div>
   );

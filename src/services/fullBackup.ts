@@ -5,6 +5,7 @@ import { buildZipBlob, readZipBlob, isZipBlob, audioExtension, ZIP32_MAX_BYTES, 
 import { loadSessionAudio, saveSessionAudio } from '../session/db';
 import { analyserModuleOf } from '../session/model';
 import { externalAttachmentBlobs, externalAttachmentBytes, type ExportGate } from './attachmentStore';
+import { attachmentLists } from './attachmentOwners';
 import { SCHEMA_VERSION } from './schemaVersion';
 import { NewerVersionError } from './updateRequired';
 
@@ -72,7 +73,8 @@ export async function fullBackupSize(user: AppState): Promise<{ audioBytes: numb
 /** The archive of `user`'s state, its attachments and, `withAudio`, its
  *  recordings. Null if the gate refused an export missing some attachments. */
 export async function buildBackup(user: AppState, gate: ExportGate, withAudio: boolean): Promise<Blob | null> {
-  const { blobs, missing } = await externalAttachmentBlobs(Object.values(user.cards ?? {}));
+  // Every list, the decks' and folders' too (attachmentOwners.ts).
+  const { blobs, missing } = await externalAttachmentBlobs(attachmentLists(user));
   if (missing.length > 0 && !(await gate(missing))) return null;
 
   // The state written into the archive KEEPS `external`: the bytes are in the
@@ -92,8 +94,8 @@ export async function buildBackup(user: AppState, gate: ExportGate, withAudio: b
   // be fetched (and which the gate let through) keeps its `driveFileId`: it
   // is the one chance left of ever seeing that file again.
   const state = structuredClone(user);
-  for (const card of Object.values(state.cards ?? {})) {
-    for (const att of card.content?.attachments ?? []) {
+  for (const list of attachmentLists(state)) {
+    for (const att of list.attachments) {
       if (att.type === 'file' && att.external && blobs.has(att.external.id)) delete att.external.driveFileId;
     }
   }

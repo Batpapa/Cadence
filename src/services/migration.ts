@@ -8,6 +8,8 @@ import { groupImportTags } from './tagGroups';
 import { convertAnalyserModule } from '../session/analysisIds';
 import { TUNE_ANALYSER_MODULE_KEY } from '../session/model';
 import { realignCardGuids, mirrorCardGuids } from './cardGuid';
+import { takeAllTextNotes } from './notes';
+import { settleAllAttachmentIds } from './attachmentIds';
 
 import { SCHEMA_VERSION } from './schemaVersion';
 import { NewerVersionError } from './updateRequired';
@@ -145,6 +147,17 @@ const migrations: Record<number, (s: Record<string, unknown>) => void> = {
     realignCardGuids(s);
     // LEGACY until 2027-03-08 — bundles that read Card.guid and CardRef.guid, not read since 2026-12-08 (uncommitted): this call (the realignment above stays), its twin in stateNormalise.ts, and the guid fields of types.ts.
     mirrorCardGuids(s);
+  },
+  // V12 → V13: notes are text attachments (2026-12-15, services/notes.ts):
+  //            a card's, deck's or folder's single text becomes « Notes.md »,
+  //            first in its list and unfolded. A card's text stays, empty,
+  //            for older bundles; stateNormalise.ts takes in what they still
+  //            write. Decks and folders get lists of their own.
+  12: (s) => {
+    takeAllTextNotes(s);
+    // And every attachment's own id (attachmentIds.ts), derived alike on
+    // every device.
+    settleAllAttachmentIds(s as unknown as AppState);
   },
 };
 

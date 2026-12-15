@@ -3,6 +3,8 @@ import { replaceExternalBytes, isExternal, uploadAttachmentSoon, condemnAttachme
 import { copyFileName } from './attachmentNames';
 import { decodeAbc, splitAbcTunes, abcVersionNumber } from './abcService';
 import type { FileAttachment } from '../types';
+import { attachmentListOf, type AttachmentOwner } from './attachmentOwners';
+import { newItemId } from './attachmentIds';
 
 // ── Writing a card's file from wherever it is open ───────────────────────────
 // The card page's own (views/card.tsx) and a score opened from a detection
@@ -25,7 +27,13 @@ function keepLiveMarks(target: FileAttachment, data: string): void {
 
 /** Writes `data` (base64) into the card's file at `i`. */
 export function updateCardFile(cardId: string, i: number, data: string): Promise<void> {
-  const att = appState.value.cards[cardId]?.content.attachments[i];
+  return updateOwnedFile({ kind: 'card', id: cardId }, i, data);
+}
+
+/** The same for any list — a card's, a deck's, a folder's (2026-12-15: their
+ *  notes are files, attachmentOwners.ts). */
+export function updateOwnedFile(owner: Pick<AttachmentOwner, 'kind' | 'id'>, i: number, data: string): Promise<void> {
+  const att = attachmentListOf(appState.value, owner)?.[i];
   // An externalised file is edited where its bytes actually are. Only text
   // is editable and text is normally far below the threshold, so this is
   // the rare case of a very large note — but writing `data` here would
@@ -39,7 +47,7 @@ export function updateCardFile(cardId: string, i: number, data: string): Promise
       // referenced by nothing — dropped here, and only once the state
       // actually carries the new id.
       .then(external => mutate(s => {
-        const target = s.cards[cardId]!.content.attachments[i];
+        const target = attachmentListOf(s, owner)?.[i];
         if (target?.type === 'file' && target.external) { target.external = external; keepLiveMarks(target, data); }
       }).then(() => {
         // The old content is referenced by nothing in the CURRENT state,
@@ -51,7 +59,7 @@ export function updateCardFile(cardId: string, i: number, data: string): Promise
       }));
   }
   return mutate(s => {
-    const target = s.cards[cardId]!.content.attachments[i];
+    const target = attachmentListOf(s, owner)?.[i];
     if (target && target.type === 'file') { target.data = data; keepLiveMarks(target, data); }
   });
 }
@@ -80,8 +88,11 @@ export async function copyCardFile(cardId: string, i: number, data: string): Pro
     // arrives with its own `data`, and keeping the pointer would leave two
     // attachments sharing ONE set of bytes — removing either would take
     // the other's file with it.
-    const { generatedBy: _generatedBy, external: _external, ...rest } = original;
-    atts.splice(i, 0, { ...rest, name, data });
+    //
+    // And its own identity (attachmentIds.ts): carried over, the copy — put
+    // first — would keep the original's id, and the original get a new one.
+    const { generatedBy: _generatedBy, external: _external, itemId: _itemId, ...rest } = original;
+    atts.splice(i, 0, { ...rest, name, data, itemId: newItemId() });
     copied = true;
   });
   return copied;

@@ -44,7 +44,8 @@ import type { Card, SessionRating } from '../types';
 import { fieldValueToDate } from '../services/dateFormat';
 import { mountDateField } from '../components/dateField';
 import { TagText } from '../components/tagText';
-import { NotesSection } from '../components/notesSection';
+import { newItemId } from '../services/attachmentIds';
+import { hasPinnedNotes } from '../services/notes';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -649,7 +650,9 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
     // The upload follows the state, never precedes it: what is in the state
     // is what the backlog looks for, so a tab closed in between leaves work
     // that can be found again rather than a file nobody claims.
-    onAdd:     (a) => mutate(s => { s.cards[cardId]!.content.attachments.push(a); })
+    // A fresh id for what is added here (attachmentIds.ts); one it already
+    // carries — a file kept from a recording — stays.
+    onAdd:     (a) => mutate(s => { s.cards[cardId]!.content.attachments.push(a.itemId ? a : { ...a, itemId: newItemId() }); })
       .then(() => uploadAttachmentSoon(a)),
     // The Play-along's take, kept: added as any file is.
     onKeepRecording: (a) => attachmentOptions.onAdd!(a),
@@ -690,12 +693,19 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
       const att = s.cards[cardId]!.content.attachments[i];
       if (att && att.type === 'file') att.name = name;
     }),
+    // A note folded or unfolded (services/notes.ts).
+    onSetCollapsed: (i, collapsed) => mutate(s => {
+      const att = s.cards[cardId]!.content.attachments[i];
+      if (att && att.type === 'file') att.collapsed = collapsed;
+    }),
     // A replacement, not a patch: the editor hands back a whole entry, and the
     // fields it left out — an `embedUrl` an external link has no use for — are
     // meant to be gone. Merging would keep them.
     onUpdateLink: (i, entry) => mutate(s => {
       const atts = s.cards[cardId]!.content.attachments;
-      if (atts[i]?.type === 'embed') atts[i] = { type: 'embed', ...entry };
+      // Its identity carried over (attachmentIds.ts): the same link, edited.
+      const was = atts[i];
+      if (was?.type === 'embed') atts[i] = { type: 'embed', ...entry, ...(was.itemId ? { itemId: was.itemId } : {}) };
     }),
     onReorder: (from, insertBefore) => mutate(s => {
       const atts = s.cards[cardId]!.content.attachments;
@@ -997,13 +1007,12 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
         </div>}
       </div>
 
-      {/* ── Notes ── */}
-      <NotesSection
-        notes={card.content.notes}
-        tour="card-notes"
-        hiding
-        onSave={(text) => { void mutate(s => { s.cards[cardId]!.content.notes = text; }); }}
-      />
+      {/* ── Pinned notes ── their text right under the tags (2026-12-15, the user: on a
+          question card, the note IS the card). The rest of the content further
+          down, in its own section. */}
+      {hasPinnedNotes(card.content.attachments) && (
+        <div data-tour="card-pinned"><AttachmentList options={{ ...attachmentOptions, part: 'pinned' }} /></div>
+      )}
 
       {/* ── Tunes (tunesets only) ── */}
       {/* The set's DEFINITION, deliberately not an attachment: a set can

@@ -215,9 +215,28 @@ function buildInfo() {
  *  contenthashed names. */
 /** The Drive format older code must have to touch the Drive at all (see
  *  src/services/driveFormat.ts): null = no requirement, the check inactive.
- *  Set it to a number only in a deploy that needs it — first, before lifting
- *  identityPolicy's ONE_IDENTITY_PER_ACCOUNT. */
-const MIN_DRIVE_FORMAT = null;
+ *  3 since the notes became a list (2026-12-15): the builds from 2026-12-06
+ *  to 2026-12-11 know this check but not the forced update. Next planned:
+ *  before lifting identityPolicy's ONE_IDENTITY_PER_ACCOUNT. Never above the
+ *  build's own DRIVE_FORMAT (checked below): the deployed version would stop
+ *  itself. */
+const MIN_DRIVE_FORMAT = 3;
+
+/** This build's DRIVE_FORMAT (src/services/driveFormat.ts), read from the
+ *  file as schemaVersion() reads its number. */
+function driveFormat() {
+  const text = fs.readFileSync(path.join(__dirname, 'src/services/driveFormat.ts'), 'utf8');
+  const found = /export const DRIVE_FORMAT = (\d+);/.exec(text);
+  if (!found) throw new Error('src/services/driveFormat.ts: DRIVE_FORMAT not found as a plain number');
+  return Number(found[1]);
+}
+
+/** MIN_DRIVE_FORMAT as version.json carries it, or nothing. */
+function minDriveFormat() {
+  if (MIN_DRIVE_FORMAT === null) return {};
+  if (MIN_DRIVE_FORMAT > driveFormat()) throw new Error('MIN_DRIVE_FORMAT is above this build\'s DRIVE_FORMAT: the deployed version would stop itself');
+  return { minDriveFormat: MIN_DRIVE_FORMAT };
+}
 
 /** The state version this build writes (src/services/schemaVersion.ts), read
  *  from the file rather than restated: in version.json, it is what makes an
@@ -258,7 +277,7 @@ class VersionPlugin {
         () => {
           const assets = [...compilation.entrypoints.get('main').getFiles()].filter(f => /\.(js|css)$/.test(f));
           const files = Object.keys(compilation.assets).filter(f => !f.endsWith('.LICENSE.txt'));
-          const drive = MIN_DRIVE_FORMAT === null ? {} : { minDriveFormat: MIN_DRIVE_FORMAT };
+          const drive = minDriveFormat();
           const mandatory = mandatorySince(parseInt(this.info.build.slice(this.info.build.lastIndexOf('-') + 1), 36));
           compilation.emitAsset('version.json', new webpack.sources.RawSource(JSON.stringify({ ...this.info, assets, files, ...drive, schemaVersion: schemaVersion(), ...mandatory })));
         },

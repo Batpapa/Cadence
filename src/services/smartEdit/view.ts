@@ -1,6 +1,7 @@
 import type { AppState, Attachment, Card } from '../../types';
 import { resolveCardRef } from '../cardRefService';
 import { findParentFolder } from '../deckService';
+import { isNote, isCollapsed } from '../notes';
 import { analyserModuleOf, type Analysis, type Detection } from '../../session/model';
 import { folderPathOf, parentFolderOf, sessionTreeOf } from '../../session/sessionTree';
 import { detectionReviewId } from '../../session/reviewLink';
@@ -26,11 +27,12 @@ import { certaintyOf } from '../../session/recognition/certainty';
 // to, and an AI copies them faithfully; one it gets wrong is refused at Verify.
 
 /** The view's format, written into it. It may change; the instructions name
- *  the one they describe. */
-export const VIEW_FORMAT = 'cadence-smart-view-1';
+ *  the one they describe. 2 since 2026-12-15: notes are text attachments
+ *  (services/notes.ts), and decks and folders have attachments. */
+export const VIEW_FORMAT = 'cadence-smart-view-2';
 
 type AttachmentView =
-  | { index: number; type: 'file'; name: string; mimeType: string; bytes: number; generated?: true; text?: string; base64?: string }
+  | { index: number; type: 'file'; name: string; mimeType: string; bytes: number; generated?: true; note?: true; collapsed?: true; text?: string; base64?: string }
   | { index: number; type: 'embed'; url: string; mode: 'embed' | 'link'; title?: string }
   | { index: number; type: 'card'; cardId: string; title: string };
 
@@ -39,8 +41,8 @@ export interface SmartView {
   exportedAt: string;
   attachmentContentIncluded: boolean;
   profiles: Array<{ id: string; name: string; current?: true }>;
-  folders: Array<{ id: string; name: string; parentId: string | null; notes?: string }>;
-  decks: Array<{ id: string; name: string; folderId: string | null; favorite?: true; notes?: string; cards: Array<{ cardId: string; importance?: number }> }>;
+  folders: Array<{ id: string; name: string; parentId: string | null; attachments?: AttachmentView[] }>;
+  decks: Array<{ id: string; name: string; folderId: string | null; favorite?: true; attachments?: AttachmentView[]; cards: Array<{ cardId: string; importance?: number }> }>;
   cards: Array<Record<string, unknown>>;
   reviews: Array<{ profileId: string; cardId: string; entries: Array<[string, string] | [string, string, 'linked']> }>;
   analyses: AnalysisView[];
@@ -141,14 +143,17 @@ function attachmentView(att: Attachment, index: number, cards: Record<string, Ca
     return { index, type: 'card', cardId: resolveCardRef(att, cards)?.id ?? att.id, title: att.title };
   }
   const generated = att.generatedBy === 'tuneset';
+  const note = isNote(att);
   const view: AttachmentView = {
     index, type: 'file', name: att.name, mimeType: att.mimeType,
     bytes: att.data ? decodedLength(att.data) : att.external?.bytes ?? 0,
     ...(generated ? { generated: true as const } : {}),
+    ...(note ? { note: true as const, ...(isCollapsed(att) ? { collapsed: true as const } : {}) } : {}),
   };
   // `data` is filled in for an externalised file only when the content was
-  // asked for (the copy was inlined first, see buildData).
-  if (withContent && att.data && !generated) {
+  // asked for (the copy was inlined first, see buildData). A note's text is
+  // there whenever it is in hand: notes are what the AI was always shown.
+  if ((withContent || note) && att.data && !generated) {
     if (isTextual(att.mimeType, att.name)) view.text = base64ToText(att.data);
     else view.base64 = att.data;
   }
@@ -165,7 +170,7 @@ export function smartView(state: AppState, withContent: boolean, cards: Record<s
       const f = state.folders[id];
       if (!f || seen.has(id)) continue;
       seen.add(id);
-      folders.push({ id, name: f.name, parentId, ...(f.notes?.trim() ? { notes: f.notes } : {}) });
+      folders.push({ id, name: f.name, parentId, ...(f.attachments?.length ? { attachments: f.attachments.map((a, i) => attachmentView(a, i, state.cards, withContent)) } : {}) });
       walk(f.folderIds, id);
     }
   };
@@ -187,7 +192,7 @@ export function smartView(state: AppState, withContent: boolean, cards: Record<s
       return {
         id, name: d.name, folderId: findParentFolder(id, 'deck', state),
         ...(d.favorite ? { favorite: true as const } : {}),
-        ...(d.notes?.trim() ? { notes: d.notes } : {}),
+        ...(d.attachments?.length ? { attachments: d.attachments.map((a, i) => attachmentView(a, i, state.cards, withContent)) } : {}),
         cards: d.entries.map(e => (e.importance === undefined ? { cardId: e.cardId } : { cardId: e.cardId, importance: e.importance })),
       };
     }),
@@ -207,7 +212,6 @@ export function smartView(state: AppState, withContent: boolean, cards: Record<s
             cardId: resolveCardRef(r, state.cards)?.id ?? r.id, title: r.title, ...(r.repeat && r.repeat > 1 ? { repeat: r.repeat } : {}),
           })),
         } : {}),
-        notes: card.content?.notes ?? '',
         attachments: (card.content?.attachments ?? []).map((a, i) => attachmentView(a, i, state.cards, withContent)),
       };
     }),

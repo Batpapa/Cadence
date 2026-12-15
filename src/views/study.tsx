@@ -1,13 +1,13 @@
-import { useEffect, useRef, useLayoutEffect } from 'preact/hooks';
+import { useEffect } from 'preact/hooks';
 import { appState, navigate, mutate, leaveStudy, replaceRouteNow } from '../store';
 import { uploadAttachmentSoon } from '../services/attachmentStore';
 import { locatePresetHolder, writeAudioPresets } from '../services/audioPresets';
 import { pickRandom, pickOptimal, pickStochastic, pickSequential, advanceSkips, decksContainingCard } from '../services/deckService';
 import { isAvailable, buildContextualEntries } from '../services/knowledgeService';
 import { t } from '../services/i18nService';
-import { renderNotes } from '../components/markdown';
 import { AttachmentList, CardRefList, openCardScore, hasScore, type AttachmentListOptions } from '../components/attachmentList';
 import { isTuneset } from '../services/cardTypeService';
+import { hasPinnedNotes } from '../services/notes';
 import { IncipitRow } from '../components/incipit';
 import { TuneIcon, CheckIcon, StarIcon } from '../components/icons';
 import { STRATEGY_ICONS } from '../components/studyModal';
@@ -69,13 +69,6 @@ function pickNextCard(
   if (strategy === 'stochastic') return pickStochastic(user, profileId, ctxDeck, user.cards, user.cardWorks, w, excl);
   if (strategy === 'sequential') return pickSequential(user, profileId, ctxDeck, user.cardWorks, excl, afterCardId);
   return null;
-}
-
-// Bridge: mounts a vanilla HTMLElement into the Preact tree.
-function VanillaEl({ el }: { el: HTMLElement }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { ref.current!.replaceChildren(el); });
-  return <div ref={ref} />;
 }
 
 export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId, contextDeckId, skippedCardIds, ratedTs }: {
@@ -411,11 +404,11 @@ export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId
             </div>
           )}
 
-          {card.content.notes.trim() && (
-            <div class="space-y-2">
-              <div class="section-title">{t('study.notes')}</div>
-              <VanillaEl el={renderNotes(card.content.notes)} />
-            </div>
+          {/* ── Pinned notes ── their text right under the tags, as on the card page (2026-12-15, the user: on a
+          question card, the note IS the card). The rest of the content further
+          down, in its own section. */}
+          {hasPinnedNotes(card.content.attachments) && (
+            <AttachmentList options={{ ...studyAttachmentOptions, part: 'pinned' }} />
           )}
 
           {/* A set's tunes, between the notes and the attachments — the same

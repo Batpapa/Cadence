@@ -259,9 +259,19 @@ async function downloadUserData(
       }
     }
     if (held && held.size > 0) {
-      const cards = (data['cards'] ?? {}) as Record<string, { content?: { attachments?: Array<Record<string, unknown>> } }>;
-      for (const card of Object.values(cards)) {
-        for (const att of card.content?.attachments ?? []) {
+      // Raw, of whatever version: every list there is, the decks' and
+      // folders' too since 2026-12-15 (services/attachmentOwners.ts).
+      type RawList = Array<Record<string, unknown>> | undefined;
+      const cards = (data['cards'] ?? {}) as Record<string, { content?: { attachments?: RawList } }>;
+      const decks = (data['decks'] ?? {}) as Record<string, { attachments?: RawList }>;
+      const folders = (data['folders'] ?? {}) as Record<string, { attachments?: RawList }>;
+      const lists = [
+        ...Object.values(cards).map(c => c?.content?.attachments),
+        ...Object.values(decks).map(d => d?.attachments),
+        ...Object.values(folders).map(f => f?.attachments),
+      ];
+      for (const list of lists) {
+        for (const att of Array.isArray(list) ? list : []) {
           const external = att['external'] as { id?: string } | undefined;
           if (att['type'] !== 'file' || !external?.id) continue;
           const blob = held.get(external.id);

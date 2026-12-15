@@ -5,6 +5,8 @@ import { stripSourceTag } from './cardSourceService';
 import { groupImportTags } from './tagGroups';
 import { convertAnalyserModule } from '../session/analysisIds';
 import { realignCardGuids, mirrorCardGuids } from './cardGuid';
+import { takeAllTextNotes } from './notes';
+import { settleAllAttachmentIds } from './attachmentIds';
 import { TUNE_ANALYSER_MODULE_KEY } from '../session/model';
 
 /** How a set's tunes are strung together into its name. The session
@@ -132,4 +134,17 @@ export function normaliseState(state: AppState): void {
   // reads, and this one no longer writes anywhere else (services/cardGuid.ts).
   // LEGACY until 2027-03-08 — bundles that read Card.guid and CardRef.guid, not read since 2026-12-08 (uncommitted): this call, its twin in migration.ts, and the guid fields of types.ts.
   mirrorCardGuids(state as unknown as Record<string, unknown>);
+
+  // The notes (services/notes.ts): their single text of before, as a version
+  // from before 2026-12-15 still writes it into a state the V12 → V13 step has
+  // already taken in — one more note, first in the list — and a card's empty
+  // text kept for such a version, which calls `.trim()` on it. Before the ids
+  // below, which the new note gets like any attachment.
+  // LEGACY until 2027-03-11 — bundles that read and write the single text of notes, not read since 2026-12-15 (uncommitted): this call (the V12 → V13 step stays).
+  takeAllTextNotes(state as unknown as Record<string, unknown>);
+
+  // Every attachment's own id (attachmentIds.ts): what a version from before
+  // 2026-12-15 adds has none, nor what a path of this code adds without
+  // drawing one. Derived, so every device settles a copy alike.
+  settleAllAttachmentIds(state);
 }

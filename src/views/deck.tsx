@@ -1,5 +1,6 @@
 import { useState, useRef, useLayoutEffect } from 'preact/hooks';
 import { appState, navigate, mutate, getContext, leaveDeletedPage } from '../store';
+import { mutateWithRule } from '../services/attachmentStore';
 import { fromAttrs, originOf } from '../components/navOrigin';
 import { pct, timeAgo, availabilityColor } from '../utils';
 import { addTouchDragSupport } from '../components/touchDrag';
@@ -14,7 +15,9 @@ import { deckAvailability, cardAvailability, effectiveImportance, isAvailable, d
 import { t } from '../services/i18nService';
 import { StudyButton, useHiddenHeaderLabels } from '../components/studyModal';
 import { showNewCardModal } from '../components/theSessionImport';
-import { NotesSection } from '../components/notesSection';
+import { AttachmentList } from '../components/attachmentList';
+import { ownedContentOptions } from '../components/ownedContent';
+import { hasPinnedNotes } from '../services/notes';
 
 
 function formatDays(d: number): string {
@@ -239,7 +242,10 @@ export function DeckView({ deckId }: { deckId: string }) {
               onClick={() => {
                 const doDelete = (deleteOrphans: boolean) => {
                   const parent = findParentFolder(deckId, 'deck', user);
-                  mutate(s => {
+                  // With the rule (attachmentStore.ts): the Drive copies of
+                  // the deck's files — and of the cards deleted with it — are
+                  // condemned, as deleting one would.
+                  void mutateWithRule(s => {
                     if (deleteOrphans) removeCards(s, orphanedCardsAfterDeckRemoval([deckId], s));
                     delete s.decks[deckId];
                     if (parent) s.folders[parent]!.deckIds = s.folders[parent]!.deckIds.filter(id => id !== deckId);
@@ -298,19 +304,12 @@ export function DeckView({ deckId }: { deckId: string }) {
         </div>
         </div>
 
-        {/* ── Notes ── the card page's section (2026-12-06) */}
-        <NotesSection
-          notes={deck.notes ?? ''}
-          tour="deck-notes"
-          onSave={(text) => {
-            void mutate(s => {
-              const d = s.decks[deckId];
-              if (!d) return;
-              if (text.trim()) d.notes = text;
-              else delete d.notes;
-            });
-          }}
-        />
+        {/* ── Pinned notes ── their text above the cards (2026-12-15, the user: on a
+          question card, the note IS the card). The rest of the content further
+          down, in its own section. */}
+        {hasPinnedNotes(deck.attachments) && (
+          <div data-tour="deck-pinned"><AttachmentList options={{ ...ownedContentOptions('deck', deckId, deck.attachments ?? []), part: 'pinned' }} /></div>
+        )}
 
       </div>
 
@@ -469,6 +468,10 @@ export function DeckView({ deckId }: { deckId: string }) {
         </div>
       </div>
       </div>
+
+      {/* ── Pièces jointes ── notes, files and links, as on a card (2026-12-15), after
+          the cards: they are what a deck is (the user, 2026-12-15). */}
+      <div class="px-6 pb-6" data-tour="deck-content"><AttachmentList options={ownedContentOptions('deck', deckId, deck.attachments ?? [])} /></div>
     </div>
   );
 }

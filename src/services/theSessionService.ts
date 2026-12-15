@@ -402,7 +402,12 @@ export function applyTheSessionAbc(card: Card, tune: TuneResult): void {
   // removed on TheSession since shouldn't leave the card pointing at a version
   // that no longer exists.
   const preferredIndex = oldPreferredIndex !== undefined && oldPreferredIndex < tune.settings.length ? oldPreferredIndex : undefined;
-  const replacement: Attachment = { type: 'file', ...fresh, generatedBy: 'thesession', ...(preferredIndex !== undefined ? { preferredIndex } : {}) };
+  // Its identity carried over (attachmentIds.ts): the same score, refreshed.
+  const replacement: Attachment = {
+    type: 'file', ...fresh, generatedBy: 'thesession',
+    ...(preferredIndex !== undefined ? { preferredIndex } : {}),
+    ...(old?.itemId ? { itemId: old.itemId } : {}),
+  };
   if (at === -1) {
     card.content.attachments = [...attachments, replacement];
     return;

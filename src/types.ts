@@ -111,7 +111,15 @@ export interface CardRef {
   repeat?: number;
 }
 
-export type CardReferenceAttachment = { type: 'card' } & CardRef;
+/** ⚠️ NAME FROZEN. An attachment's own identity (2026-12-15), whatever its
+ *  type: what a merge of shared packages will match attachments by, and what
+ *  says an attachment is still the same one through a rename, a move or an
+ *  edit. Not `id`: on a card reference that is the card it points at, and on
+ *  a link its own older id — which a link's itemId takes. Always there once
+ *  normalised (attachmentIds.ts); a replacement must carry it over. */
+export interface ItemIdentity { itemId?: string }
+
+export type CardReferenceAttachment = { type: 'card' } & CardRef & ItemIdentity;
 
 /** ⚠️ NAMES FROZEN. A version of an ABC file made from a transcription
  *  (`Attachment.transcribed`, transcription/cardLinks.ts). */
@@ -129,7 +137,7 @@ export interface TranscribedVersion {
 }
 
 export type Attachment =
-  | ({ type: 'file' } & FileEntry & {
+  | ({ type: 'file' } & FileEntry & ItemIdentity & {
       /** Multi-tune ABC files only: which splitAbcTunes() index to open by
        *  default — a per-attachment "favorite version", set explicitly from
        *  the preview modal. Absent = today's default (index 0). */
@@ -175,8 +183,15 @@ export type Attachment =
       /** Which of `audioPresets` the player opens on, by its id. Absent = on
        *  "no preset", the whole file at neutral settings. */
       defaultAudioPreset?: string;
+      /** ⚠️ NAME FROZEN. A note's pin (2026-12-15, services/notes.ts): text
+       *  files only. `false` = pinned: its text shown in full at the top of
+       *  its card, deck or folder, and while studying; `true` = a row of the
+       *  « Pièces jointes » like any attachment. Born "folded" — the user then made it
+       *  a pin, the field's name stays. Written both ways; absent reads as
+       *  unpinned (`isCollapsed`, the one reader). */
+      collapsed?: boolean;
     })
-  | ({ type: 'embed' } & EmbedEntry)
+  | ({ type: 'embed' } & EmbedEntry & ItemIdentity)
   | CardReferenceAttachment;
 
 /** The file variant on its own. Anything that produces or resolves a file
@@ -234,7 +249,13 @@ export interface Card {
    *  through aliasService.ts, which holds the rules. */
   aliases?: string[];
   content: {
-    notes: string;
+    /** The single text of notes of before 2026-12-15. Notes are attachments
+     *  since (services/notes.ts): this stays, always empty, for the bundles
+     *  that call `.trim()` on it, and what one of them writes here all the
+     *  same becomes a note at the next commit. Read by nothing else.
+     *  LEGACY until 2027-03-11 — bundles that read and write the single text of notes, not read since 2026-12-15 (uncommitted): this field, on Card, Deck and Folder, and its taking in at each commit (stateNormalise.ts; the V12 → V13 step stays). */
+    notes?: string;
+    /** The card's « Pièces jointes » (2026-12-15): notes, files, links, cards. */
     attachments: Attachment[];
   };
 }
@@ -249,11 +270,13 @@ export interface Deck {
   name: string;
   entries: DeckEntry[];
   favorite?: boolean;
-  /** The user's free notes on the deck, markdown, as a card's (2026-12-06:
-   *  a repertoire holds things that are not cards). Absent = no note; a
-   *  cleared note is deleted rather than stored empty. Optional, so a device
-   *  on an older bundle leaves it where it is. */
+  /** The deck's notes of 2026-12-06 to 2026-12-15 (a repertoire holds things
+   *  that are not cards), a text. Attachments since: absent once taken in —
+   *  see Card's (LEGACY, until 2027-03-11). */
   notes?: string;
+  /** The deck's « Pièces jointes », as a card's (2026-12-15): notes, files, links.
+   *  Absent = none. Walked with every other list (attachmentOwners.ts). */
+  attachments?: Attachment[];
 }
 
 // ── Personal data ────────────────────────────────────────────────────────────
@@ -295,10 +318,11 @@ export interface Folder {
   name: string;
   folderIds: string[];
   deckIds: string[];
-  /** The user's free notes on the folder, markdown, as a deck's (2026-12-06).
-   *  Absent = no note; a cleared note is deleted rather than stored empty.
-   *  Optional, so a device on an older bundle leaves it where it is. */
+  /** The folder's notes of 2026-12-06 to 2026-12-15, a text — as a deck's
+   *  (LEGACY, until 2027-03-11). */
   notes?: string;
+  /** The folder's « Pièces jointes », as a deck's (2026-12-15). Absent = none. */
+  attachments?: Attachment[];
 }
 
 // ── User = entire state for one person ───────────────────────────────────────
