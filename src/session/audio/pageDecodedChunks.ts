@@ -29,13 +29,16 @@ import { opusPacketSamples } from './webmGapRepair';
 // header (a WebM block's duration is the gap to the next one, hole
 // included); an AAC or MP3 packet's is a frame (FRAME_UNIT).
 //
-// Measured (2026-12-15, the diagnostic page, src/diagnostic/, forced in
-// Chrome and Firefox where both paths exist; files of one second, joins on
-// purpose): against the worker's own decoder on the same stretch, the same
-// first sample, the same length, and the same samples past 200 ms (0.0001
-// Opus, 0.0000 AAC) — before that it is the worker's decoder that differs,
-// started cold on its first packet where this has its preroll; against the
-// whole file decoded at once, 0.0002 at most across every join.
+// Measured (2026-12-15, a diagnostic page since removed — src/diagnostic/ in
+// the history — forced in Chrome, Firefox and Safari 27 where both paths
+// exist; files of one second, joins on purpose): against the worker's own
+// decoder on the same stretch, the same first sample, the same length, and
+// the same samples past 200 ms (0.0001 Opus, 0.0000 AAC) — before that it is
+// the worker's decoder that differs, started cold on its first packet where
+// this has its preroll; against the whole file decoded at once, 0.0002 at
+// most across every join. In Safari 18.6 for real (the tester's Mac, no
+// AudioDecoder): the same, though its AAC decoder drops a 2112-sample
+// priming from each file, which the cut from the end takes up.
 
 /** Sound decoded per file, seconds. */
 const CHUNK_S = 30;

@@ -98,7 +98,7 @@ export interface FollowSamples { pcm: Float32Array; rate: number; from: number }
  *  At `rate`, the recording's own, when this browser's OfflineAudioContext
  *  takes it — else at 48 kHz, resampled by the browser. Mono, the channels
  *  averaged as the worker averages them. */
-export async function decodeOnPage(file: Blob, rate: number): Promise<{ pcm: Float32Array; rate: number }> {
+async function decodeOnPage(file: Blob, rate: number): Promise<{ pcm: Float32Array; rate: number }> {
   const bytes = await file.arrayBuffer();
   let context: OfflineAudioContext;
   try {
