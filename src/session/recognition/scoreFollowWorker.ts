@@ -1,10 +1,11 @@
-import type { EncodedPacketSink } from 'mediabunny';
+import type { EncodedPacketSink, InputAudioTrack } from 'mediabunny';
 import { Analyzer } from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
 import { withLostSound } from '../audio/timedJoin';
 import { opusPacketSamples } from '../audio/webmGapRepair';
 import { contourToMidi, type FollowResult } from '../scoreFollow';
 import { followScore } from './followScore';
 import { openAudioInput } from '../audio/clipExtract';
+import { pageDecodedChunks, PageDecodeFailed, type MonoChunk, type PageDecode } from '../audio/pageDecodedChunks';
 import { getSettingContour } from './indexStore';
 import { resample, RATE } from '../../../transcriptor/src/decoder.ts';
 import { wasmAnalyser, type AnalyserFactory } from '../../../transcriptor/src/unified/index.ts';
@@ -33,7 +34,10 @@ import { notesScanner, notesOfPcm, rollOf, locate, TempoNovelty, LONG_S, SYNC_FP
 // until 2026-12-08). No tune index is loaded — the score is given. The
 // WebAssembly analysis where it loads (transcriptorInit.ts), else the
 // TypeScript one: the same numbers within float rounding. The alignment
-// itself runs in the module only (followScore.ts, 2026-12-11).
+// itself runs in the module only (followScore.ts, 2026-12-11). Where this
+// worker cannot decode — no AudioDecoder: Safari before 26, Firefox for
+// Android — the page decodes for it, a stretch at a time (pageDecodedChunks.ts,
+// 2026-12-15).
 
 // A card's recording (2026-10-31, the user) has no detection to say where the
 // tune is: `to` null, the whole of it — and a long one is first SEARCHED for
@@ -106,13 +110,40 @@ export type ScoreFollowResponse =
   // `downbeat`: in seconds of the recording, when the bars were laid out through one
   | { type: 'transcribed'; abc: string; downbeat?: number }
   | { type: 'failed'; reason: FollowFailure }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string }
+  /** A stretch's file for the page to decode, where this worker cannot
+   *  (pageDecodedChunks.ts): answered by a PageDecodeReply of the same id. */
+  | { type: 'page-decode'; id: number; file: Blob; rate: number };
+/** The page's answer to a 'page-decode': the file mono, or why not. */
+export type PageDecodeReply =
+  | { type: 'page-decoded'; id: number; pcm: Float32Array; rate: number }
+  | { type: 'page-decoded'; id: number; error: string };
 
 interface WorkerScope {
   postMessage(msg: ScoreFollowResponse, transfer?: Transferable[]): void;
-  onmessage: ((e: MessageEvent<ScoreFollowRequest>) => void) | null;
+  onmessage: ((e: MessageEvent<ScoreFollowRequest | PageDecodeReply>) => void) | null;
 }
 const ctx = self as unknown as WorkerScope;
+
+/** The page's decodes under way, by id. */
+const pageDecodes = new Map<number, { resolve(d: { pcm: Float32Array; rate: number }): void; reject(e: Error): void }>();
+let pageDecodeIds = 0;
+
+/** `file` decoded by the page (decodeAudioData, which a worker has not). */
+const decodeByPage: PageDecode = (file, rate) => new Promise((resolve, reject) => {
+  const id = ++pageDecodeIds;
+  pageDecodes.set(id, { resolve, reject });
+  ctx.postMessage({ type: 'page-decode', id, file, rate });
+});
+
+/** The track decoded here, by mediabunny — or, when it cannot be (no
+ *  AudioDecoder: Safari before 26, Firefox for Android), by the page
+ *  (pageDecodedChunks.ts). 24-bit raw PCM through AudioData.copyTo kills the
+ *  renderer (see localWaveform.ts): the page decodes it too. */
+async function decodableHere(track: InputAudioTrack): Promise<boolean> {
+  const codec = await track.getCodec();
+  return !(codec && codec.startsWith('pcm-s24')) && track.canDecode();
+}
 
 /** The highest rate handed over as it is (FolkFriend's SAMPLE_RATE_MAX, when
  *  its engine read these samples, until 2026-12-08). The notes' decoder
@@ -127,6 +158,19 @@ async function syncAnalyser(): Promise<AnalyserFactory | undefined> {
 }
 
 type OpenAudio = Awaited<ReturnType<typeof openAudioInput>>;
+
+/** [from, to) of `track` decoded by the page, each stretch handed to `take`
+ *  as it comes; false when the page cannot decode it either. */
+async function byPage(mb: OpenAudio['mb'], track: InputAudioTrack, from: number, to: number, take: (c: MonoChunk) => void): Promise<boolean> {
+  try {
+    for await (const c of pageDecodedChunks(mb, track, from, to, decodeByPage)) take(c);
+    return true;
+  } catch (e) {
+    if (!(e instanceof PageDecodeFailed)) throw e;
+    console.debug('[follow] not decoded by the page either', e.message);
+    return false;
+  }
+}
 
 /** The recording kept open for a run of tunes on it (`keep`, BoundAligner,
  *  2026-12-11). An MP3 is found its way into by reading its frames' headers
@@ -180,34 +224,42 @@ async function decodeSpan(audio: Blob, from: number, to: number, onRatio: (r: nu
   const { mb, input, owned } = await openFor(audio, keep);
   try {
     const track = await input.getPrimaryAudioTrack();
-    if (!track || !(await track.canDecode())) return null;
-    // 24-bit raw PCM through AudioData.copyTo kills the renderer (see
-    // localWaveform.ts): this case goes without.
+    if (!track) return null;
     const codec = await track.getCodec();
-    if (codec && codec.startsWith('pcm-s24')) return null;
-    const sink = new mb.AudioSampleSink(track);
     const parts: Float32Array[] = [];
     let rate = 0, total = 0, first: number | null = null;
-    let plane = new Float32Array(0);
-    for await (const sample of sink.samples(from, to)) {
-      try {
-        rate = sample.sampleRate;
-        const frames = sample.numberOfFrames;
-        const channels = sample.numberOfChannels;
-        const mono = new Float32Array(frames);
-        for (let c = 0; c < channels; c++) {
-          const need = sample.allocationSize({ format: 'f32-planar', planeIndex: c }) / 4;
-          if (plane.length < need) plane = new Float32Array(need);
-          sample.copyTo(plane, { format: 'f32-planar', planeIndex: c });
-          for (let i = 0; i < frames; i++) mono[i]! += plane[i]! / channels;
+    if (await decodableHere(track)) {
+      const sink = new mb.AudioSampleSink(track);
+      let plane = new Float32Array(0);
+      for await (const sample of sink.samples(from, to)) {
+        try {
+          rate = sample.sampleRate;
+          const frames = sample.numberOfFrames;
+          const channels = sample.numberOfChannels;
+          const mono = new Float32Array(frames);
+          for (let c = 0; c < channels; c++) {
+            const need = sample.allocationSize({ format: 'f32-planar', planeIndex: c }) / 4;
+            if (plane.length < need) plane = new Float32Array(need);
+            sample.copyTo(plane, { format: 'f32-planar', planeIndex: c });
+            for (let i = 0; i < frames; i++) mono[i]! += plane[i]! / channels;
+          }
+          parts.push(mono);
+          first ??= sample.timestamp;
+          total += frames;
+          onRatio((sample.timestamp - from) / (to - from));
+        } finally {
+          sample.close();
         }
-        parts.push(mono);
-        first ??= sample.timestamp;
-        total += frames;
-        onRatio((sample.timestamp - from) / (to - from));
-      } finally {
-        sample.close();
       }
+    } else {
+      const decoded = await byPage(mb, track, from, to, (c) => {
+        rate = c.rate;
+        parts.push(c.pcm);
+        first ??= c.timestamp;
+        total += c.pcm.length;
+        onRatio((c.timestamp - from) / (to - from));
+      });
+      if (!decoded) return null;
     }
     if (!rate || total === 0) return null;
     let pcm = new Float32Array(total);
@@ -257,50 +309,60 @@ async function scanNotes(audio: Blob, analyser: AnalyserFactory | undefined, onR
   const { mb, input } = await openAudioInput(audio);
   try {
     const track = await input.getPrimaryAudioTrack();
-    if (!track || !(await track.canDecode())) return null;
-    const codec = await track.getCodec();
-    if (codec && codec.startsWith('pcm-s24')) return null;
+    if (!track) return null;
     const duration = await input.computeDuration();
-    const sink = new mb.AudioSampleSink(track);
     let scanner: ReturnType<typeof notesScanner> | null = null;
     let rate = 0, factor = 0, acc = 0, accN = 0, total = 0;
-    let plane = new Float32Array(0), mono = new Float32Array(0), out = new Float32Array(0);
-    for await (const sample of sink.samples()) {
-      try {
-        if (!scanner) {
-          rate = sample.sampleRate;
-          factor = 1;
-          while (rate > RATE_MAX) { rate /= 2; factor *= 2; }
-          scanner = notesScanner(rate, analyser);
-        }
-        const frames = sample.numberOfFrames;
-        const channels = sample.numberOfChannels;
-        if (mono.length < frames) { mono = new Float32Array(frames); out = new Float32Array(frames); }
-        mono.fill(0, 0, frames);
-        for (let c = 0; c < channels; c++) {
-          const need = sample.allocationSize({ format: 'f32-planar', planeIndex: c }) / 4;
-          if (plane.length < need) plane = new Float32Array(need);
-          sample.copyTo(plane, { format: 'f32-planar', planeIndex: c });
-          for (let i = 0; i < frames; i++) mono[i]! += plane[i]! / channels;
-        }
-        // (the decoder copies what it is given: the buffers are used again)
-        let n = 0;
-        for (let i = 0; i < frames; i++) {
-          acc += mono[i]!;
-          if (++accN < factor) continue;
-          out[n++] = acc / factor;
-          acc = 0;
-          accN = 0;
-        }
-        scanner.push(out.subarray(0, n));
-        total += n;
-        if (duration > 0) onRatio(sample.timestamp / duration);
-      } finally {
-        sample.close();
+    let out = new Float32Array(0);
+    /** `frames` mono samples at `sampleRate` from `timestamp`, halved, to the scanner. */
+    const feed = (mono: Float32Array, frames: number, sampleRate: number, timestamp: number) => {
+      if (!scanner) {
+        rate = sampleRate;
+        factor = 1;
+        while (rate > RATE_MAX) { rate /= 2; factor *= 2; }
+        scanner = notesScanner(rate, analyser);
       }
+      if (out.length < frames) out = new Float32Array(frames);
+      // (the decoder copies what it is given: the buffers are used again)
+      let n = 0;
+      for (let i = 0; i < frames; i++) {
+        acc += mono[i]!;
+        if (++accN < factor) continue;
+        out[n++] = acc / factor;
+        acc = 0;
+        accN = 0;
+      }
+      scanner.push(out.subarray(0, n));
+      total += n;
+      if (duration > 0) onRatio(timestamp / duration);
+    };
+    if (await decodableHere(track)) {
+      const sink = new mb.AudioSampleSink(track);
+      let plane = new Float32Array(0), mono = new Float32Array(0);
+      for await (const sample of sink.samples()) {
+        try {
+          const frames = sample.numberOfFrames;
+          const channels = sample.numberOfChannels;
+          if (mono.length < frames) mono = new Float32Array(frames);
+          mono.fill(0, 0, frames);
+          for (let c = 0; c < channels; c++) {
+            const need = sample.allocationSize({ format: 'f32-planar', planeIndex: c }) / 4;
+            if (plane.length < need) plane = new Float32Array(need);
+            sample.copyTo(plane, { format: 'f32-planar', planeIndex: c });
+            for (let i = 0; i < frames; i++) mono[i]! += plane[i]! / channels;
+          }
+          feed(mono, frames, sample.sampleRate, sample.timestamp);
+        } finally {
+          sample.close();
+        }
+      }
+    } else if (!(await byPage(mb, track, 0, Infinity, c => feed(c.pcm, c.pcm.length, c.rate, c.timestamp)))) {
+      return null;
     }
-    if (!scanner || total === 0) return null;
-    return { notes: scanner.finish(), seconds: total / rate };
+    // (made by `feed`, which the compiler does not follow into)
+    const made = scanner as ReturnType<typeof notesScanner> | null;
+    if (!made || total === 0) return null;
+    return { notes: made.finish(), seconds: total / rate };
   } finally {
     input.dispose();
   }
@@ -346,7 +408,16 @@ function alignBest(
 }
 
 ctx.onmessage = (e) => {
-  const msg = e.data;
+  const data = e.data;
+  // the page's answer to a decode asked of it, in the middle of a request
+  if (data.type === 'page-decoded') {
+    const asked = pageDecodes.get(data.id);
+    pageDecodes.delete(data.id);
+    if ('error' in data) asked?.reject(new Error(data.error));
+    else asked?.resolve({ pcm: data.pcm, rate: data.rate });
+    return;
+  }
+  const msg = data;
   void (async () => {
     try {
       let last = 0;

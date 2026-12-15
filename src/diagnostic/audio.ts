@@ -5,7 +5,8 @@ import { patchWebmDuration } from '../session/audio/webmDuration';
 import { repairLiveRecording } from '../session/audio/webmGapRepair';
 import { extractRange, openAudioInput } from '../session/audio/clipExtract';
 import { pickRecorderMime, recorderBitrate } from '../session/audio/recorder';
-import { decodeAudioSpan, transcribeAudio } from '../session/scoreFollowClient';
+import { decodeAudioSpan, transcribeAudio, decodeOnPage } from '../session/scoreFollowClient';
+import { pageDecodedChunks } from '../session/audio/pageDecodedChunks';
 
 // ── Audio diagnostic (2026-12-13, temporary) ─────────────────────────────────
 // A tester's Safari 18.6 (macOS Sequoia) and iPhone (iOS 27.2.1): the
@@ -23,7 +24,10 @@ import { decodeAudioSpan, transcribeAudio } from '../session/scoreFollowClient';
 //   - the fallback considered: the same packets in an MP4 (.m4a), not
 //     re-encoded — and whether its timeline stays the WebM's;
 //   - this browser's own recorder;
-//   - the transcription itself.
+//   - the transcription itself;
+//   - (2026-12-15) the page's decoding for the worker where it has no
+//     AudioDecoder (pageDecodedChunks.ts), forced, against the whole file
+//     decoded at once: the lag between the two and how alike they are.
 // Samples (samples/, made by ios-lab/make-diag-samples.mjs): Chromium's
 // MediaRecorder, raw (what an Android phone records), the same with three
 // holes, and an AAC control. Nothing leaves the page.
@@ -181,6 +185,134 @@ async function workerCheck(blob: Blob): Promise<string> {
   return `${sec(d.pcm.length / d.rate)} décodées à ${d.rate} Hz`;
 }
 
+/** Lags tried between the page's decoding and the whole file's, samples either way. */
+const LAG_MAX = 2400;
+/** Samples the lag is measured on. */
+const LAG_WINDOW = 24000;
+
+/** The page's decoding for the worker, forced on [from, to) in one-second
+ *  files (joins on purpose), against the whole file decoded at once by the
+ *  same page function: the lag where the two match best, their correlation
+ *  there, and the largest difference. A lag of 0 and a difference near 0 are
+ *  what the worker's own decoder gives. */
+async function fallbackCheck(blob: Blob, from: number, to: number): Promise<string> {
+  const { mb, input } = await openAudioInput(blob);
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    if (!track) return 'pas de piste audio';
+    const parts: Float32Array[] = [];
+    let first: number | null = null, rate = 0, chunks = 0;
+    const started = performance.now();
+    // each file's sound as written (its packets' lengths) against what came out of decodeAudioData
+    const lengths: string[] = [];
+    const measured = async (file: Blob, r: number) => {
+      const d = await decodeOnPage(file, r);
+      const opened = await openAudioInput(file);
+      try {
+        const t = await opened.input.getPrimaryAudioTrack();
+        const sink = new opened.mb.EncodedPacketSink(t!);
+        let written = 0;
+        for (let p = await sink.getFirstPacket(); p; p = await sink.getNextPacket(p)) written += p.duration;
+        lengths.push(`${Math.round(written * d.rate)}→${d.pcm.length}`);
+      } finally {
+        opened.input.dispose();
+      }
+      return d;
+    };
+    for await (const c of pageDecodedChunks(mb, track, from, to, measured, { chunkS: 1 })) {
+      first ??= c.timestamp;
+      rate = c.rate;
+      parts.push(c.pcm);
+      chunks++;
+    }
+    const ms = performance.now() - started;
+    if (first === null || !rate) return 'rien décodé';
+    const got = new Float32Array(parts.reduce((s, p) => s + p.length, 0));
+    let at = 0;
+    for (const p of parts) { got.set(p, at); at += p.length; }
+    const whole = await decodeOnPage(blob, rate);
+    if (whole.rate !== rate) return `taux différents (${rate} et ${whole.rate} Hz)`;
+    const ref = whole.pcm;
+    const base = Math.round(first * rate);
+    /** The lag where `got` from `start`, `n` samples, best matches the whole file. */
+    const lagAt = (start: number, n: number) => {
+      let found = { lag: 0, corr: -Infinity };
+      for (let lag = -LAG_MAX; lag <= LAG_MAX; lag++) {
+        const o = base + start + lag;
+        if (o < 0 || o + n > ref.length) continue;
+        let xy = 0, xx = 0, yy = 0;
+        for (let i = 0; i < n; i++) { const x = got[start + i]!, y = ref[o + i]!; xy += x * y; xx += x * x; yy += y * y; }
+        const corr = xy / Math.sqrt(xx * yy + 1e-20);
+        if (corr > found.corr) found = { lag, corr };
+      }
+      return found;
+    };
+    const best = lagAt(0, Math.min(LAG_WINDOW, got.length));
+    // each piece's own lag: one piece off is a piece cut in the wrong place
+    const pieceLags: number[] = [];
+    let pieceStart = 0;
+    for (const p of parts) {
+      pieceLags.push(lagAt(pieceStart, Math.min(LAG_WINDOW / 4, p.length)).lag);
+      pieceStart += p.length;
+    }
+    let diff = 0, where = 0;
+    for (let i = 0; i < got.length; i++) {
+      const j = base + best.lag + i;
+      if (j >= ref.length) break;
+      const d = Math.abs(got[i]! - ref[j]!);
+      if (d > diff) { diff = d; where = i; }
+    }
+    // where the pieces meet, in seconds of what was decoded: a difference
+    // there is a join gone wrong
+    const joins: string[] = [];
+    let edge = 0;
+    for (const p of parts.slice(0, -1)) { edge += p.length; joins.push((edge / rate).toFixed(3)); }
+    // Where the worker decodes itself (Chrome, Firefox): the same stretch by
+    // its own path, both from the packet holding `from` — what the fallback
+    // must give back, lag and all.
+    let native = '';
+    if (typeof AudioDecoder !== 'undefined') {
+      const own = await decodeAudioSpan(blob, from, to);
+      if (!own) native = ' ; décodeur du worker : rien';
+      else if (own.rate !== rate) native = ` ; décodeur du worker à ${own.rate} Hz`;
+      else {
+        const m = Math.min(LAG_WINDOW, got.length, own.pcm.length - LAG_MAX);
+        let lagN = { lag: 0, corr: -Infinity };
+        for (let lag = -LAG_MAX; lag <= LAG_MAX; lag++) {
+          if (lag < 0 && -lag >= got.length - m) continue;
+          let xy = 0, xx = 0, yy = 0;
+          for (let i = 0; i < m; i++) {
+            const gi = lag < 0 ? i - lag : i, oi = lag < 0 ? i : i + lag;
+            const x = got[gi]!, y = own.pcm[oi]!; xy += x * y; xx += x * x; yy += y * y;
+          }
+          const corr = xy / Math.sqrt(xx * yy + 1e-20);
+          if (corr > lagN.corr) lagN = { lag, corr };
+        }
+        // the largest difference, and the largest past the first 20 ms (a
+        // decoder started cold on its first packet: no preroll on its path)
+        let worst = 0, at = 0, after = 0, later = 0;
+        const settled = Math.round(0.02 * rate), long = Math.round(0.2 * rate);
+        for (let i = 0; i < got.length; i++) {
+          const oi = i + lagN.lag;
+          if (oi < 0) continue;
+          if (oi >= own.pcm.length) break;
+          const d = Math.abs(got[i]! - own.pcm[oi]!);
+          if (d > worst) { worst = d; at = i; }
+          if (i >= settled) after = Math.max(after, d);
+          if (i >= long) later = Math.max(later, d);
+        }
+        native = ` ; CONTRE LE DÉCODEUR DU WORKER : décalage ${lagN.lag} échantillons (${(lagN.lag / rate * 1000).toFixed(1)} ms), `
+          + `écart max ${worst.toFixed(4)} à ${(at / rate).toFixed(4)} s, après 20 ms ${after.toFixed(4)}, après 200 ms ${later.toFixed(4)}, longueurs ${got.length} et ${own.pcm.length}`;
+      }
+    }
+    return `${chunks} morceaux en ${(ms / 1000).toFixed(2)} s, début ${sec(first)}, ${sec(got.length / rate)} décodées${native} ; `
+      + `décalage ${best.lag} échantillons (${(best.lag / rate * 1000).toFixed(1)} ms), corrélation ${best.corr.toFixed(4)}, `
+      + `écart max ${diff.toFixed(4)} à ${(where / rate).toFixed(3)} s (raccords à ${joins.join(', ') || 'aucun'} ; décalage par morceau ${pieceLags.join(', ')} ; échantillons écrits→décodés ${lengths.join(', ')})`;
+  } finally {
+    input.dispose();
+  }
+}
+
 /** Every check on one file. */
 async function battery(label: string, blob: Blob): Promise<void> {
   status.textContent = `Test : ${label}…`;
@@ -333,6 +465,14 @@ runBtn.addEventListener('click', () => {
     void ctx?.close().catch(() => { /* already gone */ });
 
     line('');
+    line('== Décodage par la page (repli sans AudioDecoder), contre le fichier décodé d\'un coup');
+    status.textContent = 'Décodage par la page…';
+    await check('A, WebM Opus, 2 à 7 s', () => fallbackCheck(rec, 2, 7));
+    await check('H, AAC, 2 à 7 s', async () => fallbackCheck(await fetchSample(SAMPLES.aac, 'audio/mp4'), 2, 7));
+    const mine = own?.blob;
+    if (mine) await check('I, enregistré par ce navigateur, 0,5 à 3,5 s', () => fallbackCheck(mine, 0.5, 3.5));
+
+    line('');
     line('== Transcription (notes de A)');
     await transcription('A, WebM', rec);
     await transcription('H, AAC', await fetchSample(SAMPLES.aac, 'audio/mp4'));
@@ -357,6 +497,8 @@ picker.addEventListener('change', () => {
     const from = total ? Math.min(30, total * 0.25) : 0;
     await made(`Y. passage de X découpé (${from.toFixed(0)} à ${(from + 5).toFixed(0)} s)`, async () => (await extractRange(file, from, from + 5)).blob);
     await made('Z. X copié en .m4a', () => toM4a(file));
+    // its reference is the whole file decoded at once: small files only
+    if (file.size <= DECODE_ALL_MAX_BYTES) await check(`décodage par la page de X (${from.toFixed(0)} à ${(from + 5).toFixed(0)} s)`, () => fallbackCheck(file, from, from + 5));
   })().catch(e => line(`ARRÊT : ${errorText(e)}`)).finally(() => busy(false));
 });
 

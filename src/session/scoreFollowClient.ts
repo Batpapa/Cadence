@@ -1,6 +1,6 @@
 import type { FollowResult } from './scoreFollow';
 import { NoveltyStore } from './liveTempo';
-import type { ScoreFollowRequest, ScoreFollowResponse, FollowFailure, FollowStage, HeardSpan } from './recognition/scoreFollowWorker';
+import type { ScoreFollowRequest, ScoreFollowResponse, FollowFailure, FollowStage, HeardSpan, PageDecodeReply } from './recognition/scoreFollowWorker';
 
 import type { TranscribeSettings, Realign } from './recognition/transcribeAudio';
 
@@ -92,6 +92,45 @@ function overallRatio(): (stage: FollowStage, r: number) => number {
  *  detection's passage. */
 export interface FollowSamples { pcm: Float32Array; rate: number; from: number }
 
+/** A stretch's file decoded here for the worker, which cannot decode it
+ *  itself (no AudioDecoder: Safari before 26, Firefox for Android —
+ *  pageDecodedChunks.ts): Web Audio's decodeAudioData, which a worker has not.
+ *  At `rate`, the recording's own, when this browser's OfflineAudioContext
+ *  takes it — else at 48 kHz, resampled by the browser. Mono, the channels
+ *  averaged as the worker averages them. */
+export async function decodeOnPage(file: Blob, rate: number): Promise<{ pcm: Float32Array; rate: number }> {
+  const bytes = await file.arrayBuffer();
+  let context: OfflineAudioContext;
+  try {
+    context = new OfflineAudioContext(1, 1, rate);
+  } catch {
+    context = new OfflineAudioContext(1, 1, 48000);
+  }
+  const buffer = await context.decodeAudioData(bytes);
+  const channels = buffer.numberOfChannels;
+  const pcm = new Float32Array(buffer.length);
+  for (let c = 0; c < channels; c++) {
+    const plane = buffer.getChannelData(c);
+    for (let i = 0; i < pcm.length; i++) pcm[i]! += plane[i]! / channels;
+  }
+  return { pcm, rate: buffer.sampleRate };
+}
+
+/** The worker asks the page to decode a stretch's file (decodeOnPage): its
+ *  answer, or why there is none. */
+function answerPageDecode(worker: Worker, ask: { id: number; file: Blob; rate: number }): void {
+  decodeOnPage(ask.file, ask.rate).then(
+    (d) => {
+      const reply: PageDecodeReply = { type: 'page-decoded', id: ask.id, pcm: d.pcm, rate: d.rate };
+      worker.postMessage(reply, [d.pcm.buffer]);
+    },
+    (e: unknown) => {
+      const reply: PageDecodeReply = { type: 'page-decoded', id: ask.id, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e) };
+      worker.postMessage(reply);
+    },
+  );
+}
+
 /** How a run's messages end it: the worker is let go either way. */
 interface WorkerEnd<T> { resolve(value: T): void; reject(error: Error): void }
 
@@ -151,7 +190,11 @@ function runFollowWorker<T>(
       resolve: (value) => { release(true); resolve(value); },
       reject: (error) => { release(false); reject(error); },
     };
-    worker.onmessage = (e: MessageEvent<ScoreFollowResponse>) => handle(e.data, end);
+    worker.onmessage = (e: MessageEvent<ScoreFollowResponse>) => {
+      // a stretch the worker cannot decode itself, in the middle of its work
+      if (e.data.type === 'page-decode') { answerPageDecode(worker, e.data); return; }
+      handle(e.data, end);
+    };
     worker.onerror = (e) => { e.preventDefault(); end.reject(new Error(e.message)); };
     worker.postMessage(request);
   });
