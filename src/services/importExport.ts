@@ -91,6 +91,14 @@ export function cardDependencies(cards: Card[], all: Record<string, Card>): Card
   return found;
 }
 
+/** The card this library already has for an incoming one, if any: by id
+ *  first, then by external id — resolveCardRef's order (2026-12-15, the
+ *  user). Asking the external id first let a card whose id is here but whose
+ *  external id is not (a hand-written package) REPLACE the card here whole. */
+export function ownCopyOf(card: Card, cards: Record<string, Card>): Card | null {
+  return resolveCardRef({ id: card.id, externalId: card.externalId, title: card.name }, cards);
+}
+
 /** The package of `cards`, without downloading it — with the cards they refer
  *  to, when `all` is given to find them in. Null if the gate refused an export
  *  missing some of its attachments. */

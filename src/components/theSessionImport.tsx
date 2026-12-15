@@ -5,7 +5,7 @@ import type { AppContext, Card } from '../types';
 import { generateId } from '../utils';
 import { focusIfDesktop, ownFormatAccept } from '../services/device';
 import { sortByRelevance } from '../services/nameSearch';
-import { readCardPackage } from '../services/importExport';
+import { readCardPackage, ownCopyOf } from '../services/importExport';
 import { addCardsToDecks } from '../services/deckService';
 import { externaliseIncoming, uploadAttachmentSoon, mutateWithRule } from '../services/attachmentStore';
 import { downloadShareBlob, shareFailure } from '../services/shareService';
@@ -34,9 +34,9 @@ import { registerOverlay } from './overlayStack';
 import { usePinnedTop, useBackdropClose, confirmModal, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
 
 // ── Shared: import a batch of cards from a .cdc package (file or share key) ────
-// Dedupes on externalId when present (two independent shares of the same
-// TheSession tune land on two different card ids) so the same tune isn't
-// re-created — the already-owned card is linked into the target deck instead.
+// A card already here (ownCopyOf: by id, then by externalId — two independent
+// shares of the same TheSession tune land on two different card ids) is not
+// re-created: the already-owned card is linked into the target deck instead.
 
 async function importCardPackage(cards: Card[], deckIds: Iterable<string>): Promise<string> {
   let imported = 0;
@@ -47,7 +47,7 @@ async function importCardPackage(cards: Card[], deckIds: Iterable<string>): Prom
   const moved = await externaliseIncoming(cards, appState.value);
   await mutate(s => {
     for (const card of cards) {
-      const existing = card.externalId ? findByExternalId(card.externalId, s.cards) : s.cards[card.id];
+      const existing = ownCopyOf(card, s.cards);
       if (!existing) { s.cards[card.id] = card; imported++; }
       addCardsToDecks(s, deckIds, [existing?.id ?? card.id]);
     }
@@ -68,7 +68,7 @@ async function importCardPackage(cards: Card[], deckIds: Iterable<string>): Prom
  *  repaired from its card if wanted. */
 function offerDependencies(deps: Card[], setStatus: (c: ComponentChild) => void): void {
   const cards = appState.value.cards;
-  const missing = deps.filter(d => !(d.externalId ? findByExternalId(d.externalId, cards) : cards[d.id]));
+  const missing = deps.filter(d => !ownCopyOf(d, cards));
   if (missing.length === 0) return;
   // The first few by name, the count saying the rest: a package of twenty sets
   // can bring sixty tunes, and a question is not the place to list them.

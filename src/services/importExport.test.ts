@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cardPackageBlob, cardDependencies, parseCardPackage, readCardPackage } from './importExport';
+import { cardPackageBlob, cardDependencies, ownCopyOf, parseCardPackage, readCardPackage } from './importExport';
 import { readZipBlob } from './zip';
 import type { Attachment, Card } from '../types';
 
@@ -172,5 +172,27 @@ describe('a package with its dependencies', () => {
     const pkg = await cardPackageBlob([set('s', [a])], never, { a });
     const parts = await readCardPackage(new File([pkg!], 'x.cdc'));
     expect((parts.dependencies[0]!.content.attachments[0] as { data: string }).data).toBe('BAU=');
+  });
+});
+
+describe('ownCopyOf', () => {
+  const mk = (id: string, externalId?: string): Card =>
+    ({ id, name: id, defaultImportance: 1, tags: [], ...(externalId ? { externalId } : {}),
+      content: { notes: '', attachments: [] } }) as Card;
+
+  it('finds the card by id first, even when its external id differs', () => {
+    // The hole closed on 2026-12-15: asked by external id alone, this card
+    // was "not here", and the import wrote the incoming one over it.
+    const mine = mk('c1');
+    expect(ownCopyOf(mk('c1', 'thesession:1'), { c1: mine })).toBe(mine);
+  });
+
+  it('falls back on the external id for a card received under another id', () => {
+    const mine = mk('local', 'thesession:1');
+    expect(ownCopyOf(mk('theirs', 'thesession:1'), { local: mine })).toBe(mine);
+  });
+
+  it('finds nothing for a new card', () => {
+    expect(ownCopyOf(mk('new', 'thesession:2'), { c1: mk('c1', 'thesession:1') })).toBeNull();
   });
 });
