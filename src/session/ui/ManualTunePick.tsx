@@ -22,6 +22,8 @@ import { HttpError, describeFailure } from '../../services/networkRequest';
 import { PlusIcon } from '../../components/icons';
 import { InlineStatus } from '../../components/ui';
 import { useDebounce, useLatestOnly } from '../../components/lookupHooks';
+import { SourceEye } from '../../components/importAtoms';
+import { externalSourceLink } from '../../utils';
 import type { DetectionAlternate } from '../model';
 
 // ── Naming a tune by hand ─────────────────────────────────────────────────────
@@ -196,8 +198,9 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
   const [statusError, setStatusError] = useState(false);
   const setStatus = (text: string, error = false) => { setStatusText(text); setStatusError(error); };
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
-  /** The tune resolved, as the line under the field names it. */
-  const [pending, setPending] = useState<({ name: string } & TuneFactsLine) | null>(null);
+  /** The tune resolved, as the line under the field names it; `link`, its page
+   *  for the eye in the field — TheSession's tunes only, as in the list below. */
+  const [pending, setPending] = useState<({ name: string; link?: string } & TuneFactsLine) | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounce = useDebounce();
   // Only the answer to the LAST thing typed may land — typing an id starts one
@@ -215,6 +218,7 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
     setPending(tune && {
       name: tuneName({ tuneId: theSessionId(tune.id), title: tune.name }).text,
       type: tune.type, ...(key ? { key } : {}), source: THESESSION_INDEX,
+      link: externalSourceLink(`thesession:${tune.id}`)!.url,
     });
     onResolved(tune && {
       tuneId: theSessionId(tune.id),
@@ -375,15 +379,24 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
   return (
     <div class="space-y-2">
       <div class="flex gap-2">
-        <input
-          ref={inputRef}
-          type="text"
-          class="input flex-1 min-w-0 text-sm"
-          placeholder={t('theSession.tune.placeholder')}
-          value={value}
-          onInput={(e) => onInput((e.target as HTMLInputElement).value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && pending) { e.preventDefault(); onSubmit?.(); } }}
-        />
+        <div class="relative flex-1 min-w-0">
+          <input
+            ref={inputRef}
+            type="text"
+            class={`input w-full text-sm ${pending?.link ? 'pr-10' : ''}`}
+            placeholder={t('theSession.tune.placeholder')}
+            value={value}
+            onInput={(e) => onInput((e.target as HTMLInputElement).value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && pending) { e.preventDefault(); onSubmit?.(); } }}
+          />
+          {/* The list's eye, kept in the field once the tune is found — the
+              only one an id typed gets (the user, 2026-12-19). */}
+          {pending?.link && (
+            <span class="absolute right-1 top-1/2 -translate-y-1/2 flex">
+              <SourceEye url={pending.link} site={externalIndexOf(THESESSION_INDEX)!.name} />
+            </span>
+          )}
+        </div>
         {trailing}
       </div>
 
@@ -394,22 +407,31 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
 
       {suggestions.length > 0 && (
         <div class="max-h-48 overflow-y-auto rounded border border-border divide-y divide-border/50">
-          {suggestions.map(tune => (
-            <button
-              key={tune.card ? `card:${tune.card.id}` : tune.tuneId}
-              type="button"
-              class="w-full block px-3 py-1.5 text-left hover:bg-bg cursor-pointer"
-              onClick={() => pickSuggestion(tune)}
-            >
-              {/* The facts under the name, as the alternates list above writes
-                  them: beside it, three of them left a phone's name a few
-                  letters wide. The alias goes right under the name it stands
-                  for, the facts after. */}
-              <span class="text-sm text-primary name-wrap block">{tune.name}</span>
-              {tune.via !== undefined && <span class="text-xs text-dim truncate block">{t('search.viaAlias', { alias: tune.via })}</span>}
-              <span class="text-xs text-dim truncate block">{factsText(tune)}</span>
-            </button>
-          ))}
+          {suggestions.map(tune => {
+            // TheSession's own suggestions only (B2, the user, 2026-12-06):
+            // not a card's, nor an index's added from a link.
+            const theSession = !tune.card && !tune.pick ? theSessionNumberOf(tune.tuneId) : null;
+            return (
+              <div key={tune.card ? `card:${tune.card.id}` : tune.tuneId} class="flex items-center hover:bg-bg">
+                <button
+                  type="button"
+                  class="flex-1 min-w-0 block px-3 py-1.5 text-left cursor-pointer"
+                  onClick={() => pickSuggestion(tune)}
+                >
+                  {/* The facts under the name, as the alternates list above writes
+                      them: beside it, three of them left a phone's name a few
+                      letters wide. The alias goes right under the name it stands
+                      for, the facts after. */}
+                  <span class="text-sm text-primary name-wrap block">{tune.name}</span>
+                  {tune.via !== undefined && <span class="text-xs text-dim truncate block">{t('search.viaAlias', { alias: tune.via })}</span>}
+                  <span class="text-xs text-dim truncate block">{factsText(tune)}</span>
+                </button>
+                {theSession !== null && (
+                  <span class="pr-1"><SourceEye url={externalSourceLink(`thesession:${theSession}`)!.url} site={externalIndexOf(THESESSION_INDEX)!.name} /></span>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

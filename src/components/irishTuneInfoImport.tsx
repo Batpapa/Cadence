@@ -18,7 +18,8 @@ import { showModal, closeModal, MODAL_W } from './modal';
 import { t } from '../services/i18nService';
 import { CheckIcon } from './icons';
 import { InlineStatus, Segmented, Switch } from './ui';
-import { InputRow, SuggestDropdown, ImportProgress, errorLine, successLine } from './importAtoms';
+import { InputRow, SuggestDropdown, SourceEye, ImportProgress, errorLine, successLine } from './importAtoms';
+import { externalSourceLink } from '../utils';
 import { useDebounce, useLatestOnly, useSuggestions } from './lookupHooks';
 import { mutateWithRule } from '../services/attachmentStore';
 import { addCardsToDecks } from '../services/deckService';
@@ -515,7 +516,9 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
     setValue(tune.name);
     suggestions.close();
     setPendingId(tune.id); setPendingIds(null);
-    setInfo(`${tune.name} · ${tune.rhythm}`);
+    // The rhythm alone: the field already holds the name picked (see
+    // theSessionImport.tsx's pick).
+    setInfo(tune.rhythm);
     setStatus('');
   };
 
@@ -535,6 +538,7 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
           title={t('irishTuneInfo.ids.hint')}
           value={value}
           info={info}
+          eye={pendingId !== null && pendingIds === null ? { url: externalSourceLink(`irishtuneinfo:${pendingId}`)!.url, site: 'irishtune.info' } : null}
           disabled={batchBusy}
           onInput={onInputChange}
           onFocus={suggestions.onFocus}
@@ -568,6 +572,7 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
             {knownIds().has(tune.id) && (
               <span class="text-success shrink-0" title={t('common.alreadyInLibrary')}><CheckIcon size={12} /></span>
             )}
+            <SourceEye url={externalSourceLink(`irishtuneinfo:${tune.id}`)!.url} site="irishtune.info" />
           </>
         )}
       />

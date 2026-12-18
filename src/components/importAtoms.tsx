@@ -7,6 +7,7 @@ import { createPortal } from 'preact/compat';
 import type { ComponentChild, RefObject } from 'preact';
 import { getZoom } from '../services/zoomService';
 import { InlineStatus } from './ui';
+import { EyeIcon } from './icons';
 import { t } from '../services/i18nService';
 import { NewerVersionError, updateHeld } from '../services/updateRequired';
 import { sessionRecordingSignal } from '../session/ui/sessionStore';
@@ -43,11 +44,15 @@ function NewerVersionLine({ share }: { share: boolean }) {
 /** A field drawn as `.input`, with an inline right-side info span (what the
  *  typed text resolves to), wired to a floating <SuggestDropdown>. The frame
  *  is the `.input`, not the <input> inside it, so the info sits within it. */
-export function InputRow({ placeholder, value, onInput, info, inputRef, title, onKeyDown, onFocus, onBlur, maxLength, disabled }: {
+export function InputRow({ placeholder, value, onInput, info, eye, inputRef, title, onKeyDown, onFocus, onBlur, maxLength, disabled }: {
   placeholder: string;
   value: string;
   onInput: (v: string) => void;
   info: string;
+  /** The page of what the field holds, once it holds ONE found thing: the
+   *  suggestions' eye, kept in the field after the pick — and the only one an
+   *  id typed gets, which no list shows (the user, 2026-12-19). */
+  eye?: { url: string; site: string } | null;
   inputRef: RefObject<HTMLInputElement>;
   title?: string;
   onKeyDown?: (e: KeyboardEvent) => void;
@@ -84,7 +89,14 @@ export function InputRow({ placeholder, value, onInput, info, inputRef, title, o
           onInput(next);
         }}
       />
-      <span class="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-dim bg-bg pl-2 pointer-events-none whitespace-nowrap">{info}</span>
+      {eye ? (
+        <span class="absolute right-1 top-1/2 -translate-y-1/2 flex items-center bg-bg pl-2">
+          {info && <span class="text-xs text-dim pointer-events-none whitespace-nowrap pr-1">{info}</span>}
+          <SourceEye url={eye.url} site={eye.site} />
+        </span>
+      ) : (
+        <span class="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-dim bg-bg pl-2 pointer-events-none whitespace-nowrap">{info}</span>
+      )}
     </div>
   );
 }
@@ -96,6 +108,31 @@ export function ImportProgress({ percent }: { percent: number | null }) {
     <div class="space-y-1">
       <div class="knowledge-bar"><div class="knowledge-fill bg-accent" style={{ width: `${percent}%` }} /></div>
     </div>
+  );
+}
+
+/** The eye beside a suggestion: its page on its site — a tune's, a member's
+ *  tunebook, bookmarks or sets — in a new tab, to check it is the right one
+ *  before taking it (B2, the user, 2026-12-06: a link, no preview in Cadence;
+ *  the member tabs too, 2026-12-19). A link beside the row's button, never inside
+ *  it. Its press keeps the focus in the field — these lists close on the
+ *  field's blur, and would take the link away before its click — and picks
+ *  nothing: SuggestDropdown picks on the row's mousedown. */
+export function SourceEye({ url, site }: { url: string; site: string }) {
+  const label = t('sessions.viewOnIndex', { name: site });
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener"
+      class="icon-btn"
+      title={label}
+      aria-label={label}
+      onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <EyeIcon size={14} />
+    </a>
   );
 }
 

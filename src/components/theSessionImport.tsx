@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { render } from 'preact';
 import type { ComponentChild } from 'preact';
 import type { AppContext, Card } from '../types';
-import { generateId } from '../utils';
+import { generateId, externalSourceLink } from '../utils';
 import { focusIfDesktop, ownFormatAccept } from '../services/device';
 import { sortByRelevance } from '../services/nameSearch';
 import { readCardPackage, ownCopyOf, placeDeckPackage, shapeAlreadyHere, looseCardsOf, packageKindOf, packageExtensions, type CardPackageParts, type PlacedDeckPackage } from '../services/importExport';
@@ -24,7 +24,7 @@ import { t } from '../services/i18nService';
 import { theSessionOffered, irishTuneInfoOffered } from '../services/extensions';
 import { modalMaxH, modalMaxW } from '../services/zoomService';
 import { IrishTuneInfoBody } from './irishTuneInfoImport';
-import { InputRow, SuggestDropdown, ImportProgress, errorLine, successLine, failureLine } from './importAtoms';
+import { InputRow, SuggestDropdown, SourceEye, ImportProgress, errorLine, successLine, failureLine } from './importAtoms';
 import { useDebounce, useLatestOnly, useSuggestions } from './lookupHooks';
 import { showDeckChoiceModal } from './deckSelector';
 import { deckPins } from './deckPins';
@@ -506,7 +506,10 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
     setValue(tune.name);
     suggestions.close();
     setPendingId(tune.id); setPendingIds(null);
-    setInfo(`${tune.name} · ${tune.type}`);
+    // The type alone: the field already holds the name picked — an id typed
+    // gets the name too, being all it shows (the user, 2026-12-19; the member
+    // tabs' rule).
+    setInfo(tune.type);
     setStatus('');
   };
 
@@ -526,6 +529,7 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
           title={t('theSession.ids.hint')}
           value={value}
           info={info}
+          eye={pendingId !== null && pendingIds === null ? { url: externalSourceLink(`thesession:${pendingId}`)!.url, site: 'TheSession' } : null}
           disabled={batchBusy}
           onInput={onInputChange}
           onFocus={suggestions.onFocus}
@@ -562,6 +566,7 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
             {knownIds().has(tune.id) && (
               <span class="text-success shrink-0" title={t('common.alreadyInLibrary')}><CheckIcon size={12} /></span>
             )}
+            <SourceEye url={externalSourceLink(`thesession:${tune.id}`)!.url} site="TheSession" />
           </>
         )}
       />
@@ -661,12 +666,15 @@ function useMemberLookup(setStatus: (c: ComponentChild) => void, preview: (membe
 
 /** A member tab on screen: the field, its import button, the bar of a batch
  *  under way, the suggestions. */
-function MemberField({ lookup, busy, progress, importLabel, onImport }: {
+function MemberField({ lookup, busy, progress, importLabel, onImport, page }: {
   lookup: ReturnType<typeof useMemberLookup>;
   busy: boolean;
   progress: number | null;
   importLabel: string;
   onImport: () => void;
+  /** The member's page the suggestions' eye opens: the one of what this tab
+   *  imports (the user, 2026-12-19: as for the tunes). */
+  page: 'tunebook' | 'bookmarks' | 'sets';
 }) {
   const { inputRef, value, info, memberId, suggestions, onInput, pick } = lookup;
   return (
@@ -677,6 +685,7 @@ function MemberField({ lookup, busy, progress, importLabel, onImport }: {
           placeholder={t('theSession.member.placeholder')}
           value={value}
           info={info}
+          eye={memberId !== null ? { url: `https://thesession.org/members/${memberId}/${page}`, site: 'TheSession' } : null}
           disabled={busy}
           onInput={onInput}
           onFocus={suggestions.onFocus}
@@ -700,7 +709,12 @@ function MemberField({ lookup, busy, progress, importLabel, onImport }: {
         items={suggestions.items}
         open={suggestions.open}
         onPick={pick}
-        renderItem={(m) => <span class="text-sm text-primary name-wrap">{m.name}</span>}
+        renderItem={(m) => (
+          <>
+            <span class="text-sm text-primary name-wrap flex-1 min-w-0">{m.name}</span>
+            <SourceEye url={`https://thesession.org/members/${m.id}/${page}`} site="TheSession" />
+          </>
+        )}
       />
     </>
   );
@@ -765,7 +779,7 @@ function MemberTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabPro
     }
   };
 
-  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.member.importAll')} onImport={() => void doImportAll()} />;
+  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.member.importAll')} onImport={() => void doImportAll()} page="tunebook" />;
 }
 
 // ── Tab: Bookmarks (the settings a member has starred) ────────────────────────
@@ -863,7 +877,7 @@ function BookmarksTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTab
     }
   };
 
-  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.member.importAll')} onImport={() => void doImportAll()} />;
+  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.member.importAll')} onImport={() => void doImportAll()} page="bookmarks" />;
 }
 
 // ── Tab: Sets (a member's published sets) ─────────────────────────────────────
@@ -982,7 +996,7 @@ function SetsTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps
     }
   };
 
-  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.sets.importAll')} onImport={() => void doImportAll()} />;
+  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.sets.importAll')} onImport={() => void doImportAll()} page="sets" />;
 }
 
 // ── New Card modal (hierarchical flow) ─────────────────────────────────────────

@@ -16,6 +16,10 @@ import { viterbiPickOf, withManualAlternate, manualAlternateRemovalFields } from
 import { TrashIcon, CheckIcon } from '../../components/icons';
 import { IconButton, EmptyState } from '../../components/ui';
 import type { DetectionAlternate, Detection } from '../model';
+import { cardOfTuneId } from '../detections';
+import { indexOfId } from '../recognition/indexedId';
+import { externalIndexOf, tuneLinkOf } from '../recognition/externalIndex';
+import { getContext } from '../../store';
 
 // ── "Explore alternatives" picker ─────────────────────────────────────────────
 // Single-select over the up to 5 tunes actually seen as window candidates for
@@ -96,7 +100,36 @@ function optionsFor(ann: Detection, viterbiPick: DetectionAlternate): DetectionA
   return options;
 }
 
-function AlternatesPopover({ initial, getLatest, getLook, onSelect, onAdd, onRemove, rated }: {
+/** A variant's name leads where the detection's own name does (DetectionCard's
+ *  NavigableName): to its card when the library has one, else to its page on
+ *  its index, in a new tab (the user, 2026-12-19). Its click is its own, not
+ *  the row's, which ticks the variant; so are its keys, but Escape, which
+ *  closes the window as from anywhere else. */
+function VariantName({ opt, onOpenCard }: { opt: DetectionAlternate; onOpenCard?: (cardId: string) => void }) {
+  const label = tuneName(opt).text;
+  const cls = 'text-sm text-primary name-wrap cursor-pointer hover:text-accent transition-colors';
+  const card = onOpenCard ? cardOfTuneId(opt.tuneId, getContext().user.cards) : undefined;
+  if (card) {
+    return <span class={cls} title={t('sessions.openCard')} onClick={(e) => { e.stopPropagation(); onOpenCard!(card.id); }}>{label}</span>;
+  }
+  const href = tuneLinkOf(opt.tuneId, opt.settingId);
+  if (href === null) return <span class="text-sm text-primary name-wrap">{label}</span>;
+  return (
+    <a
+      class={cls}
+      href={href}
+      target="_blank"
+      rel="noopener"
+      title={t('sessions.viewOnIndex', { name: externalIndexOf(indexOfId(opt.tuneId))!.name })}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => { if (e.key !== 'Escape') e.stopPropagation(); }}
+    >
+      {label}
+    </a>
+  );
+}
+
+function AlternatesPopover({ initial, getLatest, getLook, onSelect, onAdd, onRemove, onOpenCard, rated }: {
   initial: Detection;
   getLatest?: () => Detection | undefined;
   /** Live: what the tune trackers say now of the detection (LiveSession.lookFor). */
@@ -104,6 +137,8 @@ function AlternatesPopover({ initial, getLatest, getLook, onSelect, onAdd, onRem
   onSelect: (pick: DetectionAlternate | null) => void;
   onAdd?: (tune: DetectionAlternate) => void;
   onRemove?: (tuneId: string) => void;
+  /** A variant's name opens its card: the window is closed first. */
+  onOpenCard?: (cardId: string) => void;
   rated: boolean;
 }) {
   // undefined = retracted (only reachable once getLatest is polled and comes
@@ -191,7 +226,7 @@ function AlternatesPopover({ initial, getLatest, getLook, onSelect, onAdd, onRem
 
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2">
-          <span class="text-sm text-primary name-wrap">{tuneName(opt).text}</span>
+          <VariantName opt={opt} onOpenCard={onOpenCard} />
           {o.isViterbi && (
             <span class="badge shrink-0 bg-accent/15 text-accent" title={t('sessions.alternates.viterbiHint')}>
               {t('sessions.alternates.viterbiBadge')}
@@ -295,6 +330,8 @@ export function showAlternatesPopover(
   /** Live: what the tune trackers say now of the detection — the provisional
    *  name's list (see the component). */
   getLook?: () => LiveCardLook | null,
+  /** Opens a card, as the detection's own name does. */
+  onOpenCard?: (cardId: string) => void,
 ): void {
   const body = document.createElement('div');
   // showModal's closeModal() only removes the overlay from the DOM — it has
@@ -314,7 +351,13 @@ export function showAlternatesPopover(
     closeModal();
     cleanup();
   };
+  // Leaving for a card closes the window first, as a choice does (above).
+  const openCard = onOpenCard && ((cardId: string) => {
+    closeModal();
+    cleanup();
+    onOpenCard(cardId);
+  });
   // Adding keeps the modal open: the tune is then ticked from the list.
-  render(<AlternatesPopover initial={ann} getLatest={getLatest} getLook={getLook} onSelect={handleSelect} onAdd={onAdd} onRemove={onRemove} rated={rated} />, body);
+  render(<AlternatesPopover initial={ann} getLatest={getLatest} getLook={getLook} onSelect={handleSelect} onAdd={onAdd} onRemove={onRemove} onOpenCard={openCard} rated={rated} />, body);
   showModal(t('sessions.alternates.title'), body, [], { maxWidth: MODAL_W.m, onDismiss: cleanup });
 }

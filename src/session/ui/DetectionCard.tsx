@@ -727,6 +727,7 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
                 const latest = opts.getLatestDetection!(ann.id);
                 return latest ? opts.liveLook!(latest) : null;
               } : undefined,
+              opts.onOpenCard,
             );
           } : undefined}
         >
