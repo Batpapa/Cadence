@@ -206,13 +206,14 @@ function AlternatesPopover({ initial, getLatest, getLook, onSelect, onAdd, onRem
       ) : o.right}
       {/* Grey and unconfirmed on purpose: removing a hand-named line
           costs a search to undo, nothing more. Stops the row's click,
-          or removing a variant would also tick it. */}
+          or removing a variant would also tick it; and its keys, but
+          Escape, which closes the window as from anywhere else. */}
       {isRemovable(opt) && (
         <IconButton
           label={t('sessions.alternates.remove')}
           class="hover:text-danger"
           onClick={(e) => { e.stopPropagation(); remove(opt.tuneId); }}
-          onKeyDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => { if (e.key !== 'Escape') e.stopPropagation(); }}
         >
           <TrashIcon size={14} />
         </IconButton>

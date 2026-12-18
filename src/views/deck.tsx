@@ -39,6 +39,21 @@ export function DeckView({ deckId }: { deckId: string }) {
   // Inline name editing
   const [isEditingName, setIsEditingName] = useState(false);
   const [editName, setEditName]           = useState('');
+  const nameRef = useRef<HTMLInputElement>(null);
+  // Not `autoFocus`: browsers honour it only once per page load, so from the
+  // second rename on the field opened without the focus (measured 2026-12-18).
+  useLayoutEffect(() => {
+    if (isEditingName && nameRef.current) {
+      nameRef.current.focus({ preventScroll: true });
+      nameRef.current.select();
+    }
+  }, [isEditingName]);
+  // Escape ends an edit by removing its field, and Chrome blurs a field as it
+  // is removed: the blur, which saves, then saved what Escape was cancelling
+  // (measured 2026-12-18, Chrome 159). Set by Escape, read once by that blur;
+  // cleared when an edit starts, for a browser that does not blur it.
+  const nameEscaped = useRef(false);
+  const importanceEscaped = useRef(false);
   // Study's label in the header, while the name fits beside it on one line.
   const headerRef    = useRef<HTMLDivElement>(null);
   const roomForLabel = useHiddenHeaderLabels(headerRef, [deck?.name, isEditingName]) === 0;
@@ -182,26 +197,27 @@ export function DeckView({ deckId }: { deckId: string }) {
               <div class="flex-1 min-w-0">
             {isEditingName ? (
               <input
+                ref={nameRef}
                 type="text"
                 value={editName}
-                autoFocus
                 class="text-xl font-semibold bg-transparent border-b border-accent outline-none text-primary w-full"
                 onInput={(e) => setEditName((e.target as HTMLInputElement).value)}
                 onBlur={() => {
+                  if (nameEscaped.current) { nameEscaped.current = false; return; }
                   const val = editName.trim();
                   if (val && val !== deck.name) mutate(s => { s.decks[deckId]!.name = val; });
                   setIsEditingName(false);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter')  (e.target as HTMLInputElement).blur();
-                  if (e.key === 'Escape') setIsEditingName(false);
+                  if (e.key === 'Escape') { nameEscaped.current = true; setIsEditingName(false); }
                 }}
               />
             ) : (
               <h1
                 class="text-xl font-semibold text-primary cursor-text hover:text-accent transition-colors"
                 title={t('common.clickToRename')}
-                onClick={() => { setEditName(deck.name); setIsEditingName(true); }}
+                onClick={() => { nameEscaped.current = false; setEditName(deck.name); setIsEditingName(true); }}
               >
                 {deck.name}
               </h1>
@@ -449,6 +465,7 @@ export function DeckView({ deckId }: { deckId: string }) {
                         class="text-xs font-mono text-right p-0 bg-transparent border-b border-accent outline-none text-primary shrink-0 leading-none"
                         onInput={(e) => setImportanceDraft((e.target as HTMLInputElement).value)}
                         onBlur={() => {
+                          if (importanceEscaped.current) { importanceEscaped.current = false; return; }
                           const val = parseFloat(importanceDraft);
                           mutate(s => {
                             const e = s.decks[deckId]!.entries.find(e => e.cardId === entry.cardId);
@@ -460,7 +477,7 @@ export function DeckView({ deckId }: { deckId: string }) {
                         }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter')  (e.target as HTMLInputElement).blur();
-                          if (e.key === 'Escape') setEditingImportanceId(null);
+                          if (e.key === 'Escape') { importanceEscaped.current = true; setEditingImportanceId(null); }
                         }}
                       />
                     ) : (
@@ -468,7 +485,7 @@ export function DeckView({ deckId }: { deckId: string }) {
                         style={{ width: `${impColWidth}ch` }}
                         class={`text-xs font-mono shrink-0 text-right cursor-pointer hover:text-accent transition-colors ${entry.importance !== undefined ? 'text-accent' : 'text-dim'}`}
                         title={entry.importance !== undefined ? t('deck.importanceTitleDeck') : t('deck.importanceTitleDefault')}
-                        onClick={() => { setImportanceDraft(entry.importance !== undefined ? String(entry.importance) : ''); setEditingImportanceId(entry.cardId); }}
+                        onClick={() => { importanceEscaped.current = false; setImportanceDraft(entry.importance !== undefined ? String(entry.importance) : ''); setEditingImportanceId(entry.cardId); }}
                       >
                         ×{imp}
                       </span>

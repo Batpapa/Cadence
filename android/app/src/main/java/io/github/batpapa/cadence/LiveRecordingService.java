@@ -186,6 +186,21 @@ public class LiveRecordingService extends Service {
         return START_NOT_STICKY;
     }
 
+    /**
+     * The app swiped away from the recent apps: the page dies with its
+     * activity, and the recording with it. The service, left alone, kept the
+     * process up with a notification, a clock and a wake lock for nothing,
+     * and a Stop that reached no page (a notification left after the app was
+     * closed, reported by a tester on 2026-11-18). So it
+     * ends with the task. Stopping is enough: onDestroy releases the rest.
+     * The activity is singleTask, so the app has only this one task.
+     */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
     @Override
     public void onDestroy() {
         current = null;

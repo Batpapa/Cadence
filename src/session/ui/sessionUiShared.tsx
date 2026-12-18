@@ -268,9 +268,16 @@ export function TitleRow({ getName, getDefaultName, onRename, onDelete, menu, on
   const openMenu = useContextMenu(menu ?? []);
 
   useEffect(() => { if (editing) inputRef.current?.focus(); }, [editing]);
+  // Escape ends the edit by removing the field, and Chrome blurs a field as it
+  // is removed: the blur, which saves, then saved what Escape was cancelling
+  // (measured 2026-12-18, Chrome 159, on the card, deck and folder names, which
+  // work as this one does). Set by Escape, read once by that blur; cleared
+  // when an edit starts, for a browser that does not blur it.
+  const escaped = useRef(false);
 
-  const startEdit = () => { setDraft(getName() || getDefaultName()); setEditing(true); };
+  const startEdit = () => { escaped.current = false; setDraft(getName() || getDefaultName()); setEditing(true); };
   const commit = () => {
+    if (escaped.current) { escaped.current = false; return; }
     const val = draft.trim();
     if (val) onRename(val);
     setEditing(false);
@@ -289,7 +296,7 @@ export function TitleRow({ getName, getDefaultName, onRename, onDelete, menu, on
           value={draft}
           onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
           onBlur={commit}
-          onKeyDown={(e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') setEditing(false); }}
+          onKeyDown={(e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') { escaped.current = true; setEditing(false); } }}
         />
       ) : (
         <h1

@@ -1,4 +1,4 @@
-import { useState, useRef } from 'preact/hooks';
+import { useState, useRef, useLayoutEffect } from 'preact/hooks';
 import { appState, navigate, mutate, getContext, leaveDeletedPage } from '../store';
 import { mutateWithRule } from '../services/attachmentStore';
 import { fromAttrs, originOf } from '../components/navOrigin';
@@ -364,6 +364,20 @@ export function FolderView({ folderId }: { folderId: string | null }) {
 
   const [isEditingName, setIsEditingName] = useState(false);
   const [editName,      setEditName]      = useState('');
+  const nameRef = useRef<HTMLInputElement>(null);
+  // Not `autoFocus`: browsers honour it only once per page load, so from the
+  // second rename on the field opened without the focus (measured 2026-12-18).
+  useLayoutEffect(() => {
+    if (isEditingName && nameRef.current) {
+      nameRef.current.focus({ preventScroll: true });
+      nameRef.current.select();
+    }
+  }, [isEditingName]);
+  // Escape ends the edit by removing the field, and Chrome blurs a field as it
+  // is removed: the blur, which saves, then saved what Escape was cancelling
+  // (measured 2026-12-18, Chrome 159). Set by Escape, read once by that blur;
+  // cleared when an edit starts, for a browser that does not blur it.
+  const nameEscaped = useRef(false);
   // The header's labels, while the name fits beside them: on the home, Smart
   // edit's goes first, then Study all's (the author, 2026-11-11).
   const headerRef    = useRef<HTMLDivElement>(null);
@@ -477,26 +491,27 @@ export function FolderView({ folderId }: { folderId: string | null }) {
           {folder ? (
             isEditingName ? (
               <input
+                ref={nameRef}
                 type="text"
                 value={editName}
-                autoFocus
                 class="text-xl font-semibold bg-transparent border-b border-accent outline-none text-primary w-full"
                 onInput={(e) => setEditName((e.target as HTMLInputElement).value)}
                 onBlur={() => {
+                  if (nameEscaped.current) { nameEscaped.current = false; return; }
                   const val = editName.trim();
                   if (val && val !== folder.name) mutate(s => { s.folders[folderId!]!.name = val; });
                   setIsEditingName(false);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter')  (e.target as HTMLInputElement).blur();
-                  if (e.key === 'Escape') setIsEditingName(false);
+                  if (e.key === 'Escape') { nameEscaped.current = true; setIsEditingName(false); }
                 }}
               />
             ) : (
               <h1
                 class="text-xl font-semibold text-primary cursor-text hover:text-accent transition-colors"
                 title={t('common.clickToRename')}
-                onClick={() => { setEditName(folder.name); setIsEditingName(true); }}
+                onClick={() => { nameEscaped.current = false; setEditName(folder.name); setIsEditingName(true); }}
               >
                 {folder.name}
               </h1>

@@ -77,7 +77,9 @@ function ChoiceCard({ selected, label, detail, onSelect, aside, footer }: {
         <span class="min-w-0 flex-1">
           <span class="flex items-center gap-2">
             <span class={'text-sm flex-1 min-w-0 ' + (selected ? 'text-accent' : 'text-primary')}>{label}</span>
-            {aside && <span class="shrink-0" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>{aside}</span>}
+            {/* The row's Enter and Space are not the aside's; Escape goes on,
+                to close the list open there or the window. */}
+            {aside && <span class="shrink-0" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key !== 'Escape') e.stopPropagation(); }}>{aside}</span>}
           </span>
           {detail && <span class="block text-xs text-muted leading-snug mt-0.5">{detail}</span>}
           {footer}

@@ -531,7 +531,10 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
           onFocus={suggestions.onFocus}
           onBlur={suggestions.onBlur}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') { e.stopPropagation(); suggestions.close(); }
+            // Kept from the dialog only when it closes the list: with none
+            // showing, Escape closes the dialog, as anywhere else (the user,
+            // 2026-12-06: an Escape is stopped only by what it closes).
+            if (e.key === 'Escape' && suggestions.open) { e.stopPropagation(); suggestions.close(); }
             if (e.key === 'Enter' && (pendingId !== null || pendingIds !== null)) doImport();
           }}
         />
@@ -679,7 +682,8 @@ function MemberField({ lookup, busy, progress, importLabel, onImport }: {
           onFocus={suggestions.onFocus}
           onBlur={suggestions.onBlur}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') { e.stopPropagation(); suggestions.close(); }
+            // Only when it closes the list: see the tune field above.
+            if (e.key === 'Escape' && suggestions.open) { e.stopPropagation(); suggestions.close(); }
             if (e.key === 'Enter' && memberId !== null) onImport();
           }}
         />

@@ -478,6 +478,14 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
   const [importanceDraft,     setImportanceDraft]     = useState('');
   const [importanceCtx,       setImportanceCtx]       = useState(contextDeckId ?? ''); // '' = Défaut
   const importanceRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  // Escape ends an edit by removing its field, and Chrome blurs a field as it
+  // is removed: the blur, which saves, then saved what Escape was cancelling
+  // (measured 2026-12-18, Chrome 159, the name of a card, a deck, a folder).
+  // Set by Escape, read once by that blur; cleared when an edit starts, for a
+  // browser that does not blur a removed field.
+  const nameEscaped = useRef(false);
+  const importanceEscaped = useRef(false);
 
   // One scratchpad for the whole row: which pill is being dragged, and which
   // one currently wears the drop indicator. A ref, not module state — two cards
@@ -500,6 +508,14 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
       importanceRef.current.select();
     }
   }, [isEditingImportance]);
+  // Not `autoFocus`: browsers honour it only once per page load, so from the
+  // second rename on the field opened without the focus (measured 2026-12-18).
+  useLayoutEffect(() => {
+    if (isEditingName && nameRef.current) {
+      nameRef.current.focus({ preventScroll: true });
+      nameRef.current.select();
+    }
+  }, [isEditingName]);
 
   // `source` computed here (not just below, alongside the other derived
   // values) because the context-menu hook must be called unconditionally,
@@ -726,12 +742,13 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
         <div class="flex-1 min-w-0" data-tour="card-name">
           {isEditingName ? (
             <input
+              ref={nameRef}
               type="text"
               value={editName}
-              autoFocus
               class="text-xl font-semibold bg-transparent border-b border-accent outline-none text-primary w-full"
               onInput={(e) => setEditName((e.target as HTMLInputElement).value)}
               onBlur={() => {
+                if (nameEscaped.current) { nameEscaped.current = false; return; }
                 const val = editName.trim();
                 if (val && val !== card.name) mutate(s => {
                   const c = s.cards[cardId];
@@ -745,14 +762,14 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter')  (e.target as HTMLInputElement).blur();
-                if (e.key === 'Escape') setIsEditingName(false);
+                if (e.key === 'Escape') { nameEscaped.current = true; setIsEditingName(false); }
               }}
             />
           ) : (
             <h1
               class="text-xl font-semibold text-primary cursor-text hover:text-accent transition-colors"
               title={t('common.clickToRename')}
-              onClick={() => { setEditName(card.name); setIsEditingName(true); }}
+              onClick={() => { nameEscaped.current = false; setEditName(card.name); setIsEditingName(true); }}
             >
               {card.name}
             </h1>
@@ -876,6 +893,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
               class="text-sm font-mono font-semibold bg-transparent border-b border-accent outline-none text-primary w-16 p-0 leading-none"
               onInput={(e) => setImportanceDraft((e.target as HTMLInputElement).value)}
               onBlur={() => {
+                if (importanceEscaped.current) { importanceEscaped.current = false; return; }
                 const raw = importanceDraft.trim();
                 if (importanceCtx === '') {
                   const val = parseFloat(raw);
@@ -898,7 +916,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter')  (e.target as HTMLInputElement).blur();
-                if (e.key === 'Escape') setIsEditingImportance(false);
+                if (e.key === 'Escape') { importanceEscaped.current = true; setIsEditingImportance(false); }
               }}
             />
           ) : (
@@ -917,6 +935,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
                     ? String(card.defaultImportance)
                     : ctxEntry?.importance !== undefined ? String(ctxEntry.importance) : '',
                 );
+                importanceEscaped.current = false;
                 setIsEditingImportance(true);
               }}
               title={importanceCtx === '' ? t('card.importance.label') : t('card.importance.labelDeck')}
