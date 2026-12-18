@@ -74,9 +74,9 @@ async function keptIndex(d: ExternalIndexDescriptor): Promise<TuneIndexData | un
  *  2026-12-18 (Cadence's reader, abcContour.ts). */
 export const KV_CARD_CONTOURS = 'cardContours3';
 /** The caches before, deleted when a recognition starts (ffWorker.ts).
- *  LEGACY until 2027-06-17 — the cards' contours kept under 'cardContours', not written since 2026-12-17 (uncommitted): this key and its delete in ffWorker.ts. */
+ *  LEGACY until 2027-06-17 — the cards' contours kept under 'cardContours', not written since 2026-12-17 (535ec86): this key and its delete in ffWorker.ts. */
 export const KV_CARD_CONTOURS_ABC2MIDI_ORNAMENTS = 'cardContours';
-/** LEGACY until 2027-06-18 — the cards' contours made by abc2midi under 'cardContours2', not written since 2026-12-18 (uncommitted): this key and its delete in ffWorker.ts. */
+/** LEGACY until 2027-06-18 — the cards' contours made by abc2midi under 'cardContours2', not written since 2026-12-18 (535ec86): this key and its delete in ffWorker.ts. */
 export const KV_CARD_CONTOURS_ABC2MIDI = 'cardContours2';
 
 /** What a recognition is doing before it can start, step by step — said rather
@@ -483,7 +483,7 @@ export async function getSettingContour(settingId: string): Promise<string | nul
   if (!d) return null;
   const build = d.build ? await currentBuild(d) : null;
   const kept = await kvGet<string | BuiltContour>(KV_CONTOUR(settingId));
-  // LEGACY until 2027-06-18 — TheSession's contours kept as bare strings (FolkFriend's, off its build of the index), not written since 2026-12-18 (uncommitted): their reading while that copy is the one kept (LEGACY_BUILD).
+  // LEGACY until 2027-06-18 — TheSession's contours kept as bare strings (FolkFriend's, off its build of the index), not written since 2026-12-18 (535ec86): their reading while that copy is the one kept (LEGACY_BUILD).
   if (typeof kept === 'string' && kept && (build === null || build === LEGACY_BUILD)) return kept;
   if (typeof kept === 'object' && kept.of === build && kept.contour) return kept.contour;
   const cached = await keptIndex(d);

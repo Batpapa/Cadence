@@ -145,7 +145,7 @@ const migrations: Record<number, (s: Record<string, unknown>) => void> = {
   //            reference found only by its guid is pointed back by its id.
   11: (s) => {
     realignCardGuids(s);
-    // LEGACY until 2027-03-08 — bundles that read Card.guid and CardRef.guid, not read since 2026-12-08 (uncommitted): this call (the realignment above stays), its twin in stateNormalise.ts, and the guid fields of types.ts.
+    // LEGACY until 2027-03-08 — bundles that read Card.guid and CardRef.guid, not read since 2026-12-08 (dd61598): this call (the realignment above stays), its twin in stateNormalise.ts, and the guid fields of types.ts.
     mirrorCardGuids(s);
   },
   // V12 → V13: notes are text attachments (2026-12-15, services/notes.ts):

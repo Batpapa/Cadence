@@ -31,7 +31,7 @@ const knownOf = (user: { modules?: Record<string, unknown> }): RecognitionIndexI
 
 /** The cards' index id before 2026-12-06, as a device on an older version may
  *  still write it after the migration.
- *  LEGACY until 2027-02-06 — the cards' index stored as "cards", not written since 2026-12-06 (uncommitted): this and its use in storedId. */
+ *  LEGACY until 2027-02-06 — the cards' index stored as "cards", not written since 2026-12-06 (2254aa6): this and its use in storedId. */
 const LEGACY_CARDS = 'cards';
 const storedId = (id: string): string => (id === LEGACY_CARDS ? CARD_INDEX : id);
 

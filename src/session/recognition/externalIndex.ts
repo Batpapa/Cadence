@@ -65,7 +65,7 @@ export const THESESSION_INDEX_DESCRIPTOR: ExternalIndexDescriptor = {
   // FolkFriend's build under 'tuneIndex', can neither overwrite it nor be
   // mixed with it.
   storageKey: 'theSessionIndex',
-  // LEGACY until 2027-06-18 — FolkFriend's build of TheSession's index kept under 'tuneIndex' (and its version under 'tuneIndexMeta'), not written since 2026-12-18 (uncommitted): this key, its reading in indexStore.ts's keptIndex and in theSessionIndex.ts (loadTheSessionIndex, theSessionBuildDue), and their deletion in theSessionIndex.ts's dropLegacyCopy.
+  // LEGACY until 2027-06-18 — FolkFriend's build of TheSession's index kept under 'tuneIndex' (and its version under 'tuneIndexMeta'), not written since 2026-12-18 (535ec86): this key, its reading in indexStore.ts's keptIndex and in theSessionIndex.ts (loadTheSessionIndex, theSessionBuildDue), and their deletion in theSessionIndex.ts's dropLegacyCopy.
   legacyStorageKey: 'tuneIndex',
   tuneUrl: 'https://thesession.org/tunes/{tune}',
   settingUrl: 'https://thesession.org/tunes/{tune}#setting{setting}',

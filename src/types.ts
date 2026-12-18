@@ -253,7 +253,7 @@ export interface Card {
      *  since (services/notes.ts): this stays, always empty, for the bundles
      *  that call `.trim()` on it, and what one of them writes here all the
      *  same becomes a note at the next commit. Read by nothing else.
-     *  LEGACY until 2027-03-11 — bundles that read and write the single text of notes, not read since 2026-12-15 (uncommitted): this field, on Card, Deck and Folder, and its taking in at each commit (stateNormalise.ts; the V12 → V13 step stays). */
+     *  LEGACY until 2027-03-11 — bundles that read and write the single text of notes, not read since 2026-12-15 (aad5d99): this field, on Card, Deck and Folder, and its taking in at each commit (stateNormalise.ts; the V12 → V13 step stays). */
     notes?: string;
     /** The card's « Pièces jointes » (2026-12-15): notes, files, links, cards. */
     attachments: Attachment[];

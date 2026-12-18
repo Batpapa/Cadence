@@ -594,7 +594,7 @@ export async function loadSessionMeta(sessionId: string): Promise<Analysis | und
   // A copy where defaults are filled: the stored one is the state's own.
   if (finalized) return analysisWithDefaults(finalized);
   const draft = await (await localDb()).get(DRAFT_STORE, sessionId) as Analysis | undefined;
-  // LEGACY until 2027-02-06 — a recording in progress kept from before 2026-12-06, ids without their index (uncommitted): this call (session/analysisIds.ts).
+  // LEGACY until 2027-02-06 — a recording in progress kept from before 2026-12-06, ids without their index (2254aa6): this call (session/analysisIds.ts).
   convertAnalysis(draft);
   return migrateSession(draft);
 }
@@ -699,7 +699,7 @@ export function compareSessionsForLibrary(a: Analysis, b: Analysis): number {
  *  directly in the library (see saveSessionMeta's doc). */
 export async function listDraftSessions(): Promise<Analysis[]> {
   const sessions = await (await localDb()).getAll(DRAFT_STORE) as Analysis[];
-  // LEGACY until 2027-02-06 — recordings in progress kept from before 2026-12-06, ids without their index (uncommitted): this call (session/analysisIds.ts).
+  // LEGACY until 2027-02-06 — recordings in progress kept from before 2026-12-06, ids without their index (2254aa6): this call (session/analysisIds.ts).
   sessions.forEach(convertAnalysis);
   return sessions.map(s => migrateSession(s)!);
 }
@@ -1005,7 +1005,7 @@ export async function putSessionWindows(sessionId: string, windows: WindowResult
 export async function loadSessionWindows(sessionId: string): Promise<WindowResult[] | undefined> {
   const d = await localDb();
   const rows = await d.getAll(WINDOWS_STORE, sessionWindowRange(sessionId)) as WindowResult[];
-  // LEGACY until 2027-02-06 — windows of a recording in progress kept from before 2026-12-06, ids without their index (uncommitted): this call (session/analysisIds.ts).
+  // LEGACY until 2027-02-06 — windows of a recording in progress kept from before 2026-12-06, ids without their index (2254aa6): this call (session/analysisIds.ts).
   rows.forEach(convertWindow);
   return rows.length > 0 ? rows : undefined;
 }

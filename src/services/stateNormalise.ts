@@ -77,14 +77,14 @@ export function normaliseState(state: AppState): void {
   // The same need for the analyses: ids without their index ("55") and
   // `displayName`, as a version from before 2026-12-06 still writes them into
   // a state the V10 → V11 step has already converted (session/analysisIds.ts).
-  // LEGACY until 2027-02-06 — tune ids without an index prefix and `displayName` in analyses, not written since 2026-12-06 (uncommitted): this call (the V10 → V11 step stays).
+  // LEGACY until 2027-02-06 — tune ids without an index prefix and `displayName` in analyses, not written since 2026-12-06 (2254aa6): this call (the V10 → V11 step stays).
   convertAnalyserModule(state.modules?.[TUNE_ANALYSER_MODULE_KEY]);
 
   // The same need for the guid (services/cardGuid.ts): a version from before
   // 2026-12-08 gives a card it creates a guid of its own, and names its tune by
   // it, into a state the V11 → V12 step has already settled. Before the
   // references are healed below, which no longer look a card up by its guid.
-  // LEGACY until 2027-03-08 — bundles that write a Card.guid apart from the id, not written since 2026-12-08 (uncommitted): this call (the V11 → V12 step stays).
+  // LEGACY until 2027-03-08 — bundles that write a Card.guid apart from the id, not written since 2026-12-08 (dd61598): this call (the V11 → V12 step stays).
   realignCardGuids(state as unknown as Record<string, unknown>);
 
   // Two passes, in this order, and it provably terminates without iterating to
@@ -132,7 +132,7 @@ export function normaliseState(state: AppState): void {
 
   // Last, once every id is settled: the guid every bundle from before still
   // reads, and this one no longer writes anywhere else (services/cardGuid.ts).
-  // LEGACY until 2027-03-08 — bundles that read Card.guid and CardRef.guid, not read since 2026-12-08 (uncommitted): this call, its twin in migration.ts, and the guid fields of types.ts.
+  // LEGACY until 2027-03-08 — bundles that read Card.guid and CardRef.guid, not read since 2026-12-08 (dd61598): this call, its twin in migration.ts, and the guid fields of types.ts.
   mirrorCardGuids(state as unknown as Record<string, unknown>);
 
   // The notes (services/notes.ts): their single text of before, as a version
@@ -140,7 +140,7 @@ export function normaliseState(state: AppState): void {
   // already taken in — one more note, first in the list — and a card's empty
   // text kept for such a version, which calls `.trim()` on it. Before the ids
   // below, which the new note gets like any attachment.
-  // LEGACY until 2027-03-11 — bundles that read and write the single text of notes, not read since 2026-12-15 (uncommitted): this call (the V12 → V13 step stays).
+  // LEGACY until 2027-03-11 — bundles that read and write the single text of notes, not read since 2026-12-15 (aad5d99): this call (the V12 → V13 step stays).
   takeAllTextNotes(state as unknown as Record<string, unknown>);
 
   // Every attachment's own id (attachmentIds.ts): what a version from before

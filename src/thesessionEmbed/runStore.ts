@@ -49,7 +49,7 @@ export interface SavedRun {
  *  windows under a draft's. A tune still open when the page died is closed
  *  where the decoder had got to, and nothing in it is settling any more. */
 export function trackerOf(saved: SavedRun): DetectionTracker {
-  // LEGACY until 2027-02-06 — a list kept from before 2026-12-06, ids without their index (uncommitted): this call (session/analysisIds.ts).
+  // LEGACY until 2027-02-06 — a list kept from before 2026-12-06, ids without their index (2254aa6): this call (session/analysisIds.ts).
   convertAnalysis({ annotations: saved.decoder, confirmations: saved.confirmations });
   const tracker = new DetectionTracker();
   tracker.restore(saved.confirmations);
