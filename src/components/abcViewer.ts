@@ -2051,10 +2051,12 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     // The frame, not the score inside it: the reading tools act on the
     // picture and would otherwise stay hanging over the ABC source.
     scoreFrame.style.display = showsSheet(mode) ? '' : 'none';
-    // Full page acts on a drawing nobody is looking at while the source is on
-    // screen — and not on the two faces together either (the user,
-    // 2026-11-04). The link to abcTools is not one of them: it hands the
-    // TUNE over, whichever face you were reading.
+    // Full page on the stave alone — not on the source, nor on the two faces
+    // together (the user, 2026-11-04; the source's own full page, tried on
+    // 2026-12-18, was dropped the same day: its warnings and Save stayed
+    // behind in the dialog). The same in the audio sync and the Play-along.
+    // The link to abcTools is not one of them: it hands the TUNE over,
+    // whichever face you were reading.
     fullscreenBtn.style.display = mode === 'sheet' ? '' : 'none';
     textBox.style.display = showsText(mode) ? '' : 'none';
     // The warnings are the source face's alone (2026-10-19).

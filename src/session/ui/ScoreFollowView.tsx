@@ -377,13 +377,15 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
 
   // At the end of the player's transport row (PlayerScore.rowEnd), as at the
   // end of the viewer's: the way in, then the way out — and, as in the
-  // viewer, none with the stave and the text together (the user,
-  // 2026-11-04). In the score's corner, over the notes, until 2026-12-18
+  // viewer, on the stave alone (the user, 2026-12-18: none on the text face
+  // either, where until then it was; none with the two together since
+  // 2026-11-04). On the full page, whatever the face, as the way out. In the
+  // score's corner, over the notes, until 2026-12-18
   // (the user); drawn as the row's own buttons (audioPlayer's
   // TransportButton).
   const pageLabel = t(page ? 'fileViewer.abc.fullscreenExit' : 'fileViewer.abc.fullscreen');
   // The way out alone on the full page — see PlayAlongView's.
-  const rowEnd = shownFace === 'both' && !page ? undefined : (
+  const rowEnd = shownFace !== 'sheet' && !page ? undefined : (
     <button
       type="button"
       class="min-w-8 min-h-8 px-2 inline-flex items-center justify-center bg-transparent border border-border rounded-md text-muted cursor-pointer hover:border-accent hover:text-primary"
