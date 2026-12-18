@@ -7,6 +7,14 @@ import type { BuiltIndexMeta, ContourMaker, TuneIndexData } from './indexStore';
 import { kvDelete, kvGet, kvSet } from '../db';
 import { PUBLISHED_DATA, rawDataUrl, lfsDataUrl } from '../../services/theSessionData';
 
+/** The keys whose deletion is over, as it ends: a read would not tell, as
+ *  IndexedDB holds a read back behind a deletion started before it. */
+const deleted = vi.hoisted(() => new Set<string>());
+vi.mock('../db', async importOriginal => {
+  const db = await importOriginal<typeof import('../db')>();
+  return { ...db, kvDelete: async (key: string) => { await db.kvDelete(key); deleted.add(key); } };
+});
+
 // ── TheSession's index, built on the device (2026-12-18) ─────────────────────
 
 const row = (setting: string, tune: string, name: string, abc: string, extra: Record<string, string> = {}) =>
@@ -292,14 +300,29 @@ describe('a build in the background', () => {
     expect((await kvGet<BuiltIndexMeta>(META_KEY))?.nextCheck).toBe(today() + 1);
   });
 
-  it('replaces FolkFriend\'s build, then deletes it', async () => {
+  // Deleted by the time it says it is done: its worker is ended then, and any
+  // deletion still under way with it ('tuneIndexMeta' was left so, 2026-12-18).
+  it('replaces FolkFriend\'s build, having deleted it when it is done', async () => {
     await kvSet(TOM, TOM_COPY);
     await kvSet(`${TOM}Meta`, { v: 20000 });
     serve(published());
+    deleted.clear();
     expect(await rebuildTheSessionIndex(d, reader().contours)).toBe('built');
+    expect([...deleted]).toEqual(expect.arrayContaining([TOM, `${TOM}Meta`]));
     expect((await kvGet<TuneIndexData>(KEY))?.indexData.aliases['1']).toEqual(['Kesh, The', 'Kesh Jig']);
-    await settle();
     expect(await kvGet(TOM)).toBeUndefined();
+    expect(await kvGet(`${TOM}Meta`)).toBeUndefined();
+  });
+
+  it('deletes what is left of FolkFriend\'s build on a weekly look, when it is done', async () => {
+    serve(published());
+    await loadTheSessionIndex(d, undefined, reader().contours);
+    await makeDue();
+    await kvSet(`${TOM}Meta`, { v: 20000 });
+    serve(published());
+    deleted.clear();
+    expect(await rebuildTheSessionIndex(d, reader().contours)).toBe('unchanged');
+    expect([...deleted]).toEqual(expect.arrayContaining([TOM, `${TOM}Meta`]));
     expect(await kvGet(`${TOM}Meta`)).toBeUndefined();
   });
 

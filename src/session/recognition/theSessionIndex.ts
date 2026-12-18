@@ -178,11 +178,15 @@ const repositorySource: Source = {
 };
 
 /** The copy of before, gone once one is built here, or whenever one is — a
- *  tab still on an older bundle may have downloaded it again. */
-function dropLegacyCopy(d: ExternalIndexDescriptor): void {
+ *  tab still on an older bundle may have downloaded it again. Resolves once
+ *  both deletions are over, and never rejects: the build worker is ended as
+ *  soon as it says it is done (theSessionRebuild.ts), and with it any
+ *  transaction still open — left unawaited, 'tuneIndex' went and
+ *  'tuneIndexMeta' stayed (seen on the user's device, 2026-12-18). */
+async function dropLegacyCopy(d: ExternalIndexDescriptor): Promise<void> {
   if (!d.legacyStorageKey) return;
-  void kvDelete(d.legacyStorageKey).catch(() => { /* gone next time */ });
-  void kvDelete(`${d.legacyStorageKey}Meta`).catch(() => { /* gone next time */ });
+  await Promise.all([d.legacyStorageKey, `${d.legacyStorageKey}Meta`]
+    .map(key => kvDelete(key).catch(() => { /* gone next time */ })));
 }
 
 /** A build from `source`, stored as a whole (the index, then what it was built
@@ -205,7 +209,7 @@ async function buildAndKeep(d: ExternalIndexDescriptor, source: Source, prev: Tu
     await kvSet(indexStorageKey(d), data);
     const meta: BuiltIndexMeta = { built: { ...built, reader: ABC_READER_VERSION, at: Date.now() }, nextCheck, checkedBy: ABC_READER_VERSION };
     await kvSet(indexMetaKey(d), meta);
-    dropLegacyCopy(d);
+    await dropLegacyCopy(d);
   } catch {
     // Not stored (the device's storage full, refused): used for this
     // recognition all the same when it is the first, and built again tomorrow.
@@ -254,7 +258,9 @@ export async function loadTheSessionIndex(d: ExternalIndexDescriptor, onProgress
   const day = today();
   if (stored) {
     // FolkFriend's build, if a tab still on an older bundle downloaded it again
-    if (meta?.built) dropLegacyCopy(d);
+    // (not waited for: the recognition worker outlives it, and the
+    // recognition need not wait)
+    if (meta?.built) void dropLegacyCopy(d);
     return stored;
   }
   const legacy = d.legacyStorageKey ? await kvGet<TuneIndexData>(d.legacyStorageKey) : undefined;
@@ -319,7 +325,7 @@ export async function rebuildTheSessionIndex(d: ExternalIndexDescriptor, contour
   }
   if (built && sameReader && built.tunes === published.tunes.sha && built.aliases === published.aliases.sha) {
     await lookAgain(d, built, day + (d.maxAgeDays ?? 1));
-    dropLegacyCopy(d);
+    await dropLegacyCopy(d);
     return 'unchanged';
   }
   try {
