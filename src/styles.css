@@ -944,14 +944,14 @@ body > svg[style*="height: 1px"][style*="position: absolute"] {
   background-color: transparent;
 }
 
-/* The full-page toggle in the score's top right corner — in the dialog and in
-   the full-page reader alike (2026-10-10). Small and bare at the user's
-   request: no plate of its own, just the glyph on the paper, in the paper's
-   ink, with a hit area still worth a finger. `color-mix` keeps one rule for
-   three papers instead of three rules that can drift apart. */
-/* Floating over the score since 2026-11-20 (no room kept for it above the
-   first staff): a ground of the paper's own colour, nearly opaque, so that it
-   reads over the notes it may cover. */
+/* The PDF reader's full-page toggle, in its corner (pdfViewer.ts) — the
+   score's own was one too, over the paper, until 2026-12-18, when it went to
+   the end of the bar under the score (abcViewer.ts): it sat on the notes.
+   Small and bare at the user's request: no plate of its own, just the glyph,
+   in the ink, with a hit area still worth a finger. `color-mix` keeps one
+   rule for every ground instead of several that can drift apart. A ground of
+   the paper's own colour, nearly opaque, so that it reads over whatever it
+   covers. */
 .abc-score-tool-small {
   min-width: 2rem;
   min-height: 2rem;

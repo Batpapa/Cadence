@@ -5,13 +5,13 @@ import { focusIfDesktop } from '../../services/device';
 import { rankByRelevance, sortByRelevance } from '../../services/nameSearch';
 import { getContext } from '../../store';
 import { isTune } from '../../services/cardTypeService';
-import { hasLibrary } from '../../services/pageMode';
 import { detectionTuneId } from '../detections';
 import { cardScoreSettingId } from '../recognition/cardIndex';
 import { CARD_INDEX, THESESSION_INDEX, theSessionId, theSessionNumberOf } from '../recognition/indexedId';
 import { externalIndexOf } from '../recognition/externalIndex';
 import { indexTunes } from '../recognition/indexStore';
-import { recognitionIndexesOf, type RecognitionIndexId } from '../recognition/recognitionIndexes';
+import type { RecognitionIndexId } from '../recognition/recognitionIndexes';
+import { indexesSwitchedOn, linesSayIndex, sourceLabel } from './indexSource';
 import { tuneName } from './tuneNames';
 import { shownIndexName } from '../../services/tuneDisplayName';
 import type { Card } from '../../types';
@@ -66,7 +66,8 @@ import type { DetectionAlternate } from '../model';
 // (2026-11-16).
 
 /** What a suggestion, and the tune resolved, say besides the name: dance, key,
- *  source — in that order (the user, 2026-11-16), no meter: the dance says it. */
+ *  source — in that order (the user, 2026-11-16), no meter: the dance says it.
+ *  The source only when more than one index is searched (indexSource.ts). */
 interface TuneFactsLine {
   type: string;
   /** "Gmajor", as the rest of the analyser writes keys; absent when unknown. */
@@ -75,7 +76,7 @@ interface TuneFactsLine {
 }
 
 const factsText = (f: TuneFactsLine): string =>
-  [f.type, f.key, sourceLabel(f.source)].filter(Boolean).join(' · ');
+  [f.type, f.key, linesSayIndex() ? sourceLabel(f.source) : undefined].filter(Boolean).join(' · ');
 
 interface Suggestion extends TuneFactsLine {
   tuneId: string;
@@ -91,21 +92,8 @@ interface Suggestion extends TuneFactsLine {
 /** At most this many cards among the suggestions. */
 const MAX_CARD_SUGGESTIONS = 8;
 
-/** Each index's word on a suggestion: "Card", or a downloaded index's name
- *  (externalIndex.ts). */
-const sourceLabel = (id: RecognitionIndexId): string =>
-  id === CARD_INDEX ? t('sessions.tunePick.source.cards') : externalIndexOf(id)?.name ?? id;
-
-/** The indexes a lookup searches, in the analyser's order: one switched off
- *  there is not offered here either. A page without a library has no cards.
- *  TheSession's is searched through its own name index and site; an index
- *  added from a link, by the names in the copy this device keeps (2026-12-07)
- *  — none before a recognition has downloaded it. */
-function lookupOrder(): RecognitionIndexId[] {
-  if (!hasLibrary()) return [THESESSION_INDEX];
-  return recognitionIndexesOf(getContext().user)
-    .filter(c => c.on && (c.id === CARD_INDEX || externalIndexOf(c.id) !== undefined)).map(c => c.id);
-}
+/** The indexes a lookup searches (indexSource.ts). */
+const lookupOrder = indexesSwitchedOn;
 
 /** At most this many tunes of an added index among the suggestions. */
 const MAX_INDEX_SUGGESTIONS = 8;

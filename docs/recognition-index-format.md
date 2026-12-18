@@ -128,3 +128,10 @@ installed, a `name` missing, a relative `aliasesUrl` in a file kept on Google Dr
   analysis. A tune named by hand points at its first setting (numbers in order, then the others).
 - Carries the versions a shared analysis names, with the index's name and pages, so that whoever
   receives it sees them without having added the index.
+- Shows, when a detection is opened, the tunes the indexes switched on hold for the same tune as the
+  version detected ("same tune as …"): the same melody posted twice under two names or numbers, or
+  held by two indexes. Found by the search itself, from the setting the detection names: another
+  tune is shown when at least a third of its settings and that one are each found in the other,
+  among tunes of the same meter class (6/8, 12/8, 3/4 together; 2/4, 4/4 together): a meter in the
+  setting helps, and so do settings each of one whole tune. Nothing is merged; nothing is stored on
+  the detection (`src/session/recognition/twins.ts`).

@@ -3,7 +3,9 @@ import { useEffect, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { showModal, closeModal, MODAL_W } from '../../components/modal';
 import { AbcPreview, TuneFacts } from './abcPreview';
+import { lineSource } from './indexSource';
 import { ManualTunePick } from './ManualTunePick';
+import { DetectionTwins } from './DetectionTwins';
 import { BUCKET_TEXT } from './sessionUiShared';
 import { tuneName } from './tuneNames';
 import { certaintyPercent, levelOf, variantCertainty } from '../recognition/certainty';
@@ -196,7 +198,7 @@ function AlternatesPopover({ initial, getLatest, getLook, onSelect, onAdd, onRem
             </span>
           )}
         </div>
-        <div class="text-xs text-dim truncate"><TuneFacts dance={opt.dance} meter={opt.meter} settingId={o.manual ? undefined : opt.settingId} keyOffset={opt.transpose} /></div>
+        <div class="text-xs text-dim truncate"><TuneFacts dance={opt.dance} meter={opt.meter} settingId={o.manual ? undefined : opt.settingId} keyOffset={opt.transpose} />{lineSource(opt.tuneId, opt.settingId)}</div>
       </div>
 
       {o.manual ? (
@@ -263,6 +265,10 @@ function AlternatesPopover({ initial, getLatest, getLook, onSelect, onAdd, onRem
           });
         })}
       </div>
+      {/* The tunes the indexes hold for the same one (twins.ts): nothing
+          until they come, nothing when there are none. */}
+      <DetectionTwins tuneId={ann.tuneId} settingId={ann.settingId} name={tuneName(ann).text}
+        listed={(heard ? heardOptions : options).map(o => o.tuneId)} onAdd={onAdd ? add : undefined} />
       {onAdd && <ManualTunePick onAdd={add} />}
     </div>
   );

@@ -523,6 +523,12 @@ export async function kvSet(key: string, value: unknown): Promise<void> {
   await (await sharedDb()).put(KV_STORE, value, key);
 }
 
+/** Whether a key holds anything, its value left unread: an index is tens of
+ *  MB (twinsKey.ts). */
+export async function kvHas(key: string): Promise<boolean> {
+  return (await (await sharedDb()).getKey(KV_STORE, key)) !== undefined;
+}
+
 export async function kvDelete(key: string): Promise<void> {
   await (await sharedDb()).delete(KV_STORE, key);
 }

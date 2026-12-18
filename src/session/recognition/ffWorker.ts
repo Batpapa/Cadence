@@ -11,6 +11,7 @@ import { PlayedPitch } from './playedPitch';
 import { initTranscriptor } from './transcriptorInit';
 import { addAliases, addSettings, configureForQuery, settingsOf, TuneQuery } from './folkfriendQuery';
 import { UnifiedRecognition } from './unifiedRecognition';
+import { twinsInSearch, type Twin } from './twins';
 import type { WindowResult, DetectionEvent } from '../model';
 import type { LiveLook } from './screenDetections';
 import type { TempoReading } from '../liveTempo';
@@ -75,13 +76,18 @@ export type FFWorkerRequest =
    *  none, else by the page in the background: theSessionRebuild.ts);
    *  `sourceOrder` — the indexes'
    *  sources in the order that wins ties. */
-  | { type: 'init'; sampleRate: number; hopS?: number; tempo?: boolean; file?: boolean; cards: boolean; indexes: ExternalIndexDescriptor[]; sourceOrder: string[] }
+  /** `searchOnly`: the search alone, for the twins (recognitionClient.ts):
+   *  no recording made, and TheSession's index never built here. */
+  | { type: 'init'; sampleRate: number; hopS?: number; tempo?: boolean; file?: boolean; cards: boolean; indexes: ExternalIndexDescriptor[]; sourceOrder: string[]; searchOnly?: boolean }
   /** The user's tune cards (cardIndex.ts), once the page has gathered them. */
   | { type: 'cards'; tunes: CardIndexTune[] }
   | { type: 'worklet-port'; port: MessagePort }
   | { type: 'pcm'; buffer: ArrayBuffer; ack?: boolean }
   | { type: 'live-resume' }
-  | { type: 'stop' };
+  | { type: 'stop' }
+  /** The twins of a tune's version in the loaded search (twins.ts) — never
+   *  asked of a live recording's worker, which would hold its windows meanwhile. */
+  | { type: 'twins'; id: number; tuneId: string; settingId: string };
 
 export type FFWorkerResponse =
   | { type: 'init-progress'; progress: IndexProgress }
@@ -110,7 +116,9 @@ export type FFWorkerResponse =
   /** `network`: what kind of network failure it was, when it was one (the
    *  index download) — an Error does not cross to the page as itself, and
    *  « TypeError: Failed to fetch » reached the screen (2026-12-06). */
-  | { type: 'error'; message: string; network?: WorkerNetworkFailure };
+  | { type: 'error'; message: string; network?: WorkerNetworkFailure }
+  /** `twins` null when they could not be worked out (`error` says why). */
+  | { type: 'twins'; id: number; twins: Twin[] | null; error?: string };
 
 /** A network failure, as it can cross to the page. */
 export type WorkerNetworkFailure =
@@ -138,7 +146,11 @@ let fileMode = false;
 let tempoOn = false;
 /** The index search, made once the index is loaded; whether the WebAssembly analysis loaded. */
 let query: TuneQuery | null = null;
+/** The same search, for the twins (twins.ts). */
+let loadedSearch: TuneSearch | null = null;
 let native = false;
+/** What `init` asked for: the search alone (the twins'), no recording. */
+let searchOnly = false;
 /** Said in `ready`: whose search answers (FolkFriend's version until 2026-12-09). */
 const SEARCH_VERSION = 'cadence 2026-12-09';
 /** The recording being heard (unifiedRecognition.ts), made again after each stop. */
@@ -290,6 +302,7 @@ async function handleInit(msg: Extract<FFWorkerRequest, { type: 'init' }>): Prom
   hopS = msg.hopS ?? ANALYSIS_HOP_S;
   fileMode = msg.file === true;
   tempoOn = msg.tempo === true;
+  searchOnly = msg.searchOnly === true;
   const { indexes, sourceOrder } = msg;
   // The decoder's analysis in WebAssembly where it loads (else in TypeScript),
   // SIMD where the browser has it (transcriptorInit.ts). The index search is in
@@ -317,7 +330,10 @@ async function handleInit(msg: Extract<FFWorkerRequest, { type: 'init' }>): Prom
     // (theSessionIndex.ts, theSessionRebuild.ts), never swapped in under a
     // running recognition.
     const load = d.build === 'thesession-data' ? loadTheSessionIndex : loadExternalIndex;
-    const loaded = await load(d, progress => post({ type: 'init-progress', progress }), indexContours);
+    // The twins' search: TheSession's copy kept, never one built for a line
+    // in a modal (without a contour maker, loadTheSessionIndex throws).
+    const contours = searchOnly && d.build === 'thesession-data' ? undefined : indexContours;
+    const loaded = await load(d, progress => post({ type: 'init-progress', progress }), contours);
     const merged = prefixedIndex(loaded.indexData, d.id, sourceOrder.length ? d.id : undefined);
     addSettings(search, merged.settings);
     Object.assign(aliases, merged.aliases);
@@ -338,7 +354,8 @@ async function handleInit(msg: Extract<FFWorkerRequest, { type: 'init' }>): Prom
   const playedPitch = new PlayedPitch(tuneId =>
     settingsOf<{ contour: string }>(search, tuneId).map(([id, s]) => [id, s.contour] as [string, string]));
   query = new TuneQuery(search, playedPitch);
-  newRecognition();
+  loadedSearch = search;
+  if (!searchOnly) newRecognition();
 
   post({ type: 'ready', version: SEARCH_VERSION });
 }
@@ -396,6 +413,20 @@ function handleStop(): void {
   post({ type: 'stopped', events, tFinal });
   // A new recording for a potential next run (index + WASM stay loaded).
   newRecognition();
+}
+
+/** Between two chunks of a file, or in the twins' own search; refused to a
+ *  live recording (recognitionClient.ts never asks it). */
+function handleTwins(id: number, tuneId: string, settingId: string): void {
+  if (!loadedSearch || (!searchOnly && !fileMode)) {
+    post({ type: 'twins', id, twins: null, error: loadedSearch ? 'live' : 'not ready' });
+    return;
+  }
+  try {
+    post({ type: 'twins', id, twins: twinsInSearch(loadedSearch, tuneId, settingId, () => new TuneSearch()) });
+  } catch (err) {
+    post({ type: 'twins', id, twins: null, error: String(err) });
+  }
 }
 
 function onRequest(e: MessageEvent<FFWorkerRequest>): void {
@@ -457,6 +488,9 @@ function onRequest(e: MessageEvent<FFWorkerRequest>): void {
         break;
       case 'stop':
         handleStop();
+        break;
+      case 'twins':
+        handleTwins(msg.id, msg.tuneId, msg.settingId);
         break;
     }
   } catch (err) {

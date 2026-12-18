@@ -375,14 +375,18 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
   // was measured against the dialog or the page, or guessed from the screen.
   const shownFace = face.value;
 
-  // In the score's corner, as in the viewer: the way in, then the way out —
-  // and, as in the viewer, none with the stave and the text together (the
-  // user, 2026-11-04).
+  // At the end of the player's transport row (PlayerScore.rowEnd), as at the
+  // end of the viewer's: the way in, then the way out — and, as in the
+  // viewer, none with the stave and the text together (the user,
+  // 2026-11-04). In the score's corner, over the notes, until 2026-12-18
+  // (the user); drawn as the row's own buttons (audioPlayer's
+  // TransportButton).
   const pageLabel = t(page ? 'fileViewer.abc.fullscreenExit' : 'fileViewer.abc.fullscreen');
   // The way out alone on the full page — see PlayAlongView's.
-  const tools = shownFace === 'both' && !page ? undefined : (
+  const rowEnd = shownFace === 'both' && !page ? undefined : (
     <button
-      class="abc-score-tool-small rounded-md transition-colors cursor-pointer flex items-center justify-center"
+      type="button"
+      class="min-w-8 min-h-8 px-2 inline-flex items-center justify-center bg-transparent border border-border rounded-md text-muted cursor-pointer hover:border-accent hover:text-primary"
       title={pageLabel}
       aria-label={pageLabel}
       onClick={(e) => { e.currentTarget.blur(); if (page) leavePage(); else enterPage(); }}
@@ -400,7 +404,7 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
     <div ref={rootRef} class={`flex-1 min-h-0 flex flex-col${page ? '' : ' -mx-4 -mt-3.5'}`}>
       <AudioPlayer
         hooks={{ ...hooks, region }}
-        score={score ? { abc: score.abc, meter: score.meter, follow, maxHeight: 'none', fill: true, face: face.value, tools, tint, quality: scaleOf(target), keyShift: shift, below: page ? undefined : below, editor } : undefined}
+        score={score ? { abc: score.abc, meter: score.meter, follow, maxHeight: 'none', fill: true, face: face.value, rowEnd, tint, quality: scaleOf(target), keyShift: shift, below: page ? undefined : below, editor } : undefined}
       />
     </div>
   );

@@ -235,9 +235,6 @@ export interface SyncedScoreProps {
    *  lit in it (the user, 2026-10-28) — or the two together (2026-11-04):
    *  the score viewer's faces. */
   face?: ScoreFace;
-  /** Buttons over the paper's top right corner, as the score viewer has its
-   *  full page there; the paper leaves them their room. */
-  tools?: preact.ComponentChildren;
   /** Followed live rather than along `engine`: the cursor goes where this
    *  says, and `follow`, `engine` and `region` are not read. */
   clock?: LiveClock;
@@ -254,7 +251,7 @@ export interface SyncedScoreProps {
   editor?: ScoreEditor;
 }
 
-export function SyncedScore({ abc, meter, follow, engine, region, transpose, playing, voice = false, maxHeight, minHeight = '8rem', face = 'sheet', tools, clock, fill = false, editor }: SyncedScoreProps) {
+export function SyncedScore({ abc, meter, follow, engine, region, transpose, playing, voice = false, maxHeight, minHeight = '8rem', face = 'sheet', clock, fill = false, editor }: SyncedScoreProps) {
   const paperRef = useRef<HTMLDivElement>(null);
   /** What abcjs draws into, inside the paper — never the paper itself: abcjs
    *  writes `overflow: hidden` and a height on its target, and the score,
@@ -721,12 +718,9 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
   // its own faces out (styles.css, `.abc-faces-both`), with its line between
   // them (`both`, above).
   const paperStyle = { background: colours.paper };
-  /** Over the paper, in its ink — the score viewer's own corner, to the pixel
-   *  (its scoreTools, `top-1 right-1`): `right-3` here put the button 8 px off
-   *  the viewer's (2026-11-01, the user). */
-  const toolsBox = tools && (
-    <div class="absolute top-1 right-1 z-20 flex items-center" style={{ '--abc-ink': colours.ink, '--abc-paper': colours.paper }}>{tools}</div>
-  );
+  // Nothing over the paper any more: the full-page button floated in its top
+  // right corner, over the notes, until 2026-12-18 (the user) — it is at the
+  // end of the bar under the score now, in each of the views that draw one.
   return (
     <div
       ref={gridRef}
@@ -746,14 +740,11 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
         <div
           ref={paperRef}
           onClick={onPaperClick}
-          // No room kept over the first staff for the tools: they float, as
-          // the viewer's do (fileViewer.ts, 2026-11-20).
           class={`abc-score-paper score-follow-paper overflow-y-auto p-2${fill ? ' flex-1 min-h-0' : ''}`}
           style={{ color: colours.ink, '--abc-paper': colours.paper, '--abc-cursor': colours.cursor, '--abc-in': colours.boundIn, '--abc-out': colours.boundOut, ...(fill ? {} : { maxHeight, minHeight }) }}
         >
           <div ref={drawingRef} />
         </div>
-        {both && toolsBox}
       </div>
       {writes && <div ref={editorRef} class="abc-text-box relative" />}
       {face !== 'sheet' && !writes && (
@@ -765,7 +756,7 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
           <pre
             ref={textRef}
             onClick={onTextClick}
-            class={`score-follow-text relative m-0 overflow-y-auto p-3 font-mono text-xs whitespace-pre-wrap break-words ${tools && !both ? 'pt-8' : ''}${fill && !both ? ' flex-1 min-h-0' : ''}`}
+            class={`score-follow-text relative m-0 overflow-y-auto p-3 font-mono text-xs whitespace-pre-wrap break-words${fill && !both ? ' flex-1 min-h-0' : ''}`}
             style={{ color: colours.ink, '--abc-cursor': colours.cursor, '--abc-in': colours.boundIn, '--abc-out': colours.boundOut, ...(both || fill ? {} : { maxHeight, minHeight }) }}
           />
         </div>
@@ -773,7 +764,6 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
       {both && (
         <div ref={splitRef} class="abc-faces-split"><div class="abc-faces-split-line" /></div>
       )}
-      {!both && toolsBox}
     </div>
   );
 }

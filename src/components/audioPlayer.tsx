@@ -57,6 +57,12 @@ const SLIDERS_IN_A_ROW_MIN_PX = 420;
 /** Room the row is given back with, past the width it was seen not to fit. */
 const SLIDERS_ROW_SLACK_PX = 12;
 
+/** Between the transport's buttons, and between its two halves. */
+const TRANSPORT_GAP_PX = 6;
+/** One half of the transport: its buttons on one line, never squeezed —
+ *  so that it is as wide on a line of its own as beside the other (halvesW). */
+const HALF_STYLE = { display: 'flex', alignItems: 'center', gap: `${TRANSPORT_GAP_PX}px`, flexShrink: 0 } as const;
+
 /** Seconds either side of a bar its colour is judged over: about a bar of a
  *  reel each way — a single quaver's few frames say too little. */
 const LOCAL_MATCH_HALF_S = 1.5;
@@ -454,8 +460,11 @@ export interface PlayerScore {
   minHeight?: string;
   /** The stave, or its ABC text (SyncedScoreProps.face). */
   face?: ScoreFace;
-  /** Buttons over the score's corner (SyncedScoreProps.tools). */
-  tools?: ComponentChildren;
+  /** At the end of the transport row: the score's full page, its way in and
+   *  its way out (ScoreFollowView). It floated over the score's top right
+   *  corner, over the notes, until 2026-12-18 (the user) — the bar under the
+   *  score is where a player looks for it, as in a video player. */
+  rowEnd?: ComponentChildren;
   /** With no alignment to follow, how well it went (0–1, the share of notes
    *  on the score): the whole waveform is tinted with it — a poor one reads
    *  as poor everywhere (2026-10-29, the user). */
@@ -648,6 +657,28 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
     return () => ro.disconnect();
   }, [status.kind]);
 
+  // The transport's two halves — what plays, and the passage with what
+  // follows it — on one line when they fit it, else each on a line of its
+  // own, centred (2026-12-18, the user): a plain wrap put the last buttons
+  // alone at the left of a second line. Measured, as no stylesheet can centre
+  // a line only once it has wrapped; and safely: each half is as wide as its
+  // buttons, on one line or two, so the choice never moves what it reads.
+  const playsRef = useRef<HTMLDivElement>(null);
+  const passageRef = useRef<HTMLDivElement>(null);
+  const [halvesW, setHalvesW] = useState(0);
+  useLayoutEffect(() => {
+    const a = playsRef.current;
+    const b = passageRef.current;
+    if (!a || !b) return;
+    const measure = () => setHalvesW(a.offsetWidth + TRANSPORT_GAP_PX + b.offsetWidth);
+    measure();
+    // The voice's slider opening, the fork coming: the halves change width.
+    const ro = new ResizeObserver(measure);
+    ro.observe(a);
+    ro.observe(b);
+    return () => ro.disconnect();
+  }, [status.kind]);
+
   // Every render may have moved a bound or the bars: redraw the moving parts.
   useEffect(updateMoving);
 
@@ -835,7 +866,7 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
         {score && (
           <SyncedScore
             abc={score.abc} meter={score.meter} follow={score.follow} engine={null} region={null}
-            transpose={score.keyShift ?? 0} playing={false} maxHeight={score.maxHeight} minHeight={score.minHeight} face={score.face} tools={score.tools}
+            transpose={score.keyShift ?? 0} playing={false} maxHeight={score.maxHeight} minHeight={score.minHeight} face={score.face}
             fill={score.fill} editor={score.editor}
           />
         )}
@@ -843,6 +874,9 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
         <div class={`text-2xs text-center py-5 ${status.kind === 'error' ? 'text-danger' : 'text-dim'}`}>
           {status.kind === 'loading' ? t('audioPlayer.loading') : t('audioPlayer.error', { msg: status.msg })}
         </div>
+        {/* No transport yet, or none at all: the full page's button where the
+            row's end will be — on the full page it is the way out. */}
+        {score?.rowEnd && <div class="flex justify-end">{score.rowEnd}</div>}
       </div>
     );
   }
@@ -854,6 +888,8 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
   // unfolds them under it: one under the other, the three took three lines
   // from the score above.
   const inRow = waveW >= rowMinW;
+  // Measured before the first paint (halvesW): 0 only while nothing is drawn.
+  const stacked = halvesW > waveW;
   const keyMoved = effects.transpose !== AUDIO_LIMITS.transpose.def || effects.pitch !== AUDIO_LIMITS.pitch.def;
   const bars = status.waveform;
   const n = bars.length;
@@ -889,7 +925,6 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
           maxHeight={score.maxHeight}
           minHeight={score.minHeight}
           face={score.face}
-          tools={score.tools}
           fill={score.fill}
           editor={score.editor}
         />
@@ -969,55 +1004,63 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
         </div>
       </div>
 
-      {/* Transport */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-        <TransportButton
-          html={playing ? pauseIcon() : playIcon()}
-          title={t('audioPlayer.play')}
-          onClick={() => { if (engine.isPlaying()) engine.pause(); else void engine.play(); }}
-        />
-        {/* Bare, no Stop: play and pause choose a passage, and the row then
-            holds on a phone (the review of 2026-11-28). */}
-        {!hooks?.bare && <TransportButton html={stopIcon()} title={t('audioPlayer.stop')} onClick={() => engine.stop()} />}
-        <TransportButton
-          html={repeatIcon()}
-          title={t('audioPlayer.repeat')}
-          active={repeat}
-          onClick={() => { const next = !repeat; setRepeat(next); engine.setRepeat(next); }}
-        />
-        {score && (
-          <VoiceButton
-            html={noteIcon()}
-            title={t('audioPlayer.voice')}
-            active={voice}
-            // within the tap: the synth's audio is unlocked here (iOS)
-            onClick={() => { unlockAbcjsAudio(); setVoice(v => !v); }}
+      {/* Transport: two halves (TRANSPORT_GAP_PX, halvesW) — side by side,
+          held apart, or each centred on a line of its own. */}
+      <div style={stacked
+        ? { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: `${TRANSPORT_GAP_PX}px` }
+        : { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: `${TRANSPORT_GAP_PX}px` }}>
+        <div ref={playsRef} style={HALF_STYLE}>
+          <TransportButton
+            html={playing ? pauseIcon() : playIcon()}
+            title={t('audioPlayer.play')}
+            onClick={() => { if (engine.isPlaying()) engine.pause(); else void engine.play(); }}
           />
-        )}
-        <div style={{ flex: 1 }} />
-        <SmallButton html={boundIcon('in', 12)} title={t('audioPlayer.setStart.title')} onClick={setStartHere} />
-        <SmallButton html={boundIcon('out', 12)} title={t('audioPlayer.setEnd.title')} onClick={setEndHere} />
-        {/* The bounds taken off: a cross, as the score viewer's (the user,
-            2026-11-28) — "Clear" read as clearing the recording. */}
-        <SmallButton html={crossIcon(12)} title={t('audioPlayer.reset.title')} onClick={resetRegion} />
-        {!inRow && !hooks?.bare && (
-          // An icon, the names in its tooltip: worded, it did not fit the row
-          // of a 360 px phone (measured: 341 px wanted for 320).
-          <button
-            type="button"
-            title={t('audioPlayer.keySettings')}
-            aria-label={t('audioPlayer.keySettings')}
-            aria-expanded={slidersOpen}
-            // In the accent while one of them is moved: a transposition behind
-            // a closed button would otherwise go unnoticed.
-            class={`min-h-8 px-2 inline-flex items-center gap-1 text-2xs font-medium bg-transparent border rounded-md cursor-pointer ${
-              slidersOpen || keyMoved ? 'border-accent text-accent' : 'border-border text-dim hover:border-dim hover:text-muted'}`}
-            onClick={() => setSlidersOpen(o => !o)}
-          >
-            <TuningForkIcon size={14} />
-            <span class={`inline-flex transition-transform ${slidersOpen ? 'rotate-180' : ''}`}><ChevronDownIcon size={10} /></span>
-          </button>
-        )}
+          {/* Bare, no Stop: play and pause choose a passage, and the row then
+              holds on a phone (the review of 2026-11-28). */}
+          {!hooks?.bare && <TransportButton html={stopIcon()} title={t('audioPlayer.stop')} onClick={() => engine.stop()} />}
+          <TransportButton
+            html={repeatIcon()}
+            title={t('audioPlayer.repeat')}
+            active={repeat}
+            onClick={() => { const next = !repeat; setRepeat(next); engine.setRepeat(next); }}
+          />
+          {score && (
+            <VoiceButton
+              html={noteIcon()}
+              title={t('audioPlayer.voice')}
+              active={voice}
+              // within the tap: the synth's audio is unlocked here (iOS)
+              onClick={() => { unlockAbcjsAudio(); setVoice(v => !v); }}
+            />
+          )}
+        </div>
+        <div ref={passageRef} style={HALF_STYLE}>
+          <SmallButton html={boundIcon('in', 12)} title={t('audioPlayer.setStart.title')} onClick={setStartHere} />
+          <SmallButton html={boundIcon('out', 12)} title={t('audioPlayer.setEnd.title')} onClick={setEndHere} />
+          {/* The bounds taken off: a cross, as the score viewer's (the user,
+              2026-11-28) — "Clear" read as clearing the recording. */}
+          <SmallButton html={crossIcon(12)} title={t('audioPlayer.reset.title')} onClick={resetRegion} />
+          {!inRow && !hooks?.bare && (
+            // An icon, the names in its tooltip: worded, it did not fit the row
+            // of a 360 px phone (measured: 341 px wanted for 320).
+            <button
+              type="button"
+              title={t('audioPlayer.keySettings')}
+              aria-label={t('audioPlayer.keySettings')}
+              aria-expanded={slidersOpen}
+              // In the accent while one of them is moved: a transposition behind
+              // a closed button would otherwise go unnoticed.
+              class={`min-h-8 px-2 inline-flex items-center gap-1 text-2xs font-medium bg-transparent border rounded-md cursor-pointer ${
+                slidersOpen || keyMoved ? 'border-accent text-accent' : 'border-border text-dim hover:border-dim hover:text-muted'}`}
+              onClick={() => setSlidersOpen(o => !o)}
+            >
+              <TuningForkIcon size={14} />
+              <span class={`inline-flex transition-transform ${slidersOpen ? 'rotate-180' : ''}`}><ChevronDownIcon size={10} /></span>
+            </button>
+          )}
+          {/* Last, at the right. */}
+          {score?.rowEnd}
+        </div>
       </div>
 
       {/* Sliders: the three in a row; or the tempo, and under it what the

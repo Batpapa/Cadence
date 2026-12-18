@@ -10,6 +10,8 @@ import type { CardIndexTune } from './recognition/cardIndex';
 import type { LiveLook } from './recognition/screenDetections';
 import { BUILT_IN_INDEXES, type ExternalIndexDescriptor } from './recognition/externalIndex';
 import { freshTheSessionIndex } from './recognition/theSessionRebuild';
+import { twinsSearchKey } from './recognition/twinsKey';
+import type { Twin } from './recognition/twins';
 
 // ── Main-thread wrapper around the recognition worker (ffWorker.ts) ───────────
 // Implements RecognitionSink: PCM sources (mic worklet, decoded file) feed it
@@ -32,9 +34,44 @@ export interface RecognitionSources {
    *  after each file or link read, `done` of `total`. `onUnreachable`: once
    *  read, how many cards were left out because Drive could not be reached. */
   gatherCards: (onRead?: (done: number, total: number) => void, onUnreachable?: (count: number) => void) => Promise<CardIndexTune[]>;
+  /** What the cards' versions are made of, read off the state alone
+   *  (cardIndexSource.ts's cardsIndexKey): part of the key twins are kept
+   *  under (twinsKey.ts). */
+  cardsKey?: () => string;
 }
 
 let recognitionSources: (() => RecognitionSources) | null = null;
+
+/** What a recognition started now would search: the sources installed, else
+ *  the built-in indexes alone. */
+export function recognitionSourcesNow(): { cards: boolean; indexes: ExternalIndexDescriptor[]; sourceOrder: string[]; cardsKey?: () => string } {
+  const sources = recognitionSources?.() ?? null;
+  return {
+    cards: sources?.cards ?? false,
+    indexes: sources?.indexes ?? [...BUILT_IN_INDEXES],
+    sourceOrder: sources?.sourceOrder ?? [],
+    ...(sources?.cardsKey ? { cardsKey: sources.cardsKey } : {}),
+  };
+}
+
+// ── The recognitions running, for the twins (twinsClient.ts) ──
+// An import's worker answers twins between two chunks of its file; a live
+// recording's is never asked, and while one runs no other search is built
+// beside it (a second copy of the index, on a phone). Searches built for the
+// twins alone (`searchOnly`) are not counted.
+const running = new Set<RecognitionClient>();
+const runningListeners = new Set<() => void>();
+
+/** The recognitions running now (not the twins' own searches). */
+export const runningRecognitions = (): ReadonlySet<RecognitionClient> => running;
+
+/** Called back when a recognition starts or ends; returns the unsubscribe. */
+export function onRunningRecognitions(listener: () => void): () => void {
+  runningListeners.add(listener);
+  return () => { runningListeners.delete(listener); };
+}
+
+const runningChanged = () => { for (const l of [...runningListeners]) l(); };
 
 /** The count of cards read, said at most this often. */
 const CARDS_READ_EVERY_MS = 150;
@@ -81,6 +118,9 @@ export interface RecognitionOptions {
   /** A file's samples (an import, a re-analysis); else a live recording —
    *  the same reading of the sound either way (unifiedRecognition.ts). */
   file?: boolean;
+  /** The search alone, for the twins (twinsClient.ts): no recording, the
+   *  copies kept as they are (nothing built or brought up to date first). */
+  searchOnly?: boolean;
 }
 
 /** The worker's failure as an error of this page: typed again when it was the
@@ -108,9 +148,20 @@ export class RecognitionClient implements RecognitionSink {
   /** A live recording's: TheSession's index, looked at once it has ended
    *  (theSessionRebuild.ts), nothing competing with it meanwhile. */
   private freshAfter: ExternalIndexDescriptor | null = null;
+  /** A file's (or the twins' own search): the key of the search it loads
+   *  (twinsKey.ts), read before the worker reads a copy; null for a live
+   *  recording, which is never asked for twins, or an index with no copy. */
+  readonly searchKey: Promise<string | null>;
+  readonly searchOnly: boolean;
+  readonly file: boolean;
+  private readyNow = false;
+  private twinsSeq = 0;
+  private readonly twinsWaiting = new Map<number, { resolve: (twins: Twin[]) => void; reject: (e: Error) => void }>();
 
   constructor(sampleRate: number, callbacks: RecognitionCallbacks = {}, options: RecognitionOptions = {}) {
     this.cb = callbacks;
+    this.searchOnly = options.searchOnly === true;
+    this.file = options.file === true;
     this.worker = new Worker(new URL('./recognition/ffWorker.ts', import.meta.url), { type: 'module' });
 
     let resolveReady!: (v: string) => void;
@@ -127,6 +178,7 @@ export class RecognitionClient implements RecognitionSink {
       const msg = `Recognition worker error: ${e.message || 'failed to load'}`;
       this.cb.onError?.(msg);
       rejectReady(new Error(msg));
+      this.dropTwins(msg);
     };
     this.worker.onmessageerror = () => {
       const msg = 'Recognition worker message deserialization failed';
@@ -143,7 +195,14 @@ export class RecognitionClient implements RecognitionSink {
           this.sayInit();
           break;
         case 'cards-wait':    this.workerStep = null; this.sayInit(); break;
-        case 'ready':         noteTuneIndexCached(); resolveReady(msg.version); break;
+        case 'ready':         this.readyNow = true; noteTuneIndexCached(); resolveReady(msg.version); break;
+        case 'twins': {
+          const waiting = this.twinsWaiting.get(msg.id);
+          this.twinsWaiting.delete(msg.id);
+          if (msg.twins) waiting?.resolve(msg.twins);
+          else waiting?.reject(new Error(msg.error ?? 'twins'));
+          break;
+        }
         case 'window':        this.cb.onWindow?.(msg.result, msg.abc); break;
         case 'kept-window':   this.cb.onKeptWindow?.(msg.result, msg.index); break;
         case 'annotations':   this.cb.onDetections?.(msg.events); break;
@@ -180,15 +239,24 @@ export class RecognitionClient implements RecognitionSink {
     // next to the analysis), its steps on the loading line. Never for a live
     // recording, which starts on the copy kept, keeps it to its end, and looks
     // for a newer one once over (dispose). (theSessionRebuild.ts)
+    // Not for the twins' own search: it reads the copies as they are kept.
     const theSession = indexes.find(d => d.build === 'thesession-data');
-    const fresh = theSession && options.file
+    const fresh = theSession && options.file && !this.searchOnly
       ? freshTheSessionIndex(theSession, p => { this.workerStep = p; this.sayInit(); })
       : Promise.resolve();
-    if (theSession && !options.file) this.freshAfter = theSession;
-    const initSent = fresh.then(() => this.send({
+    if (theSession && !options.file && !this.searchOnly) this.freshAfter = theSession;
+    const cards = sources?.cards ?? false, sourceOrder = sources?.sourceOrder ?? [];
+    this.searchKey = fresh.then(() => (options.file || this.searchOnly
+      ? twinsSearchKey({ cards, indexes, sourceOrder }, sources?.cardsKey).catch(() => null)
+      : null));
+    const initSent = this.searchKey.then(() => this.send({
       type: 'init', sampleRate, hopS: options.hopS, tempo: options.tempo, file: options.file,
-      cards: sources?.cards ?? false, indexes, sourceOrder: sources?.sourceOrder ?? [],
+      cards, indexes, sourceOrder, ...(this.searchOnly ? { searchOnly: true } : {}),
     }));
+    if (!this.searchOnly) {
+      running.add(this);
+      runningChanged();
+    }
     if (sources?.cards) {
       // On a line of its own beside the worker's step (the user, 2026-11-16):
       // both go on at once. Once read, the count stays only while the worker
@@ -247,8 +315,29 @@ export class RecognitionClient implements RecognitionSink {
     });
   }
 
+  /** Ready to be asked: the index loaded. */
+  get isReady(): boolean {
+    return this.readyNow;
+  }
+
+  /** The twins of a tune's version in the loaded search (twins.ts), once ready. */
+  twins(tuneId: string, settingId: string): Promise<Twin[]> {
+    return new Promise((resolve, reject) => {
+      const id = ++this.twinsSeq;
+      this.twinsWaiting.set(id, { resolve, reject });
+      this.send({ type: 'twins', id, tuneId, settingId });
+    });
+  }
+
+  private dropTwins(why: string): void {
+    for (const waiting of this.twinsWaiting.values()) waiting.reject(new Error(why));
+    this.twinsWaiting.clear();
+  }
+
   dispose(): void {
     this.worker.terminate();
+    this.dropTwins('disposed');
+    if (running.delete(this)) runningChanged();
     if (this.freshAfter) void freshTheSessionIndex(this.freshAfter);
     this.freshAfter = null;
     // Unblock any source still awaiting an ack.

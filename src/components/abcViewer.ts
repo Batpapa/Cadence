@@ -1449,30 +1449,31 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // Carrying both jobs on one element meant neither cap nor scrollbar ever
   // took, and the modal body quietly went on being the scroller.
   const scoreScroll = document.createElement('div');
-  // No room kept over the first staff for the full-page button (scoreTools):
-  // `pt-8` held 32 px of the score's height for it from 2026-10-24, when it
-  // had landed on the last notes of the first line; the user would rather
-  // have the height (2026-11-20 — the score is the point of this crowded
-  // dialog) and the button floating, on a paper-coloured ground of its own
-  // (`.abc-score-tool-small`) so that it reads over whatever it covers.
+  // Nothing over the score: all its height is the music's. The full-page
+  // button had a 32 px band over the first staff from 2026-10-24 (`pt-8`),
+  // then floated over the paper from 2026-11-20 — over the notes it covered —
+  // until 2026-12-18; it is at the end of the transport now (below).
   scoreScroll.className = 'abc-score-paper w-full rounded p-2 overflow-y-auto';
   scoreFrame.appendChild(scoreScroll);
 
-  // Full page, in the score's top right corner, over the paper (2026-10-10,
-  // the user) — where the way back already was once in full page. One button
-  // for both: it belongs to the frame, so it travels into the full-page
-  // overlay with the score and turns into the way out there.
-  const scoreTools = document.createElement('div');
-  scoreTools.className = 'absolute top-1 right-1 z-20 flex items-center';
+  // Full page, at the END OF THE TRANSPORT (2026-12-18, the user), as in a
+  // video player — and as in the audio sync's and the Play-along's bars. It
+  // was in the score's top right corner from 2026-10-10, over the paper, and
+  // sat on the notes there. One button for both: it belongs to the
+  // transport, which goes into the full-page overlay with the score, so it
+  // turns into the way out there. A chip, as the transport's switches are:
+  // what it switches is how the score is shown.
   const fullscreenBtn = document.createElement('button');
-  fullscreenBtn.className = 'abc-score-tool-small rounded-md transition-colors cursor-pointer flex items-center justify-center';
+  fullscreenBtn.type = 'button';
+  fullscreenBtn.className = 'abc-chip';
   fullscreenBtn.title = t('fileViewer.abc.fullscreen');
   fullscreenBtn.setAttribute('aria-label', t('fileViewer.abc.fullscreen'));
   fullscreenBtn.dataset.tour = 'abc-fullscreen';
   fullscreenBtn.appendChild(iconElement(ExpandIcon, 14));
   fullscreenBtn.addEventListener('click', () => fullscreenBtn.blur());
-  scoreTools.appendChild(fullscreenBtn);
-  scoreFrame.appendChild(scoreTools);
+  // Last in the row: the play controls, the passage and the practice row are
+  // all in it by now.
+  transportBar.appendChild(fullscreenBtn);
 
   /** Paper and ink onto the box, and the cursor colour onto the CSS variable
    *  the stylesheet reads. The ink is set on the element too, not only handed
@@ -1480,8 +1481,9 @@ export function mountAbcViewer(ctx: ViewerContext): void {
    *  in this box has to be readable on the paper it lands on. */
   const applyPaper = () => {
     const { paper: bg, ink, cursor, boundIn, boundOut } = ABC_PAPERS[paper];
-    // On the FRAME, so the controls that float over the score inherit them
-    // too — they sit on the paper, not on the dialog.
+    // On the FRAME, so that anything laid over the score inherits them too —
+    // it sits on the paper, not on the dialog (the full-page button did,
+    // until 2026-12-18).
     scoreFrame.style.setProperty('--abc-paper', bg);
     scoreFrame.style.setProperty('--abc-ink', ink);
     scoreFrame.style.setProperty('--abc-cursor', cursor);
@@ -1532,7 +1534,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // because a reader scrolls the score, and two tap targets over the music
   // were read as settings rather than as a page turn. Nothing is built for
   // the full page any more: its way out is the very button that led in
-  // (scoreTools), which travels with the frame.
+  // (fullscreenBtn), which travels with the transport.
   const page = readingPage([scoreFrame, transportBar], (on) => {
     // The paper is the score box's own background, and that box fills the
     // column, so the page still reads as one sheet.

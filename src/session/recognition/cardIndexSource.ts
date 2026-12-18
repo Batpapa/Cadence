@@ -305,6 +305,29 @@ async function cardSettingMetaLoad(settingId: string, state: AppState): Promise<
   return card && score ? currentScore(card, score, await sourceText(score, kept, {})) : null;
 }
 
+/** What the cards' index is made of, in a few characters, read off the state
+ *  alone — nothing fetched: each tune card's id, the tune it is, its name and
+ *  type, and the identity of each ABC it carries (an attachment's text kept in
+ *  the state by its hash, one kept out of it by the id of its bytes, a link by
+ *  its address). The key twins are kept under (twinsKey.ts): a card added,
+ *  edited or removed changes it. A link whose text changes at its address
+ *  does not. Worked out once per cards object. */
+let cardsKeyMemo: { cards: Record<string, Card>; key: string } | null = null;
+export function cardsIndexKey(cards: Record<string, Card>): string {
+  if (cardsKeyMemo?.cards === cards) return cardsKeyMemo.key;
+  const parts: string[] = [];
+  for (const card of Object.values(cards).filter(isTune).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    const sources = abcSources(card).map(s => s.kind === 'link' ? `l:${s.link.url}`
+      : s.file.external ? `x:${s.file.external.id}:${s.file.external.bytes}` : `d:${abcVersionHash(s.file.data)}`);
+    if (!sources.length) continue;
+    const type = card.tags.find(tg => tg.toLowerCase().startsWith('type::')) ?? '';
+    parts.push(JSON.stringify([card.id, indexTuneOf(card), card.name, type, sources]));
+  }
+  const key = `${parts.length}:${abcVersionHash(parts.join('\n'))}`;
+  cardsKeyMemo = { cards, key };
+  return key;
+}
+
 /** Wires the cards in: recognitions search the indexes the user chose, in
  *  their order (recognitionIndexes.ts), the tune cards' versions among them,
  *  and the views can read a card's version. The state is read at the moment
@@ -314,6 +337,7 @@ export function installCardRecognition(state: () => AppState): void {
   setRecognitionSources(() => ({
     ...recognitionPlan(recognitionIndexesOf(state()), state()),
     gatherCards: (onRead, onUnreachable) => cardIndexTunes(cards(), onRead, onUnreachable),
+    cardsKey: () => cardsIndexKey(cards()),
   }));
   setCardSettingResolver({
     now: (settingId) => cardSettingMetaNow(settingId, state()),

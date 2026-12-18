@@ -32,7 +32,7 @@ vi.mock('../../services/attachmentStore', async (importOriginal) => {
   };
 });
 
-const { cardIndexTunes, installCardRecognition } = await import('./cardIndexSource');
+const { cardIndexTunes, cardsIndexKey, installCardRecognition } = await import('./cardIndexSource');
 const { getSettingAbcMetaSync } = await import('./indexStore');
 const { abcVersionHash } = await import('./cardIndex');
 const { TUNE_ANALYSER_MODULE_KEY } = await import('../model');
@@ -118,5 +118,32 @@ describe('a card version, read back', () => {
     const own = TUNE('V1');
     installCardRecognition(() => state({ g: tuneCard('g', [file(own)]) }));
     expect(getSettingAbcMetaSync(id)?.abc).toBe(own);
+  });
+});
+
+// The cards' part of the key twins are kept under (twinsKey.ts): read off the
+// state alone, changed by what changes the cards' index, by nothing else.
+describe('cardsIndexKey', () => {
+  const cards = (abc: string, name = 'a'): Record<string, Card> => ({
+    a: { ...tuneCard('a', [file(abc)]), name },
+    s: tuneCard('s', [file(TUNE('S'))], 'tuneset'),
+    n: tuneCard('n', []),
+  });
+
+  it('is the same for the same cards, whatever object holds them', () => {
+    expect(cardsIndexKey(cards(TUNE('A')))).toBe(cardsIndexKey(cards(TUNE('A'))));
+  });
+
+  it('changes with a version edited, a card renamed, a tune card or a score added', () => {
+    const before = cardsIndexKey(cards(TUNE('A')));
+    expect(cardsIndexKey(cards(TUNE('A2')))).not.toBe(before);
+    expect(cardsIndexKey(cards(TUNE('A'), 'b'))).not.toBe(before);
+    expect(cardsIndexKey({ ...cards(TUNE('A')), c: tuneCard('c', [link('https://x.org/c.abc')]) })).not.toBe(before);
+    expect(cardsIndexKey({ ...cards(TUNE('A')), x: tuneCard('x', [externalFile('e1')]) })).not.toBe(before);
+  });
+
+  it('does not change with a card that is no tune, or a tune card without a score', () => {
+    const before = cardsIndexKey(cards(TUNE('A')));
+    expect(cardsIndexKey({ ...cards(TUNE('A')), t: tuneCard('t', [file(TUNE('T'))], 'tuneset'), m: tuneCard('m', []) })).toBe(before);
   });
 });

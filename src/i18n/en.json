@@ -2634,6 +2634,8 @@
   "sessions.alternates.howToPickManual": "Detection added by hand: pick another tune to correct it",
   "sessions.alternates.howToPickRated": "Tune rated: the rating is removed if the tune changes; picking the ticked tune again hands the decision back to the recognizer",
   "sessions.alternates.other": "Another tune…",
+  "sessions.twins.title": "Same tune as {name}",
+  "sessions.twins.add": "Add to the variants",
   "sessions.tunePick.source.cards": "Card",
   "sessions.alternates.manual": "manual",
   "sessions.alternates.remove": "Remove this variant",

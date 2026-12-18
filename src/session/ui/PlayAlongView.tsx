@@ -407,15 +407,21 @@ function PlayAlongPane({ version, index, versions, suggest, onShowVersion, face,
   const chip = 'inline-flex items-center justify-center rounded-full border transition-colors cursor-pointer';
   const idle = `${chip} border-border text-muted hover:text-primary hover:border-accent/50`;
   const offering = offer !== null && offer !== shownIndex;
-  // In the score's corner, as in the viewer and the audio sync: the way in,
-  // then the way out — and, as in the viewer, none with the stave and the
-  // text together (the user, 2026-11-04).
+  // At the end of the state's line, under the score, as at the end of the
+  // viewer's and the audio sync's rows: the way in, then the way out — and,
+  // as in the viewer, none with the stave and the text together (the user,
+  // 2026-11-04). In the score's corner, over the notes, until 2026-12-18
+  // (the user: a way of showing, a state, so at home beside one). The
+  // latency's colours, but not its round chips: the rounded square the
+  // full-page button has in the viewer and the audio sync (2026-12-18, the
+  // user — one button, one shape).
   const pageLabel = t(page ? 'fileViewer.abc.fullscreenExit' : 'fileViewer.abc.fullscreen');
   // The way out alone on the full page: a ✕ beside it (UI review,
   // 2026-11-11) did what it does, twice over — dropped (2026-11-20, the user).
-  const tools = shownFace === 'both' && !page ? undefined : (
+  const pageBtn = shownFace === 'both' && !page ? undefined : (
     <button
-      class="abc-score-tool-small rounded-md transition-colors cursor-pointer flex items-center justify-center"
+      type="button"
+      class="inline-flex items-center justify-center rounded-md border border-border text-muted hover:text-primary hover:border-accent/50 transition-colors cursor-pointer shrink-0 w-8 h-8"
       title={pageLabel}
       aria-label={pageLabel}
       onClick={(ev) => { ev.currentTarget.blur(); if (page) leavePage(); else enterPage(); }}
@@ -429,7 +435,7 @@ function PlayAlongPane({ version, index, versions, suggest, onShowVersion, face,
       {score && (
         <SyncedScore
           abc={score.abc} meter={score.meter} follow={null} engine={null} region={null}
-          transpose={shift} playing={false} maxHeight="none" fill face={face.value} clock={clock ?? undefined} tools={tools}
+          transpose={shift} playing={false} maxHeight="none" fill face={face.value} clock={clock ?? undefined}
         />
       )}
       {/* Under the score: its own height, the score taking the rest. */}
@@ -486,6 +492,11 @@ function PlayAlongPane({ version, index, versions, suggest, onShowVersion, face,
               <span class="tabular-nums w-14 text-center text-primary">{offset} ms</span>
               <button type="button" class={`${idle} w-8 h-8`} title={t('fileViewer.abc.playAlong.offsetUp')} aria-label={t('fileViewer.abc.playAlong.offsetUp')} onClick={() => nudge(OFFSET_STEP_MS)}><PlusIcon size={12} /></button>
             </span>
+            {/* After the latency, at the far right: the latency's buttons do
+                not move when the state's words change, and this one is not
+                between them. Its own gap, not the row's 16 px — the room
+                is the state's, which a phone already cuts short. */}
+            {pageBtn && <span class="-ml-2 shrink-0 inline-flex">{pageBtn}</span>}
           </div>
           {/* The take, on a line of its own (2026-11-01, the user): Record —
               again, a new take in place of the last — or ■ while it records;
