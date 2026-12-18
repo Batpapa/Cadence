@@ -827,6 +827,28 @@ export function abcPaperSetting(user: { abcPaper?: AbcPaper }): string {
   return user.abcPaper ?? ABC_PAPER_AUTO;
 }
 
+/** The smallest a score may be drawn to keep the lines of its ABC whole, in
+ *  percent of the normal size (engraveScore's `minScale`). The choices offered
+ *  are these; 100 never shrinks, which is how every score was drawn before.
+ *
+ *  80 by default (the user, 2026-12-17), from the engravers' staff sizes:
+ *  the normal size here, ~26 CSS px at the phone's 90 % zoom, is the screen
+ *  equivalent of a part's 7 mm staff (rastral 3) — the CSS pixel being 1/96 in
+ *  as seen from 71 cm, a music stand's distance — and 80 % is rastral 6's
+ *  5,5 mm. Below, the sizes of a conductor's dense score (rastral 8, 3,7 mm,
+ *  ~55 %), meant to be read more than played from. Measured the same day on a
+ *  390 px phone (the test page): jigs kept whole from 70 %, most reels only
+ *  near 55 %, which is TheSession's size there. */
+export const MIN_NOTE_PERCENTS = [100, 90, 80, 70, 60, 55, 50];
+export const DEFAULT_MIN_NOTE_PERCENT = 80;
+
+export function abcMinNotePercent(user: { abcMinNotePercent?: number }): number {
+  const stored = user.abcMinNotePercent;
+  // Clamped against the offered values: this comes back from a synced blob
+  // another bundle may have written.
+  return typeof stored === 'number' && MIN_NOTE_PERCENTS.includes(stored) ? stored : DEFAULT_MIN_NOTE_PERCENT;
+}
+
 /** Paper colour, ink colour, and the colours the playback cursor and the
  *  bookmark take on it.
  *

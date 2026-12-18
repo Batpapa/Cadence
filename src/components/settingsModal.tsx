@@ -10,8 +10,8 @@ import { deleteLocalSessionData, localSessionAudioStats, freeableSessionAudio, f
 import { deleteLocalAttachmentData, localAttachmentBytes } from '../services/attachmentDb';
 import { deleteLocalTranscriptionData, localTranscriptionAudioStats } from '../transcription/audioDb';
 import { transcriptionAudio } from '../transcription/audioSync';
-import { TrashIcon, ResetIcon, HelpIcon, ExpandIcon, CollapseIcon, CrossIcon, PlusIcon, MinusIcon, UploadIcon, ImportTrayIcon, studyIconSvg } from './icons';
-import { IconButton, Switch } from './ui';
+import { TrashIcon, ResetIcon, ExpandIcon, CollapseIcon, CrossIcon, PlusIcon, MinusIcon, UploadIcon, ImportTrayIcon, studyIconSvg } from './icons';
+import { IconButton, Switch, ExplainButton, ExplainText } from './ui';
 import { initialsOf } from './initials';
 import { confirmModal, closeModal, closeModalOf, closeAllModals, showModal, renderModalBody, alertModal, useBackdropClose, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
 import { getZoom, zoomIn, zoomOut, canZoomIn, canZoomOut, modalMaxH, modalMaxW, zoomWorks } from '../services/zoomService';
@@ -230,18 +230,7 @@ function Row({ label, hint, stacked, children }: {
       <div class="flex items-center justify-between gap-4">
         <div class="flex items-center gap-1.5 min-w-0">
           <span class="text-sm text-primary">{label}</span>
-          {hint && (
-            // A 32 px target around the 14 px drawing (UI charter), its
-            // margins cancelled so that the label's line keeps its height.
-            <IconButton
-              label={t('settings.explain')}
-              class={`-my-2 -mx-1.5${hintOpen ? ' text-accent hover:text-accent' : ''}`}
-              aria-expanded={hintOpen}
-              onClick={() => setHintOpen(o => !o)}
-            >
-              <HelpIcon size={14} />
-            </IconButton>
-          )}
+          {hint && <ExplainButton open={hintOpen} onToggle={() => setHintOpen(o => !o)} />}
         </div>
         {!stacked && <div class="flex items-center gap-2 shrink-0">{children}</div>}
       </div>
@@ -249,9 +238,7 @@ function Row({ label, hint, stacked, children }: {
           forgetting-rate slider) — give it the full width underneath instead
           of squeezing it into a fixed-width column. */}
       {stacked && <div class="mt-1.5">{children}</div>}
-      {hint && hintOpen && (
-        <p class="text-xs text-dim leading-relaxed mt-2 px-3 py-2 rounded-lg border border-border bg-bg">{hint}</p>
-      )}
+      {hint && hintOpen && <ExplainText class="mt-2">{hint}</ExplainText>}
     </div>
   );
 }
@@ -1089,6 +1076,13 @@ function FreeSpaceRow({ tick, onFreed }: { tick: number; onFreed: () => void }) 
   const free = () => {
     setBusy(true);
     void Promise.all([freeUploadedAttachments(appState.value), freeSyncedSessionAudio(), transcriptionAudio.freeSynced()])
+      .then(([, s, tr]) => {
+        // Recordings whose copy Drive did not confirm just now stay here
+        // (companionAudio's verifyCopies): said, or the space announced
+        // would read as freed.
+        const kept = s.kept + tr.kept;
+        if (kept > 0) alertModal(t('settings.free.title'), t(kept === 1 ? 'settings.free.keptOne' : 'settings.free.kept', { n: kept }));
+      })
       .finally(() => { setBusy(false); onFreed(); });
   };
 

@@ -1,8 +1,7 @@
-import { titleCaseTuneName } from '../services/tuneDisplayName';
-import { unnamedTuneLabel } from '../session/unnamedTune';
+import { titleOrUnnamed } from '../session/unnamedTune';
 import { downloadBlob, downloadTextFile } from '../services/fileTransfer';
 import { analysisTextReport, clipEntryName } from '../services/analysisExport';
-import { exportSessionFile } from '../services/sessionShareService';
+import { exportAnalysesFile, singleContent } from '../services/sessionShareService';
 import { buildZip, audioExtension, type ZipEntry } from '../services/zip';
 import { provisionalEnd } from '../session/detectionState';
 import type { Analysis, Detection } from '../session/model';
@@ -20,9 +19,9 @@ import type { Run } from './tuneFinder';
 /** How far a run reaches: its last detection's end, an open one's last window. */
 export const runDuration = (run: Run) => run.detections.reduce((m, d) => Math.max(m, provisionalEnd(d)), 0);
 
-/** The tune as the widget writes it — the recogniser's lower-case name
- *  re-cased, or its index and number when it has none (session/unnamedTune.ts). */
-export const nameOf = (d: { tuneId: string; title?: string }) => (d.title ? titleCaseTuneName(d.title) : unnamedTuneLabel(d.tuneId));
+/** The tune as the widget writes it — the recogniser's name as it is shown,
+ *  or its index and number when it has none (session/unnamedTune.ts). */
+export const nameOf = (d: { tuneId: string; title?: string }) => titleOrUnnamed(d);
 
 /** The run as an analysis of Cadence's: what its report reads, and what its
  *  package carries — a finished one, which Cadence files like any other. */
@@ -52,7 +51,8 @@ export function downloadRunText(run: Run, title: string, opts: { sets: boolean; 
 /** The .cds, with the sound when there is one: imported into Cadence, the
  *  analysis then plays and cuts clips like one made there. */
 export async function downloadRunPackage(run: Run, title: string, sound: Blob | null): Promise<void> {
-  await exportSessionFile(runAnalysis(run, title, sound?.type ?? ''), sound);
+  const analysis = runAnalysis(run, title, sound?.type ?? '');
+  await exportAnalysesFile(singleContent(analysis, sound), analysis.name);
 }
 
 /** The recording itself: a file keeps its own name, a live run gets the title. */

@@ -118,7 +118,7 @@ export function downloadBlob(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/** Save-as for Cadence's own formats — .cdb, .cdbf, .cdc, .cds — and the only
+/** Save-as for Cadence's own formats — .cdb, .cdbf, .cdc, .cdd, .cdf, .cds — and the only
  *  way they should reach a disk.
  *
  *  Always application/octet-stream, never the type of what is inside. Android

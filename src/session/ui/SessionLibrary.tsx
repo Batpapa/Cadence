@@ -51,7 +51,9 @@ interface SessionLibraryProps {
   onImportFile: (file: File, folderId: string | null) => void;
   /** "Import a link": the dialog that downloads a recording, then imports it. */
   onImportLink: (folderId: string | null) => void;
-  onImportSession: () => void;
+  /** "Import a shared analysis", filed in `folderId` (null: the root);
+   *  `onImported` re-reads the list, when the screen stays. */
+  onImportSession: (folderId: string | null, onImported: () => void) => void;
   /** `from`: the row left from, lit up on the way back (navOrigin.ts). */
   onOpenSession: (sessionId: string, from?: string) => void;
   /** Which folder is on screen: read from the route on every render, never
@@ -152,7 +154,7 @@ export function SessionLibrary({ ctx, onStartLive, onImportFile, onImportLink, o
         pickerId="analysis-import"
       />
 
-      <button class="btn-outline w-full justify-center flex items-center gap-2 mt-2" onClick={onImportSession}>
+      <button class="btn-outline w-full justify-center flex items-center gap-2 mt-2" onClick={() => onImportSession(destinationFolder, reloadSessions)}>
         <ImportTrayIcon size={14} />
         <span>{t('sessions.share.importSession')}</span>
       </button>

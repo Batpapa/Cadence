@@ -21,7 +21,7 @@ import { appState } from '../../store';
 import { nameTemplateSetting, launchNameTemplate } from '../sessionNaming';
 import {
   activeLive, activeImport, setActiveLive, setActiveImport, liveStartFailed,
-  lastImportDump, importStarting, importPlaybackWarn,
+  lastImportDump, importStarting, importPlaybackWarn, bulkReanalysisRunning,
 } from './sessionStore';
 import { registerCardPanel } from '../../services/cardPanels';
 import { registerCardPassages } from '../../components/cardAudioSync';
@@ -61,7 +61,7 @@ export function importScreenActive(): boolean {
   const phase = activeImport.value?.getPhase();
   return !!phase && IMPORT_RUNNING_PHASES.includes(phase);
 }
-const recognitionBusy = () => liveScreenActive() || importScreenActive() || importStarting.value;
+const recognitionBusy = () => liveScreenActive() || importScreenActive() || importStarting.value || bulkReanalysisRunning.value;
 
 /** Files a brand-new analysis in the folder the library was showing.
  *
@@ -262,7 +262,10 @@ async function finishImportRun(
     // ...unless DELETE is what cancelled it: that button means the analysis
     // goes, and asking whether to keep half of it answers a question nobody
     // was asking (2026-09-12).
-    if (!imp.discardOnCancel && imp.getClosedCount() > 1) {
+    // Only once windows were analysed: a re-analysis shows the detections it
+    // carries over from the start (ImportSession.carryOver), and keeping
+    // "what was recognised" before anything was would keep only those.
+    if (!imp.discardOnCancel && imp.windows.length > 0 && imp.getClosedCount() > 1) {
       // Deliberately NOT falling through to the unconditional fallback below
       // while this decision is pending (2026-08-23 bug fix): re-analyzing an
       // existing session reuses the SAME sessionId for both outcomes, and
@@ -289,6 +292,11 @@ async function finishImportRun(
               lastImportDump.value = { sessionId: session2.id, windows: [...imp.windows] };
               setActiveImport(null);
               ctx.navigate({ view: 'sessions', sessionId: session2.id });
+            }).catch((err: unknown) => {
+              // Nothing kept: the screen lets go rather than stay on "saving".
+              setActiveImport(null);
+              onCancelledOrError();
+              alertModal(t('sessions.import'), describeFailure(err, words => words));
             });
           },
         },
@@ -318,7 +326,8 @@ async function finishImportRun(
  *  just been picked as a file to import — replacing its annotations with the
  *  fresh results (name/date/source preserved, same session id so decks/likes
  *  tied to it stay put and existing card attachments, which are independent
- *  extracted files, are unaffected). Never available without stored audio
+ *  extracted files, are unaffected), what the user put on them carried over
+ *  (2026-12-17, ImportSession.carryOver). Never available without stored audio
  *  (caller gates the triggering button on that; this is just a safety net). */
 /** `audio`: the recording brought down from Drive for this re-analysis only
  *  (2026-11-05) — run on, and NOT stored here: the user did not ask to keep it
@@ -329,26 +338,44 @@ export async function startReanalyze(ctx: AppContext, session: Analysis, audio?:
   try {
     const blob = audio ?? await loadSessionAudio(session.id);
     if (!blob) return;
-    const file = new File([blob], session.name || 'session', { type: blob.type || session.mimeType });
-    const imp = new ImportSession(file, {}, session.id);
-    imp.name = session.name;
-    imp.dateOverride = session.date;
-    imp.sourceOverride = session.source;
-    imp.notes = session.notes;
-    // Still where the live recording was paused: the file is the same.
-    imp.pauses = session.pauses ? [...session.pauses] : [];
-    imp.pauseDurations = session.pauseDurations ? [...session.pauseDurations] : [];
-    if (session.source === 'live' || session.source === 'device') imp.liveDurationS = session.duration;
-    // The recording re-run is one already kept: "Keep the recordings" is about
-    // new ones, and turned off it must not drop this one. One brought down
-    // from Drive for the occasion stays off this device, as it came.
-    imp.keepAudio = !audio;
+    const imp = await reanalysisOf(session, blob, !!audio);
     setActiveImport(imp);
     ctx.navigate({ view: 'sessions' });
     await finishImportRun(ctx, imp, () => ctx.navigate({ view: 'sessions', sessionId: session.id }));
   } finally {
     importStarting.value = false;
   }
+}
+
+/** The run that re-analyses `session` on `blob`, set up and not started —
+ *  what startReanalyze runs on the import screen, and the bulk re-analysis
+ *  (bulkReanalyze.tsx) in its own window. `fromDrive`: the recording was
+ *  brought down from Drive for this run only. */
+export async function reanalysisOf(session: Analysis, blob: Blob, fromDrive: boolean): Promise<ImportSession> {
+  const file = new File([blob], session.name || 'session', { type: blob.type || session.mimeType });
+  const imp = new ImportSession(file, {}, session.id);
+  imp.name = session.name;
+  imp.dateOverride = session.date;
+  imp.sourceOverride = session.source;
+  imp.notes = session.notes;
+  // What the user put on it carries over (detectionState.ts's carryOver).
+  const { isRated } = await import('../ratingFollow');
+  imp.carryOver(session, d => isRated(session.id, d));
+  // Still where the live recording was paused: the file is the same.
+  imp.pauses = session.pauses ? [...session.pauses] : [];
+  imp.pauseDurations = session.pauseDurations ? [...session.pauseDurations] : [];
+  if (session.source === 'live' || session.source === 'device') imp.liveDurationS = session.duration;
+  // The recording re-run is one already kept: "Keep the recordings" is about
+  // new ones, and turned off it must not drop this one. One brought down
+  // from Drive for the occasion stays off this device, as it came.
+  imp.keepAudio = !fromDrive;
+  return imp;
+}
+
+/** Whether a recognition job runs now — one at a time (the bulk re-analysis
+ *  asks too, before it starts). */
+export function recognitionRunning(): boolean {
+  return recognitionBusy();
 }
 
 /** Starts a live session on the chosen source. MUST be reached synchronously

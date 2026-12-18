@@ -15,7 +15,7 @@ import { confirmModal, alertModal, showModal, closeModalOf, renderModalBody } fr
 import { signal, type Signal } from '@preact/signals';
 import {
   deleteSession, loadSessionAudio, mutateAnalysis, analysisWithDefaults, forgetSessionAudio,
-  uploadSessionAudio, unsyncSessionAudio, fetchSyncedAudio, autoUploadState,
+  uploadSessionAudio, unsyncSessionAudio, fetchSyncedAudio, autoUploadState, verifySessionAudioCopies,
   audioDownloadProgress, audioArrivals, downloadSyncedAudioOnce, keepSyncedAudioHere, refreshSessionAudioIfStale,
 } from '../db';
 import { isDriveConnected } from '../../services/driveService';
@@ -36,7 +36,7 @@ import { showShareSessionModal } from './ShareSessionModal';
 import { showAnalysisNotesModal, NotesShown } from './AnalysisNotesModal';
 import { detectAudioFile } from '../audio/clipExtract';
 import { audioExtension } from '../../services/zip';
-import { fmtLongTime, TitleRow, DateRow, NotOnDriveBtn, driveAudioStateOf, type DriveAudioState } from './sessionUiShared';
+import { fmtLongTime, TitleRow, DateRow, NotOnDriveBtn, driveAudioStateOf, confirmForgetHere, type DriveAudioState } from './sessionUiShared';
 import { ClipControls, recutAttachedClip } from './clips';
 import { repinReviewEntry, absorbReviewEntry, dropReviewEntry, repinSessionDate } from './reviewRetarget';
 import { clockOf } from '../reviewLink';
@@ -467,7 +467,10 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     setSyncFailed(false);
     confirmModal(
       t('sessions.syncAudio.remove.title'),
-      t(audioUrl ? 'sessions.syncAudio.remove.message' : 'sessions.syncAudio.remove.messageOnly', { size: formatBytes(synced.bytes) }),
+      // A smaller copy here is an older one (a repair made elsewhere, the
+      // review of 2026-12-18): Drive's is the last of the repaired recording.
+      t(!audioUrl ? 'sessions.syncAudio.remove.messageOnly'
+        : audioBytes < synced.bytes ? 'sessions.syncAudio.remove.messageNewer' : 'sessions.syncAudio.remove.message', { size: formatBytes(synced.bytes) }),
       t('sessions.syncAudio.remove.ok'),
       () => {
         setBusySync(true);
@@ -479,12 +482,13 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   /** This device's copy, freed. Two messages, because the act has two different
    *  consequences: with a copy on Drive this frees space and is undone by a
    *  download; without one it is the end of the recording. */
-  const forgetHere = () => confirmModal(
-    t('sessions.forgetAudio.title'),
-    t(synced ? 'sessions.forgetAudio.messageSynced' : 'sessions.forgetAudio.message'),
-    t('sessions.forgetAudio'),
-    () => { void forgetSessionAudio(session.id).then(() => setAudioUrl(null)); },
-  );
+  const forgetHere = () => confirmForgetHere({
+    synced: !!synced,
+    // Drive asked first: the record may outlive the file (2026-12-18).
+    verify: () => verifySessionAudioCopies([session.id]),
+    noCopy: t('sessions.forgetAudio.message'),
+    onConfirm: () => { void forgetSessionAudio(session.id).then(() => setAudioUrl(null)); },
+  });
 
   /** Copies this recording to Drive. Confirmed first because it spends the
    *  user's bandwidth and their Drive space. */
@@ -891,6 +895,8 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       if (Math.abs(at - twin.t) < 0.001) continue;
       const previous = { start: target.start, end: target.end };
       if (twin.edge === 'start') target.start = twin.t; else target.end = twin.t;
+      // Moved by hand as much as the one dragged (Detection.boundsByHand).
+      target.boundsByHand = true;
       moved.push({ ann: target, previous });
     }
     return moved;
@@ -937,7 +943,8 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       onAdd: (detection, twins) => {
         let moved: Moved[] = [];
         void edit(a => {
-          a.annotations.splice(insertionIndex(a.annotations, detection.start), 0, detection);
+          // Its bounds were chosen by hand (Detection.boundsByHand).
+          a.annotations.splice(insertionIndex(a.annotations, detection.start), 0, { ...detection, boundsByHand: true });
           moved = applyTwinEdits(a, twins);
         }).then(() => settleMoved(moved));
       },
@@ -1103,6 +1110,8 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
             d.end = bounds.end;
             const stood = Math.abs(previous.start - d.start) < 0.001
               && Math.abs((previous.end ?? -1) - (d.end ?? -1)) < 0.001;
+            // What a re-analysis keeps (Detection.boundsByHand).
+            if (!stood) d.boundsByHand = true;
             // The edited detection travels with the neighbours a join carried
             // along — a frontier that moved on one side only is exactly the
             // hole or the overlap the link exists to prevent. All of them
@@ -1493,10 +1502,11 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       label: t('sessions.menu.upload'), icon: <CloudUpIcon size={14} />, onClick: uploadToDrive,
     }] : []),
     ...(audioUrl ? [{
-      label: t('sessions.menu.forgetHere'), icon: <TrashIcon size={14} />, danger: true, onClick: forgetHere,
+      // The space it frees, as "keep here" says what it takes (the user).
+      label: t('sessions.menu.forgetHere', { size: formatBytes(audioBytes) }), icon: <TrashIcon size={14} />, danger: true, onClick: forgetHere,
     }] : []),
     ...(reachable && !transferring ? [{
-      label: t('sessions.menu.removeDrive'), icon: <TrashIcon size={14} />, danger: true, onClick: removeFromDrive,
+      label: t('sessions.menu.removeDrive', { size: formatBytes(synced!.bytes) }), icon: <TrashIcon size={14} />, danger: true, onClick: removeFromDrive,
     }] : []),
   ];
 

@@ -5,7 +5,7 @@ import type { AppContext, Card } from '../types';
 import { generateId } from '../utils';
 import { focusIfDesktop, ownFormatAccept } from '../services/device';
 import { sortByRelevance } from '../services/nameSearch';
-import { readCardPackage, ownCopyOf } from '../services/importExport';
+import { readCardPackage, ownCopyOf, placeDeckPackage, shapeAlreadyHere, looseCardsOf, packageKindOf, packageExtensions, type CardPackageParts, type PlacedDeckPackage } from '../services/importExport';
 import { addCardsToDecks } from '../services/deckService';
 import { externaliseIncoming, uploadAttachmentSoon, mutateWithRule } from '../services/attachmentStore';
 import { downloadShareBlob, shareFailure } from '../services/shareService';
@@ -59,6 +59,101 @@ async function importCardPackage(cards: Card[], deckIds: Iterable<string>): Prom
   return summary;
 }
 
+/** A package that carries decks (2026-12-18): its decks and folders laid in
+ *  `into` (null: the top of the library), those already here found and left
+ *  as they are, the cards they name found or added (importExport.ts's
+ *  placeDeckPackage). Its cards that no deck of it names go to `looseDeckIds`,
+ *  chosen by the user as for a package of cards alone. The files go where the
+ *  receiver's rule puts them, the decks' and folders' as the cards' — only
+ *  those of the decks and folders to be made: one already here keeps its own. */
+async function importDeckPackage(parts: CardPackageParts, into: string | null, looseDeckIds: Iterable<string>): Promise<string> {
+  const here = shapeAlreadyHere(appState.value, parts);
+  const lists = [
+    ...parts.decks.flatMap(d => (d.attachments && !here.decks.has(d.id) ? [{ owner: { kind: 'deck' as const, id: d.id, name: d.name }, attachments: d.attachments }] : [])),
+    ...parts.folders.flatMap(f => (f.attachments && !here.folders.has(f.id) ? [{ owner: { kind: 'folder' as const, id: f.id, name: f.name }, attachments: f.attachments }] : [])),
+  ];
+  const moved = await externaliseIncoming([...parts.cards, ...lists], appState.value);
+  const targets = [...looseDeckIds];
+  let placed: PlacedDeckPackage | null = null;
+  const before = appState.value;
+  try {
+    await mutate(s => {
+      placed = placeDeckPackage(s, parts, into);
+      addCardsToDecks(s, targets, placed.loose);
+    });
+  } catch (e) {
+    // The state takes the change before it is saved (store.ts's mutate): a
+    // save that failed leaves the import in the library, the save retried.
+    // Said as a failure, it would invite importing again — a second copy of
+    // every deck whose id could not be kept. Only a change that never reached
+    // the state is one: the recipe did not finish, or the state is the one
+    // from before.
+    if (!placed || appState.value === before) throw e;
+  }
+  for (const att of moved) uploadAttachmentSoon(att);
+  const done = placed as PlacedDeckPackage | null;
+  const lines = [t('newCard.import.decksDone', { decks: done?.decks ?? 0, folders: done?.folders ?? 0, added: done?.added ?? 0, known: done?.known ?? 0 })];
+  if (done?.present) lines.push(t('newCard.import.decksPresent', { n: done.present }));
+  if (done?.emptied) lines.push(t('newCard.import.foldersEmptied', { n: done.emptied }));
+  return lines.join(' ');
+}
+
+/** A package read, imported as the place it was opened from takes it
+ *  (2026-12-18, the user — three kinds, importExport.ts's packageKindOf):
+ *  `packages` set (Home, a folder), a deck or a folder, laid there; unset (the
+ *  library, a deck), cards, filed in the decks chosen. The other kind is
+ *  refused, with where it can go. Shared by the file and the share key. */
+function importPackageParts(
+  parts: CardPackageParts, packages: { into: string | null } | undefined,
+  withDeckChoice: (onReady: () => void, onCancel?: () => void, message?: string) => void, getChosenDeckIds: () => Set<string>,
+  setStatus: (c: ComponentChild) => void, setBusy: (b: boolean) => void,
+): void {
+  const kind = packageKindOf(parts);
+  const refuse = (key: string) => { setStatus(errorLine(t(key))); setBusy(false); };
+  if (packages) {
+    if (kind === 'cards') { refuse('newCard.import.cardsNotHere'); return; }
+    runDeckImport(parts, packages.into, withDeckChoice, getChosenDeckIds, setStatus, setBusy);
+    return;
+  }
+  if (kind !== 'cards') { refuse(kind === 'deck' ? 'newCard.import.deckNotHere' : 'newCard.import.folderNotHere'); return; }
+  if (parts.cards.length === 0) { setStatus(t('newCard.import.empty')); setBusy(false); return; }
+  withDeckChoice(
+    () => { void (async () => {
+      try {
+        setStatus(successLine(await importCardPackage(parts.cards, getChosenDeckIds())));
+        offerDependencies(parts.dependencies, setStatus);
+      }
+      catch (e) { setStatus(errorLine(tsFailure(e))); }
+      finally { setBusy(false); }
+    })(); },
+    () => { setStatus(''); setBusy(false); },
+  );
+}
+
+/** Imports a package that carries decks: at once when every card of it is in
+ *  one of its decks, else once the user has said where the others go — the
+ *  question of a package of cards alone (withDeckChoice), dismissing it
+ *  cancelling the whole import as there. */
+function runDeckImport(
+  parts: CardPackageParts, into: string | null,
+  withDeckChoice: (onReady: () => void, onCancel?: () => void, message?: string) => void, getChosenDeckIds: () => Set<string>,
+  setStatus: (c: ComponentChild) => void, setBusy: (b: boolean) => void,
+): void {
+  const run = (deckIds: Iterable<string>) => { void (async () => {
+    try {
+      setStatus(successLine(await importDeckPackage(parts, into, deckIds)));
+      offerDependencies(parts.dependencies, setStatus);
+    } catch (e) { setStatus(errorLine(tsFailure(e))); }
+    finally { setBusy(false); }
+  })(); };
+  const loose = looseCardsOf(parts).length;
+  if (loose === 0) { run([]); return; }
+  // Said, as the question is not expected from a file of decks (2026-12-18,
+  // the user): a Home export can carry the cards in no deck.
+  withDeckChoice(() => run(getChosenDeckIds()), () => { setStatus(''); setBusy(false); },
+    t(loose === 1 ? 'newCard.import.looseMessage' : 'newCard.import.looseMessagePlural', { count: loose }));
+}
+
 /** After a package's own cards: the cards they refer to that were sent along
  *  (importExport.ts, cardDependencies) and that this library does not have —
  *  offered in a second step, to a deck of their own, none ticked to start
@@ -70,15 +165,14 @@ function offerDependencies(deps: Card[], setStatus: (c: ComponentChild) => void)
   const cards = appState.value.cards;
   const missing = deps.filter(d => !ownCopyOf(d, cards));
   if (missing.length === 0) return;
-  // The first few by name, the count saying the rest: a package of twenty sets
-  // can bring sixty tunes, and a question is not the place to list them.
-  const SHOWN = 8;
-  const names = missing.slice(0, SHOWN).map(c => c.name).join(', ') + (missing.length > SHOWN ? ', …' : '');
+  // The count alone, no names (2026-12-18, the user: there can be too many —
+  // a package of twenty sets brings sixty tunes).
   confirmModal(
     t('newCard.import.deps.title'),
-    t(missing.length === 1 ? 'newCard.import.deps.message' : 'newCard.import.deps.messagePlural', { count: missing.length, names }),
+    t(missing.length === 1 ? 'newCard.import.deps.message' : 'newCard.import.deps.messagePlural', { count: missing.length }),
     t('newCard.import.deps.confirm'),
-    // No pins: a one-off choice, made once per package (deckPins.ts).
+    // No pins: a one-off choice, made once per package (deckPins.ts). No
+    // message either: the question just before said what these cards are.
     () => showDeckChoiceModal({
       onConfirm: (deckIds) => { void (async () => {
         try { setStatus(successLine(await importCardPackage(missing, deckIds))); }
@@ -1008,7 +1102,7 @@ function ImportStep({ navigate }: { navigate: (s: Step) => void }) {
   // (services/extensions.ts). With neither, only Cadence's own cards are
   // left, and a menu of one entry would be a click for nothing: their two
   // ways in are shown right here.
-  if (onlyCadenceCards()) return <JsonStep navigate={navigate} />;
+  if (onlyCadenceCards()) return <JsonStep navigate={navigate} packages={false} />;
   return (
     <>
       {theSessionOffered() && (
@@ -1023,44 +1117,36 @@ function ImportStep({ navigate }: { navigate: (s: Step) => void }) {
   );
 }
 
-function JsonStep({ navigate }: { navigate: (s: Step) => void }) {
+function JsonStep({ navigate, packages }: { navigate: (s: Step) => void; packages: boolean }) {
   return (
     <>
-      <ChoiceCard icon={<FileIcon size={ICON_SIZE} />} label={t('library.export.file')} desc={t('newCard.importJsonDesc')} trailing={nextStep} onClick={() => navigate('json-file')} />
+      <ChoiceCard icon={<FileIcon size={ICON_SIZE} />} label={t('library.export.file')} desc={t(packages ? 'newCard.importPackagesDesc' : 'newCard.importJsonDesc')} trailing={nextStep} onClick={() => navigate('json-file')} />
       <ChoiceCard icon={<ShareIcon size={ICON_SIZE} />} label={t('newCard.share.label')} desc={t('newCard.share.desc')} trailing={nextStep} onClick={() => navigate('share')} />
     </>
   );
 }
 
-function JsonFileStep({ getChosenDeckIds, withDeckChoice }: {
+function JsonFileStep({ getChosenDeckIds, withDeckChoice, packages }: {
   getChosenDeckIds: () => Set<string>;
-  withDeckChoice: (onReady: () => void, onCancel?: () => void) => void;
+  withDeckChoice: (onReady: () => void, onCancel?: () => void, message?: string) => void;
+  /** Set: a deck or a folder is taken, laid in `into` (null: the top);
+   *  unset: cards (importPackageParts). */
+  packages: { into: string | null } | undefined;
 }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<ComponentChild>('');
 
   const doImportFile = async (file: File) => {
     setBusy(true); setStatus(t('newCard.import.importing'));
-    let cards, dependencies;
+    let parts: CardPackageParts;
     try {
-      ({ cards, dependencies } = await readCardPackage(file));
+      parts = await readCardPackage(file);
     } catch (e) {
       setStatus(failureLine(e, tsFailure));
       setBusy(false);
       return;
     }
-    if (cards.length === 0) { setStatus(t('newCard.import.empty')); setBusy(false); return; }
-    withDeckChoice(
-      () => { void (async () => {
-        try {
-          setStatus(successLine(await importCardPackage(cards, getChosenDeckIds())));
-          offerDependencies(dependencies, setStatus);
-        }
-        catch (e) { setStatus(errorLine(tsFailure(e))); }
-        finally { setBusy(false); }
-      })(); },
-      () => { setStatus(''); setBusy(false); },
-    );
+    importPackageParts(parts, packages, withDeckChoice, getChosenDeckIds, setStatus, setBusy);
   };
 
   return (
@@ -1070,7 +1156,9 @@ function JsonFileStep({ getChosenDeckIds, withDeckChoice }: {
         disabled={busy}
         onClick={() => {
           const fileInp = document.createElement('input'); fileInp.type = 'file';
-          const accept = ownFormatAccept('.cdc');
+          // The kinds this place takes: the others are still refused, with
+          // where they go, when the filter is not applied (ownFormatAccept).
+          const accept = ownFormatAccept(packageExtensions(packages ? ['deck', 'folder'] : ['cards']));
           if (accept) fileInp.accept = accept;
           fileInp.onchange = () => {
             const file = fileInp.files?.[0]; if (!file) return;
@@ -1079,16 +1167,17 @@ function JsonFileStep({ getChosenDeckIds, withDeckChoice }: {
           fileInp.click();
         }}
       >
-        {t('newCard.import.pick')}
+        {t(packages ? 'newCard.import.pickPackages' : 'newCard.import.pick')}
       </button>
       {status && <div class="text-xs text-muted">{status}</div>}
     </>
   );
 }
 
-function ShareStep({ getChosenDeckIds, withDeckChoice }: {
+function ShareStep({ getChosenDeckIds, withDeckChoice, packages }: {
   getChosenDeckIds: () => Set<string>;
-  withDeckChoice: (onReady: () => void, onCancel?: () => void) => void;
+  withDeckChoice: (onReady: () => void, onCancel?: () => void, message?: string) => void;
+  packages: { into: string | null } | undefined;
 }) {
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1101,28 +1190,17 @@ function ShareStep({ getChosenDeckIds, withDeckChoice }: {
     const trimmed = key.trim();
     if (trimmed.length !== 6) return;
     setBusy(true); setStatus(t('newCard.import.importing'));
-    let cards, dependencies;
+    let parts: CardPackageParts;
     try {
       // Bytes, not text: a package is a zip since 2026-11-15 (importExport.ts).
       const file = new File([await downloadShareBlob(trimmed)], `share-${trimmed}.cdc`, { type: 'application/octet-stream' });
-      ({ cards, dependencies } = await readCardPackage(file));
+      parts = await readCardPackage(file);
     } catch (e) {
       setStatus(failureLine(e, shareFailure, true));
       setBusy(false);
       return;
     }
-    if (cards.length === 0) { setStatus(t('newCard.import.empty')); setBusy(false); return; }
-    withDeckChoice(
-      () => { void (async () => {
-        try {
-          setStatus(successLine(await importCardPackage(cards, getChosenDeckIds())));
-          offerDependencies(dependencies, setStatus);
-        }
-        catch (e) { setStatus(errorLine(tsFailure(e))); }
-        finally { setBusy(false); }
-      })(); },
-      () => { setStatus(''); setBusy(false); },
-    );
+    importPackageParts(parts, packages, withDeckChoice, getChosenDeckIds, setStatus, setBusy);
   };
 
   return (
@@ -1160,10 +1238,20 @@ export interface NewCardPreset {
   query: string;
 }
 
-function NewCardModal({ ctx, initialDeckIds, preset, onClose }: { ctx: AppContext; initialDeckIds?: string[]; preset?: NewCardPreset; onClose: () => void }) {
+function NewCardModal({ ctx, initialDeckIds, preset, packages, onClose }: {
+  ctx: AppContext; initialDeckIds?: string[]; preset?: NewCardPreset;
+  /** Opened on decks and folders alone, by Home's or a folder's import button
+   *  (showPackageImportModal): laid in `into` (null: the top), the
+   *  file-or-key step the first, with `title` and no ←, nothing having led
+   *  to it. Unset, the package imports are of cards. */
+  packages?: { into: string | null; title: string };
+  onClose: () => void;
+}) {
   // A preset skips the menu entirely: the user did not come here to choose a
   // source, they came to repair one precise reference.
-  const [step, setStep] = useState<Step>(preset?.source ?? 'root');
+  const [step, setStep] = useState<Step>(packages ? 'json' : preset?.source ?? 'root');
+  const first: Step = packages ? 'json' : 'root';
+  const back = (s: Step): Step => (first === 'json' && (s === 'json-file' || s === 'share') ? 'json' : backParent(s));
   // The decks the last confirmed choice named are what the tabs below read;
   // the pins are this zone's stored ones (deckPins.ts, 2026-12-06). The header
   // button that used to set a destination once for the whole modal is gone
@@ -1181,8 +1269,9 @@ function NewCardModal({ ctx, initialDeckIds, preset, onClose }: { ctx: AppContex
    *  Callers fetch BEFORE calling this, and skip it entirely when the fetch came
    *  back empty: choosing a destination for zero cards asks a question whose
    *  answer cannot matter. */
-  const withDeckChoice = (onReady: () => void, onCancel?: () => void): void => {
+  const withDeckChoice = (onReady: () => void, onCancel?: () => void, message?: string): void => {
     showDeckChoiceModal({
+      message,
       pinned: deckPins('newCard'),
       // Opened from a deck view: that deck is the context, so it starts ticked
       // every time — ticked, not pinned, and free to be unticked.
@@ -1206,7 +1295,7 @@ function NewCardModal({ ctx, initialDeckIds, preset, onClose }: { ctx: AppContex
     irishtuneinfo: t('newCard.tabIrishTuneInfo'),
     // Each step after the JSON one is named by the row that led to it: the
     // three of them used to share "Cadence Cards", so the title never moved.
-    json:         t('newCard.tabImportJson'),
+    json:         packages?.title ?? t('newCard.tabImportJson'),
     'json-file':  t('library.export.file'),
     share:        t('newCard.share.label'),
   };
@@ -1237,8 +1326,8 @@ function NewCardModal({ ctx, initialDeckIds, preset, onClose }: { ctx: AppContex
             not in the shared stack: same row, same title, same two buttons. */}
         <div class="flex items-center justify-between gap-2 px-5 py-2.5 min-h-[3.25rem] border-b border-border shrink-0">
           <div class="flex items-center gap-2 min-w-0">
-            {step !== 'root' && (
-              <button class="icon-btn -ml-2 shrink-0" title={t('modal.back')} aria-label={t('modal.back')} onClick={() => setStep(backParent(step))}><ArrowLeftIcon size={16} /></button>
+            {step !== first && (
+              <button class="icon-btn -ml-2 shrink-0" title={t('modal.back')} aria-label={t('modal.back')} onClick={() => setStep(back(step))}><ArrowLeftIcon size={16} /></button>
             )}
             <h2 class={MODAL_TITLE_CLASS}>{TITLES[step]}</h2>
           </div>
@@ -1253,16 +1342,16 @@ function NewCardModal({ ctx, initialDeckIds, preset, onClose }: { ctx: AppContex
           {step === 'import' && <ImportStep navigate={setStep} />}
           {step === 'thesession' && <TheSessionBody ctx={ctx} getTargetDeckIds={() => chosenDeckIdsRef.current} onNavigateToCard={onClose} withDeckChoice={withDeckChoice} initialQuery={preset?.source === 'thesession' ? preset.query : undefined} />}
           {step === 'irishtuneinfo' && <IrishTuneInfoBody ctx={ctx} getTargetDeckIds={() => chosenDeckIdsRef.current} onNavigateToCard={onClose} withDeckChoice={withDeckChoice} initialQuery={preset?.source === 'irishtuneinfo' ? preset.query : undefined} />}
-          {step === 'json' && <JsonStep navigate={setStep} />}
-          {step === 'json-file' && <JsonFileStep getChosenDeckIds={() => chosenDeckIdsRef.current} withDeckChoice={withDeckChoice} />}
-          {step === 'share' && <ShareStep getChosenDeckIds={() => chosenDeckIdsRef.current} withDeckChoice={withDeckChoice} />}
+          {step === 'json' && <JsonStep navigate={setStep} packages={!!packages} />}
+          {step === 'json-file' && <JsonFileStep getChosenDeckIds={() => chosenDeckIdsRef.current} withDeckChoice={withDeckChoice} packages={packages} />}
+          {step === 'share' && <ShareStep getChosenDeckIds={() => chosenDeckIdsRef.current} withDeckChoice={withDeckChoice} packages={packages} />}
         </div>
       </div>
     </div>
   );
 }
 
-export function showNewCardModal(ctx: AppContext, initialDeckIds?: string[], preset?: NewCardPreset): void {
+function mountNewCardModal(render_: (onClose: () => void) => ComponentChild): void {
   const host = document.createElement('div');
   document.body.appendChild(host);
   // Declared like any dialog, though it is not in the shared stack: without
@@ -1271,5 +1360,19 @@ export function showNewCardModal(ctx: AppContext, initialDeckIds?: string[], pre
   let unregister = () => {};
   const close = () => { unregister(); render(null, host); host.remove(); };
   unregister = registerOverlay(close);
-  render(<NewCardModal ctx={ctx} initialDeckIds={initialDeckIds} preset={preset} onClose={close} />, host);
+  render(render_(close), host);
+}
+
+/** Its package imports are of cards (.cdc): a deck or a folder is refused
+ *  there, with where it goes (importPackageParts). */
+export function showNewCardModal(ctx: AppContext, initialDeckIds?: string[], preset?: NewCardPreset): void {
+  mountNewCardModal(close => <NewCardModal ctx={ctx} initialDeckIds={initialDeckIds} preset={preset} onClose={close} />);
+}
+
+/** Home's or a folder's import (2026-12-18, the user): a deck (.cdd) or a
+ *  folder (.cdf) brought in here, `into` null being the top of the library.
+ *  Cards no deck of it names are asked for, as ever; a package of cards alone
+ *  is refused, with where it goes. */
+export function showPackageImportModal(ctx: AppContext, into: string | null, title: string): void {
+  mountNewCardModal(close => <NewCardModal ctx={ctx} packages={{ into, title }} onClose={close} />);
 }

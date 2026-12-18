@@ -96,9 +96,10 @@ describe('analysis CSV export', () => {
   });
 
   it('quotes a tune name containing a comma instead of splitting the row', () => {
-    exportAnalysisCSV(analysis([det({ title: 'Cooley\u2019s, The' })]));
+    // (not "Kesh, The": a title is exported as shown, the article in front)
+    exportAnalysisCSV(analysis([det({ title: 'Jackson\u2019s, Morrison\u2019s' })]));
     const rows = csvRows();
-    expect(rows[1]).toContain('"Cooley\u2019s, The"');
+    expect(rows[1]).toContain('"Jackson\u2019s, Morrison\u2019s"');
     expect(rows[0]!.split(',')).toHaveLength(16);
   });
 

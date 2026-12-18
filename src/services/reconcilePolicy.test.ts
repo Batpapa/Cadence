@@ -111,6 +111,37 @@ describe('decideReconcile — no base at all', () => {
   });
 });
 
+// 2026-12-17: one of this device's uploads landing late, after a newer one —
+// an earlier state of local, kept and pushed again rather than applied.
+describe('decideReconcile — an earlier upload of this device landing late', () => {
+  const KEEP_AND_REPUSH = { action: 'none', adoptVersion: true, repush: true };
+
+  it('nothing edited since → kept and pushed again, not applied (was: local silently taken back)', () => {
+    expect(decideReconcile(base({ driveVersion: '9', driveTs: 900, ownEarlierWrite: true }))).toEqual(KEEP_AND_REPUSH);
+  });
+
+  it('edited since → kept and pushed again, not asked (was: the conflict screen)', () => {
+    expect(decideReconcile(base({ driveVersion: '9', driveTs: 900, editSeq: 5, ownEarlierWrite: true }))).toEqual(KEEP_AND_REPUSH);
+  });
+
+  it('with a base known by its stamp only, the same', () => {
+    expect(decideReconcile(base({ syncedVersion: null, driveTs: 900, ownEarlierWrite: true }))).toEqual(KEEP_AND_REPUSH);
+  });
+
+  it('Drive not moved, or a phantom bump, stay as they were', () => {
+    expect(decideReconcile(base({ ownEarlierWrite: true }))).toEqual({ action: 'none', adoptVersion: false });
+    expect(decideReconcile(base({ driveVersion: '9', driveTs: 1000, ownEarlierWrite: true }))).toEqual({ action: 'none', adoptVersion: true });
+  });
+
+  it('without the proof, an older stamp is still a move to take: a revert', () => {
+    expect(decideReconcile(base({ driveVersion: '9', driveTs: 900 })).action).toBe('apply');
+  });
+
+  it('no base at all: the proof does not stand in for one', () => {
+    expect(decideReconcile(base({ syncedVersion: null, syncedTs: 0, localTs: 5, editSeq: 1, syncedSeq: 0, ownEarlierWrite: true })).action).toBe('conflict');
+  });
+});
+
 describe('decideReconcile — unusable Drive content', () => {
   it('empty husk → none regardless of everything else', () => {
     expect(decideReconcile(base({ hasData: false, driveVersion: '99', editSeq: 9 })).action).toBe('none');

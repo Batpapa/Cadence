@@ -1,0 +1,27 @@
+[package]
+name = "abccontour"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "ABC -> recognition contour for Cadence: a reader derived from abcMIDI's abc2midi 4.84 (sshlien/abcmidi), repeats read as abcjs reads them, and FolkFriend's midi.py quantiser"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# notesOfAbc in the WebAssembly API, for measuring this reader against abcjs (not in vendor/)
+notes = []
+
+[dependencies]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

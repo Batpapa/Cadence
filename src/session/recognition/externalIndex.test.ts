@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { THESESSION_INDEX_DESCRIPTOR, indexedTuneIdOf, tuneLinkOf, type ExternalIndexDescriptor } from './externalIndex';
 import { getSettingAbcMeta, getSettingContour, loadExternalIndex, noteTuneIndexCached, prefixedIndex } from './indexStore';
-import { kvGet } from '../db';
+import { kvDelete, kvGet, kvSet } from '../db';
 
 // ── A downloaded index, whichever it is (2026-12-07) ─────────────────────────
 // TheSession's is one entry among others: what differs is its descriptor.
@@ -29,25 +29,23 @@ function serve(): { calls: string[] } {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('loading a downloaded index', () => {
-  it('keeps TheSession\'s under the key it always had, so that no device downloads it again', async () => {
+  it('keeps it under its own key, ABC apart, and loads it again from there', async () => {
     const { calls } = serve();
-    const loaded = await loadExternalIndex(THESESSION_INDEX_DESCRIPTOR);
-    expect(loaded.indexData.settings['1']!.abc).toBe('');
-    expect(loaded.abcStrings['1']).toBe('|:DFA dAF:|');
-    expect((await kvGet<{ abcStrings: Record<string, string> }>('tuneIndex'))?.abcStrings['7']).toBe('|:dAF DFA:|');
-    // Loaded again: from the copy kept, not downloaded a second time.
-    await loadExternalIndex(THESESSION_INDEX_DESCRIPTOR);
-    expect(calls.filter(u => u === THESESSION_INDEX_DESCRIPTOR.url).length).toBe(1);
-  });
-
-  it('keeps any other under its own key, and says which index it is loading', async () => {
-    serve();
     const other: ExternalIndexDescriptor = { id: 'bede', name: 'Bal (Bédou)', url: 'https://example.org/bede.json' };
     const steps: string[] = [];
-    await loadExternalIndex(other, p => steps.push(`${p.phase}:${'index' in p ? p.index : ''}`));
-    expect(await kvGet('externalIndex:bede')).toBeDefined();
+    const loaded = await loadExternalIndex(other, p => steps.push(`${p.phase}:${'index' in p ? p.index : ''}`));
+    expect(loaded.indexData.settings['1']!.abc).toBe('');
+    expect(loaded.abcStrings['1']).toBe('|:DFA dAF:|');
+    expect((await kvGet<{ abcStrings: Record<string, string> }>('externalIndex:bede'))?.abcStrings['7']).toBe('|:dAF DFA:|');
     expect(steps[0]).toBe('loading:Bal (Bédou)');
     expect(steps).toContain('processing:Bal (Bédou)');
+    // Loaded again: from the copy kept, not downloaded a second time.
+    await loadExternalIndex(other);
+    expect(calls.filter(u => u === other.url).length).toBe(1);
+  });
+
+  it('keeps TheSession\'s, built on the device, under a key of its own, apart from FolkFriend\'s build of before', () => {
+    expect(THESESSION_INDEX_DESCRIPTOR).toMatchObject({ id: 'thesession', build: 'thesession-data', storageKey: 'theSessionIndex', legacyStorageKey: 'tuneIndex' });
   });
 
   it('names every id of the merged index with the index\'s prefix', () => {
@@ -58,15 +56,41 @@ describe('loading a downloaded index', () => {
   });
 });
 
+/** INDEX as a device keeps it: ABC apart. */
+function kept(contours: Record<string, string>): { indexData: typeof INDEX; abcStrings: Record<string, string> } {
+  const copy = structuredClone(INDEX);
+  const abcStrings: Record<string, string> = {};
+  for (const [id, s] of Object.entries(copy.settings)) { abcStrings[id] = s.abc; s.abc = ''; s.contour = contours[id] ?? ''; }
+  return { indexData: copy, abcStrings };
+}
+
 describe('reading a setting off the copy kept', () => {
-  it('finds the ABC and the contour by the merged index\'s id', async () => {
-    serve();
-    await loadExternalIndex(THESESSION_INDEX_DESCRIPTOR);
+  // One test: a page reads an index's ABC once, and keeps it.
+  it('finds the ABC and the contour by the merged index\'s id — off FolkFriend\'s build while it is the only copy', async () => {
+    // a device that has not built TheSession's index yet
+    await kvSet('tuneIndex', kept({ '1': 'abc', '7': 'cba' }));
     noteTuneIndexCached();
     expect(await getSettingAbcMeta('thesession:7')).toMatchObject({ abc: '|:dAF DFA:|', tune_id: 'thesession:1', mode: 'Dmajor' });
     expect(await getSettingAbcMeta('thesession:999')).toBeNull();
     expect(await getSettingAbcMeta('nowhere:7')).toBeNull();
     expect(await getSettingContour('thesession:7')).toBe('cba');
+    // kept as FolkFriend's contours always were: a bare string
+    expect(await kvGet('tuneContour:thesession:7')).toBe('cba');
+  });
+
+  it('reads a contour again from each new build, not from one kept off another', async () => {
+    await kvSet('tuneContour:thesession:1', 'abc');
+    await kvSet('theSessionIndex', kept({ '1': 'built1' }));
+    await kvSet('theSessionIndexMeta', { built: { tunes: 't', aliases: 'a', reader: 1, at: 100 }, nextCheck: 0 });
+    expect(await getSettingContour('thesession:1')).toBe('built1');
+    expect(await kvGet('tuneContour:thesession:1')).toEqual({ contour: 'built1', of: '100' });
+    // the next build
+    await kvSet('theSessionIndex', kept({ '1': 'built2' }));
+    await kvSet('theSessionIndexMeta', { built: { tunes: 't2', aliases: 'a', reader: 1, at: 200 }, nextCheck: 0 });
+    expect(await getSettingContour('thesession:1')).toBe('built2');
+    await kvDelete('theSessionIndex');
+    // kept now: no need of the index
+    expect(await getSettingContour('thesession:1')).toBe('built2');
   });
 });
 

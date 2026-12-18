@@ -1,4 +1,5 @@
 import { t } from '../services/i18nService';
+import { shownIndexName } from '../services/tuneDisplayName';
 import { CARD_INDEX, indexOfId, localIdOf } from './recognition/indexedId';
 import { externalIndexOf } from './recognition/externalIndex';
 
@@ -18,7 +19,9 @@ export function unnamedTuneLabel(tuneId: string): string {
   return t('sessions.indexes.unnamedTune', { index: label, id: localIdOf(tuneId) }).trim();
 }
 
-/** A detection's stored title, or the label above when it has none — the name
- *  for whatever has no lookup of its own (session/ui/tuneNames.ts has one). */
+/** A detection's stored title as it is shown (shownIndexName: stored as the
+ *  index wrote it, "Kesh, The", or in lower case before 2026-12-18), or the
+ *  label above when it has none — the name for whatever has no lookup of its
+ *  own (session/ui/tuneNames.ts has one). */
 export const titleOrUnnamed = (d: { tuneId: string; title?: string }): string =>
-  d.title || unnamedTuneLabel(d.tuneId);
+  d.title ? shownIndexName(d.title) : unnamedTuneLabel(d.tuneId);

@@ -1,0 +1,968 @@
+diff --git a/node_modules/abcjs/src/api/abc_timing_callbacks.js b/node_modules/abcjs/src/api/abc_timing_callbacks.js
+index 0406642..4a49440 100644
+--- a/node_modules/abcjs/src/api/abc_timing_callbacks.js
++++ b/node_modules/abcjs/src/api/abc_timing_callbacks.js
+@@ -326,6 +326,12 @@ var TimingCallbacks = function(target, params) {
+ 			self.reportNext = true;
+ 		}
+ 		requestAnimationFrame(self.doTiming);
++		// [Cadence patch] One jogger at a time: start() and setProgress() each
++		// armed a new one without clearing the one already running, so every
++		// pass round a loop (SynthController.finished -> timer.start(0)) and
++		// every seek left one more chain calling doTiming every 60 ms, for as
++		// long as the score stayed open.
++		clearTimeout(self.joggerTimer);
+ 		self.joggerTimer = setTimeout(self.animationJogger, JOGGING_INTERVAL);
+ 	};
+ 	self.pause = function() {
+@@ -414,6 +420,7 @@ var TimingCallbacks = function(target, params) {
+ 		if (self.lineEndCallback)
+ 			self.lineEndCallback(self.lineEndTimings[self.currentLine], self.noteTimings[self.currentEvent], { line: self.currentLine, endTimings: self.lineEndTimings });
+ 
++		clearTimeout(self.joggerTimer); // [Cadence patch] see start()
+ 		self.joggerTimer = setTimeout(self.animationJogger, JOGGING_INTERVAL);
+ 	};
+ };
+diff --git a/node_modules/abcjs/src/data/abc_tune.js b/node_modules/abcjs/src/data/abc_tune.js
+index 4e830f0..aadb3af 100644
+--- a/node_modules/abcjs/src/data/abc_tune.js
++++ b/node_modules/abcjs/src/data/abc_tune.js
+@@ -4,6 +4,7 @@ var parseCommon = require('../parse/abc_common');
+ var spacing = require('../write/helpers/spacing');
+ var sequence = require('../synth/abc_midi_sequencer');
+ var flatten = require('../synth/abc_midi_flattener');
++var Repeats = require('../synth/repeats'); // [Cadence patch] see repairedBarTypes
+ var delineTune = require("./deline-tune");
+ 
+ /**
+@@ -452,7 +453,10 @@ var Tune = function() {
+ 			var voiceTimeMilliseconds = Math.round(voiceTime * 1000);
+ 			var startingRepeatElem = 0;
+ 			var endingRepeatElem = -1;
++			var repeatOpen = true; // [Cadence patch] see below
++			var endingsChain = false; // [Cadence patch] going round a repeat's 2nd, 3rd... ending
+ 			var elements = voices[v];
++			var repaired = repairedBarTypes(elements); // [Cadence patch]
+ 			var bpm = startingBpm;
+ 			timeDivider = this.getBeatLength() * bpm / 60;
+ 			var tempoDone = -1;
+@@ -473,10 +477,39 @@ var Tune = function() {
+ 					lastHash = "event" + voiceTimeMilliseconds;
+ 				voiceTimeMilliseconds = Math.round(voiceTime * 1000);
+ 				if (element.type === 'bar') {
+-					var barType = element.abcelem.type;
+-					var endRepeat = (barType === "bar_right_repeat" || barType === "bar_dbl_repeat");
++					var barType = repaired.types[elem] || element.abcelem.type; // [Cadence patch] see repairedBarTypes
++					var endRepeat = (barType === "bar_right_repeat" || barType === "bar_dbl_repeat" || elem === repaired.impliedEnd);
+ 					var startEnding = (element.abcelem.startEnding === '1');
+ 					var startRepeat = (barType === "bar_left_repeat" || barType === "bar_dbl_repeat" || barType === "bar_right_repeat");
++					// [Cadence patch] A part whose |: was left out starts at the last || (or |] or [|) after
++					// the previous :| — the same rule as synth/repeats.js addImplicitStarts, so the
++					// cursor and the sound go round the repeats in the same order.
++					if (!repeatOpen && (barType === "bar_thin_thin" || barType === "bar_thin_thick" || barType === "bar_thick_thin"))
++						startRepeat = true;
++					if (barType === "bar_left_repeat" || barType === "bar_dbl_repeat")
++						repeatOpen = true;
++					else if (barType === "bar_right_repeat")
++						repeatOpen = false;
++					// [Cadence patch] The endings of one repeat, as the sound plays them
++					// (synth/repeats.js): each :| that opens the next ending goes back to the
++					// same start and comes back at the same 1st ending ("|:C D|1 E:|2 F:|3 G||":
++					// C D E C D F C D G — the cursor went back to the :|2 and played F again).
++					// A :| that opens no ending after them goes round the start once more when
++					// music follows ("|:C D|1 E:|2 F:| G A": C D E C D F C D G A), and at the end
++					// of the tune only closes the last one.
++					var opensEnding = !!element.abcelem.startEnding;
++					if (endingsChain) {
++						if (endRepeat && !opensEnding && elem > repaired.lastNote) {
++							if (elem > 0 && lastHash)
++								eventHash[lastHash].endX = element.x;
++							endRepeat = false;
++							endingsChain = false;
++							endingRepeatElem = -1;
++						} else if (startRepeat && !endRepeat) {
++							endingsChain = false; // a new part
++							endingRepeatElem = -1;
++						}
++					}
+ 					if (endRepeat) {
+ 						// Force the end of the previous note to the position of the measure - the cursor won't go past the end repeat
+ 						if (elem > 0) {
+@@ -505,14 +538,38 @@ var Tune = function() {
+ 						if (eventHash["event" + lastVoiceTimeMilliseconds]) // This won't exist if it is the beginning of the next line. That's ok because we will just count the end of the last line as the end.
+ 							eventHash["event" + lastVoiceTimeMilliseconds].endX = elements[endingRepeatElem].elem.x;
+ 						nextIsBar = true;
+-						endingRepeatElem = -1;
++						// [Cadence patch] see endingsChain
++						endingsChain = opensEnding && endingRepeatElem < elem;
++						if (!endingsChain)
++							endingRepeatElem = -1;
+ 					}
+-					if (startEnding)
++					if (startEnding) {
+ 						endingRepeatElem = elem;
+-					if (startRepeat)
++						endingsChain = false; // [Cadence patch]
++					}
++					if (startRepeat && !endingsChain) // [Cadence patch] an ending's :| keeps the start
+ 						startingRepeatElem = elem;
+ 				}
+ 			}
++			// [Cadence patch] A repaired |: whose section goes to the end of a voice that has no bar
++			// line there: gone round again as if a :| followed the last element.
++			if (repaired.virtualEnd) {
++				var repeatEnd = endingRepeatElem > startingRepeatElem ? endingRepeatElem : elements.length;
++				tempoDone = -1;
++				for (var el3 = startingRepeatElem; el3 < repeatEnd; el3++) {
++					thisMeasure = elements[el3].measureNumber;
++					if (tempoDone !== thisMeasure && this.tempoLocations[thisMeasure]) {
++						bpm = this.tempoLocations[thisMeasure];
++						timeDivider = warp * this.getBeatLength() * bpm / 60;
++						tempoDone = thisMeasure;
++					}
++					ret = this.addElementToEvents(eventHash, elements[el3].elem, voiceTimeMilliseconds, elements[el3].top, elements[el3].height, elements[el3].line, elements[el3].measureNumber, timeDivider, isTiedState, nextIsBar);
++					isTiedState = ret.isTiedState;
++					nextIsBar = ret.nextIsBar;
++					voiceTime += ret.duration;
++					voiceTimeMilliseconds = Math.round(voiceTime * 1000);
++				}
++			}
+ 			maxVoiceTimeMilliseconds = Math.max(maxVoiceTimeMilliseconds, voiceTimeMilliseconds)
+ 		}
+ 		// now we have all the events, but if there are multiple voices then there may be events out of order or duplicated, so normalize it.
+@@ -532,6 +589,69 @@ var Tune = function() {
+ 		}
+ 	};
+ 
++	// [Cadence patch] The bar types the cursor goes round the repeats with: an unclosed |:
++	// repaired as the sound repairs it (synth/repeats.js repairOpenRepeats, the same function on
++	// the same bars), so that they go round the same way. types: element index -> the bar type it
++	// now has, for the repaired ones; virtualEnd: a :| after the last element; lastNote: the
++	// element of the last note.
++	var REPAIRED_BAR_TYPE = { start: "bar_left_repeat", end: "bar_right_repeat", dbl: "bar_dbl_repeat" };
++	function repairedBarTypes(elements) {
++		var bars = [];
++		var at = [];
++		for (var i = 0; i < elements.length; i++) {
++			var el = elements[i].elem;
++			if (el.type === 'bar' && el.abcelem) {
++				bars.push({ kind: Repeats.barKind(el.abcelem.type), ending: !!el.abcelem.startEnding });
++				at.push(i);
++			}
++		}
++		var virtualEnd = Repeats.repairOpenRepeats(bars, function (a, b) {
++			var to = b < bars.length ? at[b] : elements.length;
++			for (var k = at[a] + 1; k < to; k++) {
++				var abcelem = elements[k].elem.abcelem;
++				// the notes and rests the sound has (a spacer is not one: abc_midi_sequencer.js)
++				if (abcelem && abcelem.el_type === 'note' && !(abcelem.rest && abcelem.rest.type === 'spacer'))
++					return true;
++			}
++			return false;
++		});
++		var types = {};
++		for (var j = 0; j < bars.length; j++) {
++			if (bars[j].kind !== Repeats.barKind(elements[at[j]].elem.abcelem.type))
++				types[at[j]] = REPAIRED_BAR_TYPE[bars[j].kind];
++		}
++		var lastNote = -1;
++		for (var n = elements.length - 1; n >= 0 && lastNote < 0; n--) {
++			var noteElem = elements[n].elem.abcelem;
++			if (noteElem && noteElem.el_type === 'note')
++				lastNote = n;
++		}
++		return { types: types, virtualEnd: virtualEnd, impliedEnd: impliedEnd(elements, bars, at), lastNote: lastNote };
++	}
++
++	// [Cadence patch] A 1st and a 2nd ending with no :| between them, the last repeat marks of
++	// the voice ("C D |1 E F |2 G A ||"): the sound goes round before the 2nd (synth/repeats.js
++	// resolveRepeats: C D E F C D G A), the cursor went straight on. The element of the bar that
++	// opens that 2nd ending, to go round there as at a :|, or -1.
++	function impliedEnd(elements, bars, at) {
++		var last = -1;
++		for (var b = bars.length - 1; b >= 0 && last < 0; b--) {
++			if (bars[b].ending)
++				last = b;
++			else if (bars[b].kind !== "thin" && bars[b].kind !== "section")
++				return -1; // a repeat bar after the last ending
++		}
++		if (last < 0 || bars[last].kind !== "thin" && bars[last].kind !== "section" || elements[at[last]].elem.abcelem.startEnding === '1')
++			return -1;
++		for (var p = last - 1; p >= 0; p--) {
++			if (bars[p].kind !== "thin" && bars[p].kind !== "section")
++				return -1; // closed by a :| (or opened by a |:) since
++			if (bars[p].ending)
++				return elements[at[p]].elem.abcelem.startEnding === '1' ? at[last] : -1;
++		}
++		return -1;
++	}
++
+ 	function skipTies(elements, index) {
+ 		while (index < elements.length && elements[index].left === null)
+ 			index++;
+diff --git a/node_modules/abcjs/src/data/deline-tune.js b/node_modules/abcjs/src/data/deline-tune.js
+index 12994dc..7dd4d71 100644
+--- a/node_modules/abcjs/src/data/deline-tune.js
++++ b/node_modules/abcjs/src/data/deline-tune.js
+@@ -20,13 +20,15 @@ function delineTune(inputLines, options) {
+ 					var inputStaff = inputLine.staff[s];
+ 					var outputStaff = outputLine.staff[s];
+ 					if (inputStaff) {
+-						if (!objEqual(inputStaff.meter, currentMeter[s])) {
++						if (!meterEqual(inputStaff.meter, currentMeter[s])) {
+ 							// The meter changed for this line, otherwise it wouldn't have been set
+ 							addMeterToVoices(inputStaff.meter, inputStaff.voices)
+ 							currentMeter[s] = inputStaff.meter;
+ 							delete inputStaff.meter;
+ 						}
+-						if (!objEqual(inputStaff.key, currentKey[s])) {
++						// Cadence patch: compared as the signature drawn, and after the
++						// key changes already written inline in the lines before.
++						if (!keyEqual(inputStaff.key, currentKey[s])) {
+ 							addKeyToVoices(inputStaff.key, inputStaff.voices);
+ 							currentKey[s] = inputStaff.key;
+ 							delete inputStaff.key;
+@@ -69,12 +71,14 @@ function delineTune(inputLines, options) {
+ 							if (inputVoice)
+ 								outputStaff.voices[v] = outputVoice.concat(inputVoice)
+ 						}
++						currentKey[s] = lastInline(inputStaff.voices, 'key', currentKey[s]);
++						currentMeter[s] = lastInline(inputStaff.voices, 'meter', currentMeter[s]);
+ 					}
+ 				}
+ 			} else {
+ 				for (var ii = 0; ii < inputLine.staff.length; ii++) {
+-					currentKey[ii] = inputLine.staff[ii].key;
+-					currentMeter[ii] = inputLine.staff[ii].meter;
++					currentKey[ii] = lastInline(inputLine.staff[ii].voices, 'key', inputLine.staff[ii].key);
++					currentMeter[ii] = lastInline(inputLine.staff[ii].voices, 'meter', inputLine.staff[ii].meter);
+ 					currentClef[ii] = inputLine.staff[ii].clef;
+ 				}
+ 				// copy this because we are going to change it and we don't want to change the original.
+@@ -124,6 +128,7 @@ function replacer(key, value) {
+ }
+ 
+ function addMeterToVoices(meter, voices) {
++	meter = Object.assign({}, meter); // Cadence patch: never mark the staff's own object
+ 	meter.el_type = "meter";
+ 	meter.startChar = -1;
+ 	meter.endChar = -1;
+@@ -133,6 +138,7 @@ function addMeterToVoices(meter, voices) {
+ }
+ 
+ function addKeyToVoices(key, voices) {
++	key = Object.assign({}, key); // Cadence patch: never mark the staff's own object
+ 	key.el_type = "key";
+ 	key.startChar = -1;
+ 	key.endChar = -1;
+@@ -160,6 +166,43 @@ function addFontToVoices(font, voices, type) {
+ 	}
+ }
+ 
++// Cadence patch. The key of a line as the stave draws it: its sharps and flats.
++// The naturals that cancel the key before are drawn once, where the key
++// changes; the line after it does not change the key again. Nor do the
++// element fields an inline key carries (el_type, startChar...).
++function keySignature(key) {
++	if (!key || !key.accidentals) return '';
++	return key.accidentals.filter(function (a) { return a.acc !== 'natural'; })
++		.map(function (a) { return a.acc + String(a.note).toLowerCase(); }).sort().join(',');
++}
++
++function keyEqual(input, output) {
++	if (!input)
++		return true; // the default is whatever the old output is.
++	return keySignature(input) === keySignature(output);
++}
++
++// Cadence patch. A meter as drawn, whether a line's own or written inline.
++function meterEqual(input, output) {
++	if (!input)
++		return true; // the default is whatever the old output is.
++	if (!output)
++		return false;
++	return JSON.stringify({ type: input.type, value: input.value }) === JSON.stringify({ type: output.type, value: output.value });
++}
++
++// Cadence patch. The key or meter in force at the end of these voices: the
++// last one written inline, else the one they started with.
++function lastInline(voices, type, current) {
++	for (var v = 0; v < voices.length; v++) {
++		for (var e = 0; e < voices[v].length; e++) {
++			if (voices[v][e].el_type === type)
++				current = voices[v][e];
++		}
++	}
++	return current;
++}
++
+ function objEqual(input, output) {
+ 	if (!input)
+ 		return true; // the default is whatever the old output is.
+diff --git a/node_modules/abcjs/src/parse/wrap_lines.js b/node_modules/abcjs/src/parse/wrap_lines.js
+index ea47397..4135bce 100644
+--- a/node_modules/abcjs/src/parse/wrap_lines.js
++++ b/node_modules/abcjs/src/parse/wrap_lines.js
+@@ -58,6 +58,9 @@ function addLineBreaks(lines, linesBreakElements, barNumbers) {
+ 			if (lastStem[action.staff*10+action.voice])
+ 				outputLines[action.line].staff[action.staff].voices[action.voice].unshift({el_type: "stem", direction: lastStem[action.staff*10+action.voice].direction})
+ 			var currVoice = outputLines[action.line].staff[action.staff].voices[action.voice];
++			// Cadence patch: a key change that now opens the line is the line's key,
++			// not a second signature drawn after the one at the start of the stave.
++			markOpeningKeys(currVoice, outputLines[action.line].staff[action.staff]);
+ 			for (var kk = currVoice.length-1; kk >= 0; kk--) {
+ 				if (currVoice[kk].el_type === "key") {
+ 					lastKeySig[action.staff] = {
+@@ -104,6 +107,30 @@ function addLineBreaks(lines, linesBreakElements, barNumbers) {
+ }
+ 
+ 
++// Cadence patch. The key elements before the first note or bar line of a line
++// give it its key: the last of them, without the naturals that cancel the key
++// before (the same rule as lastKeySig). They stay in the voice, marked, and are
++// not drawn: the synth reads the key from them, the key at the start of a line
++// only on the first line (abc_midi_sequencer.js).
++function markOpeningKeys(voice, staff) {
++	var key = null;
++	for (var i = 0; i < voice.length; i++) {
++		var el = voice[i];
++		if (el.el_type === 'note' || el.el_type === 'bar') break;
++		if (el.el_type === 'key') {
++			key = el;
++			voice[i] = Object.assign({}, el, { openingKey: true });
++		}
++	}
++	if (!key) return;
++	staff.key = {
++		root: key.root,
++		acc: key.acc,
++		mode: key.mode,
++		accidentals: key.accidentals.filter(function (acc) { return acc.acc !== 'natural' })
++	};
++}
++
+ function findLineBreaks(lines, lineBreakArray) {
+ 	// lineBreakArray is an array of all of the sections of the tune - often there will just be one
+ 	// section unless there is a subtitle or other non-music lines. Each of the elements of
+diff --git a/node_modules/abcjs/src/synth/abc_midi_flattener.js b/node_modules/abcjs/src/synth/abc_midi_flattener.js
+index 3001394..2649e39 100644
+--- a/node_modules/abcjs/src/synth/abc_midi_flattener.js
++++ b/node_modules/abcjs/src/synth/abc_midi_flattener.js
+@@ -48,6 +48,7 @@ var pitchesToPerc = require('./pitches-to-perc');
+ 
+ 	var pickupLength = 0;
+ 	var percmap;
++	var ornamentsPlain = false; // [Cadence patch] see findNoteModifications
+ 
+ 	// The gaps per beat. The first two are in seconds, the third is in fraction of a duration.
+ 	var normalBreakBetweenNotes = 0; //0.000520833333325*1.5; // for articulation (matches muse score value)
+@@ -57,6 +58,7 @@ var pitchesToPerc = require('./pitches-to-perc');
+ 	flatten = function(voices, options, percmap_, midiOptions) {
+ 		if (!options) options = {};
+ 		if (!midiOptions) midiOptions = {};
++		ornamentsPlain = options.ornaments === 'plain'; // [Cadence patch] see findNoteModifications
+ 		barAccidentals = [];
+ 		accidentals = [0,0,0,0,0,0,0];
+ 		bagpipes = false;
+@@ -191,6 +193,9 @@ var pitchesToPerc = require('./pitches-to-perc');
+ 					case "gchordOn":
+ 						chordTrack.gChordOn(element)
+ 						break;
++					case "part":
++						chordTrack.partStart(element)
++						break;
+ 					case "beat":
+ 						stressBeat1 = element.beats[0];
+ 						stressBeatDown = element.beats[1];
+@@ -265,6 +270,7 @@ var pitchesToPerc = require('./pitches-to-perc');
+ 		for (var i = 0; i < voices.length; i++) {
+ 			var voice = voices[i];
+ 			var ties = {};
++			var lastNote = -1; // [Cadence patch] the last note element, for the ties
+ 			var startingTempo = options.qpm;
+ 			var timeCounter = 0;
+ 			var tempoMultiplier = 1;
+@@ -284,6 +290,19 @@ var pitchesToPerc = require('./pitches-to-perc');
+ 				var thisDuration = element.duration ? element.duration : 0;
+ 				timeCounter += Math.round(thisDuration*tempoMultiplier*1000000); // To compensate for JS rounding problems, do all intermediate calcs on integers.
+ 
++				// [Cadence patch] A tie only goes to the next note (or rest, or chord). One whose next
++				// note has no note of its pitch — a slur written as a tie, "(3d-e-f", "D2- E2" — stayed
++				// waiting here, and the next note of that pitch, bars further on, was added to it.
++				if (element.el_type === 'note') {
++					for (var tiedPitch in ties) {
++						if (ties.hasOwnProperty(tiedPitch) && ties[tiedPitch].last !== lastNote) {
++							delete voice[ties[tiedPitch].el].pitches[ties[tiedPitch].pitch].startTie;
++							delete ties[tiedPitch];
++						}
++					}
++					lastNote = j;
++				}
++
+ 				// If there are pitches then put the duration in the pitch object and if there are ties then change the duration of the first note in the tie.
+ 				if (element.pitches) {
+ 					for (var k = 0; k < element.pitches.length; k++) {
+@@ -293,13 +312,17 @@ var pitchesToPerc = require('./pitches-to-perc');
+ 							if (pitch.startTie) {
+ 								//console.log(element)
+ 								if (ties[pitch.pitch] === undefined) // We might have three notes tied together - if so just add this duration.
+-									ties[pitch.pitch] = {el: j, pitch: k};
++									ties[pitch.pitch] = {el: j, pitch: k, last: j};
+ 								else {
+ 									voice[ties[pitch.pitch].el].pitches[ties[pitch.pitch].pitch].duration += pitch.duration;
++									ties[pitch.pitch].last = j; // [Cadence patch] see above
+ 									element.pitches[k] = null;
+ 								}
+ 								//console.log(">>> START", JSON.stringify(ties));
+-							} else if (pitch.endTie) {
++							} else if (pitch.endTie || ties[pitch.pitch] !== undefined) {
++								// [Cadence patch] The note a tie goes to is the next one PLAYED: past a
++								// repeat or an ending bar ("A2-:|", "B2-:|2"), the note the repeat goes back
++								// to, which the parser did not mark (it marks the next note written).
+ 								//console.log(element)
+ 								var tie = ties[pitch.pitch];
+ 								//console.log(">>> END", pitch.pitch, tie, JSON.stringify(ties));
+@@ -391,6 +414,19 @@ var pitchesToPerc = require('./pitches-to-perc');
+ 	}
+ 
+ 
++	// [Cadence patch] The decorations abcjs plays as notes of their own (doModifiedNotes), each with
++	// the modification it gets: abcjs's own chain of tests, as a table.
++	var ORNAMENT_MODIFICATIONS = {
++		trill: "trill",
++		lowermordent: "lowermordent",
++		uppermordent: "pralltriller",
++		mordent: "mordent",
++		turn: "turn",
++		roll: "roll",
++		pralltriller: "pralltriller",
++		trillh: "trillh"
++	};
++
+ 	function findNoteModifications(elem, velocity) {
+ 		var ret = { };
+ 		if (elem.decoration) {
+@@ -401,22 +437,12 @@ var pitchesToPerc = require('./pitches-to-perc');
+ 					ret.thisBreakBetweenNotes = 'tenuto';
+ 				else if (elem.decoration[d] === 'accent')
+ 					ret.velocity = Math.min(127, velocity * 1.5);
+-				else if (elem.decoration[d] === 'trill')
+-					ret.noteModification = "trill";
+-				else if (elem.decoration[d] === 'lowermordent')
+-					ret.noteModification = "lowermordent";
+-				else if (elem.decoration[d] === 'uppermordent')
+-					ret.noteModification = "pralltriller";
+-				else if (elem.decoration[d] === 'mordent')
+-					ret.noteModification = "mordent";
+-				else if (elem.decoration[d] === 'turn')
+-					ret.noteModification = "turn";
+-				else if (elem.decoration[d] === 'roll')
+-					ret.noteModification = "roll";
+-				else if (elem.decoration[d] === 'pralltriller')
+-					ret.noteModification = "pralltriller";
+-				else if (elem.decoration[d] === 'trillh') 
+-					ret.noteModification = "trillh";
++				// [Cadence patch] The ornaments are a choice: played as abcjs plays them (the
++				// default), or with options.ornaments === 'plain' as the plain note at its length, the
++				// way Cadence's ABC reader reads them for the recognition index (abccontour, the same
++				// option; decided 2026-12-18: the index plain, the playback played).
++				else if (!ornamentsPlain && ORNAMENT_MODIFICATIONS.hasOwnProperty(elem.decoration[d]))
++					ret.noteModification = ORNAMENT_MODIFICATIONS[elem.decoration[d]];
+ 			}
+ 		}
+ 		return ret;
+@@ -565,7 +591,11 @@ var pitchesToPerc = require('./pitches-to-perc');
+ 				ePitches = chordTrack.setRhythmHead(true, elem)
+ 			}
+ 
+-			if (elem.elem)
++			// [Cadence patch] Not emptied by a pass where the note only goes on sounding (the end of a
++			// tie): a note that a tie reaches the second time round only (a tie into the note a
++			// repeat goes back to, "A2-:|") kept no pitch for the cursor's events — the pass that
++			// writes last wins.
++			if (elem.elem && (!elem.elem.midiPitches || ePitches.some(function (pitch) { return pitch; })))
+ 				elem.elem.midiPitches = [];
+ 			for (var i=0; i<ePitches.length; i++) {
+ 				//here we can set the volume for each note in a chord, if specified
+diff --git a/node_modules/abcjs/src/synth/abc_midi_sequencer.js b/node_modules/abcjs/src/synth/abc_midi_sequencer.js
+index 2996763..41fc4d2 100644
+--- a/node_modules/abcjs/src/synth/abc_midi_sequencer.js
++++ b/node_modules/abcjs/src/synth/abc_midi_sequencer.js
+@@ -144,6 +144,7 @@ var Repeats = require("./repeats");
+ 		tempoChanges["0"] = { el_type: 'tempo', qpm: qpm, timing: 0 };
+ 		var currentVolume;
+ 		var repeats = []
++		var notesSinceBar = [] // [Cadence patch] noteEventsInBar of each voice, between its lines
+ 		var startingDrumSet = false;
+ 		var lines = abctune.lines; //abctune.deline(); TODO-PER: can switch to this, then simplify the loops below.
+ 		for (var i = 0; i < lines.length; i++) {
+@@ -216,7 +217,11 @@ var Repeats = require("./repeats");
+ 							voices[voiceNumber].push({ el_type: 'bar' });
+ 							voices[voiceNumber].push({el_type: 'drum', params: {pattern: "", on: false }});
+ 						}
+-						var noteEventsInBar = 0;
++						// [Cadence patch] Counted per voice across the lines, not from 0 at each line: a line
++						// that ends without a bar line then a line that opens with one ("C D E F" then
++						// "|: G A :|") lost that bar, and the |: was taken at the last note before it,
++						// played again at each repeat (C D E F F G A F G A).
++						var noteEventsInBar = notesSinceBar[voiceNumber] || 0;
+ 						var tripletMultiplier = 0;
+ 						var tripletDurationTotal = 0; // try to mitigate the js rounding problems.
+ 						var tripletDurationCount = 0;
+@@ -328,6 +333,8 @@ var Repeats = require("./repeats");
+ 									break;
+ 								case 'part':
+ 									// TODO-PER: If there is a part section in the header, then this should probably affect the repeats.
++									// Cadence patch: passed on, for the chord track (chord-track.js, partStart).
++									voices[voiceNumber].push({ el_type: 'part' });
+ 									break;
+ 								case 'stem':
+ 								case 'scale':
+@@ -412,6 +419,7 @@ var Repeats = require("./repeats");
+ 									console.log("MIDI: element type " + elem.el_type + " not handled.");
+ 							}
+ 						}
++						notesSinceBar[voiceNumber] = noteEventsInBar; // [Cadence patch] see above
+ 						voiceNumber++;
+ 						if (!durationCounter[voiceNumber])
+ 							durationCounter[voiceNumber] = 0;
+diff --git a/node_modules/abcjs/src/synth/chord-track.js b/node_modules/abcjs/src/synth/chord-track.js
+index 4955df5..49f88e6 100644
+--- a/node_modules/abcjs/src/synth/chord-track.js
++++ b/node_modules/abcjs/src/synth/chord-track.js
+@@ -91,6 +91,17 @@ ChordTrack.prototype.barEnd = function (element) {
+ 	this.chordLastBar = this.lastChord;
+ };
+ 
++// Cadence patch. A part does not go on with the chord the part before it ended
++// on: until a chord of its own, it has none. A set fused into one tune labels
++// each tune with [P:], and a tune without chords played under the last chord
++// of the tune before it — an A minor under a reel in D (2026-12-17).
++ChordTrack.prototype.partStart = function (element) {
++	if (this.chordTrackFinished || this.chordTrack.length === 0)
++		return; // no chord yet: nothing to stop
++	this.lastChord = { chick: [] };
++	this.currentChords.push({ chord: this.lastChord, beat: calcBeat(this.lastBarTime, timeToRealTime(element.time)), start: timeToRealTime(element.time) });
++};
++
+ ChordTrack.prototype.gChordOn = function (element) {
+ 	if (!this.chordsOff)
+ 		this.gChordTacet = element.tacet;
+diff --git a/node_modules/abcjs/src/synth/repeats.js b/node_modules/abcjs/src/synth/repeats.js
+index 0bf99b5..8b3d4ec 100644
+--- a/node_modules/abcjs/src/synth/repeats.js
++++ b/node_modules/abcjs/src/synth/repeats.js
+@@ -2,13 +2,24 @@ const parseCommon = require("../parse/abc_common");
+ 
+ function Repeats(voice) {
+ 	this.sections = [{type: 'startRepeat', index: -1}]
++	// [Cadence patch] Where a section whose |: was left out may start: see addImplicitStarts.
++	this.implicitStarts = []
++	var repeatOpen = true // The tune itself opens a repeat; :| closes it, |: opens one again.
++	// [Cadence patch] The bars as written, read only at the end (resolveRepeats): an unclosed |:
++	// is repaired from what comes after it (repairOpenRepeats).
++	var bars = []
+ 
+ 	this.addBar = function(elem) {
++		bars.push({index: voice.length - 1, kind: barKind(elem.type), ending: !!elem.startEnding, startEnding: elem.startEnding})
++	}
++
++	this.addSections = function(bar) {
+ 		// Record the "interesting" parts for analysis at the end.
+-		var thisIndex = voice.length - 1
+-		var isStartRepeat = elem.type === "bar_left_repeat" || elem.type === "bar_dbl_repeat"
+-		var isEndRepeat = elem.type === "bar_right_repeat" || elem.type === "bar_dbl_repeat"
+-		var startEnding = elem.startEnding ? startEndingNumbers(elem.startEnding) : undefined
++		var thisIndex = bar.index
++		var isStartRepeat = bar.kind === "start" || bar.kind === "dbl"
++		var isEndRepeat = bar.kind === "end" || bar.kind === "dbl"
++		var isSectionEnd = bar.kind === "section"
++		var startEnding = bar.startEnding ? startEndingNumbers(bar.startEnding) : undefined
+ 		if (isEndRepeat) {
+ 			// If there are two endRepeats in a row, that is a notation error, but we'll recover by pretending there was a startRepeat right before it.
+ 			if (this.sections.length > 0 && this.sections[this.sections.length-1].type === 'endRepeat')
+@@ -19,19 +30,100 @@ function Repeats(voice) {
+ 			this.sections.push({type:"startEnding", index: thisIndex, endings: startEnding})
+ 		if (isStartRepeat)
+ 			this.sections.push({type:"startRepeat", index: thisIndex})
++		if (isEndRepeat && !isStartRepeat) {
++			repeatOpen = false
++			this.implicitStarts.push({index: thisIndex, after: "endRepeat"})
++		} else if (isStartRepeat)
++			repeatOpen = true
++		else if (isSectionEnd && !repeatOpen)
++			this.implicitStarts.push({index: thisIndex, after: "sectionEnd"})
++	}
++
++	// [Cadence patch] A part that ends with :| (or with its own 1st and 2nd
++	// endings) but never opened with |: — "|: A |1 :|2 || B |1 :|2 ||", as
++	// TheSession is full of. Without this, B's endings were taken as more
++	// endings of A's repeat and B itself was never played. The part starts at
++	// the last || (or |] or [|) since the previous :|, or failing one, right
++	// after that :| — the place the timing callbacks (abc_tune.js setupEvents,
++	// patched to match) already sent the cursor.
++	//
++	// A start after a :| is only taken for a new set of endings: followed by
++	// another :|, it is the 2nd of three endings ("|1 :|2 :|3"), which already
++	// played right.
++	this.addImplicitStarts = function() {
++		if (this.implicitStarts.length === 0)
++			return
++		var merged = []
++		var s = 0
++		for (var i = 0; i < this.implicitStarts.length; i++) {
++			var imp = this.implicitStarts[i]
++			while (s < this.sections.length && this.sections[s].index <= imp.index)
++				merged.push(this.sections[s++])
++			merged.push({type: "implicitStart", index: imp.index, after: imp.after})
++		}
++		while (s < this.sections.length)
++			merged.push(this.sections[s++])
++
++		var out = []
++		var lastStart = -1
++		for (var j = 0; j < merged.length; j++) {
++			var section = merged[j]
++			if (section.type !== "implicitStart") {
++				if (section.type === "startRepeat")
++					lastStart = Math.max(lastStart, section.index)
++				out.push(section)
++				continue
++			}
++			var next = null
++			for (var k = j + 1; k < merged.length && !next; k++) {
++				if (merged[k].type === "implicitStart")
++					break // a later candidate is nearer to the part it would start
++				next = merged[k]
++			}
++			if (!next || section.index <= lastStart)
++				continue
++			var opens = section.after === "sectionEnd" ?
++				(next.type === "endRepeat" || next.type === "startEnding") :
++				next.type === "startEnding"
++			if (opens) {
++				out.push({type: "startRepeat", index: section.index})
++				lastStart = section.index
++			}
++		}
++		this.sections = out
+ 	}
+ 
+ 	this.resolveRepeats = function() {
++		var lastElement = voice.length-1
++		// [Cadence patch] see repairOpenRepeats
++		var virtualEnd = repairOpenRepeats(bars, function (a, b) {
++			var to = b < bars.length ? bars[b].index : voice.length
++			for (var i = bars[a].index + 1; i < to; i++) {
++				if (voice[i].el_type === 'note')
++					return true
++			}
++			return false
++		})
++		for (var b = 0; b < bars.length; b++)
++			this.addSections(bars[b])
++		if (virtualEnd)
++			this.addSections({index: lastElement, kind: "end"})
++		this.addImplicitStarts()
+ 		// this.sections contain all the interesting bars - start and end repeats.
+ 		var e
+ 
+ 		// There may be one last set of events after the last interesting bar, so capture that now.
++		// [Cadence patch] Two abcjs bugs fixed here. One element after the last interesting bar is
++		// enough: it asked for two, and a single note written after the last :| was never played
++		// ("|: C D :| E"). And after endings with no :| ("C D |1 E F |2 G A ||"), the last set
++		// starts AT the bar of the last ending, not on its first note: the ending still open
++		// before it is closed at that index, inclusive (duplicateSpan), and took the note with it
++		// (C D E F G C D G A). The last ending is then empty, and its music is played by this set.
+ 		var lastSection = this.sections[this.sections.length-1]
+-		var lastElement = voice.length-1
+ 		if (lastSection.type === 'startRepeat')
+ 			lastSection.end = lastElement
+-		else if (lastSection.index+1 < lastElement)
+-			this.sections.push({type: "startRepeat", index: lastSection.index+1})
++		else if (lastSection.index < lastElement)
++			this.sections.push({type: "startRepeat", index: lastSection.type === 'startEnding' ? lastSection.index : lastSection.index+1})
+ 
+ 		// console.log(voice.map((el,index) => {
+ 		// 	return JSON.stringify({i: index, t: el.el_type, p: el.pitches ? el.pitches[0].name: undefined})
+@@ -48,6 +140,8 @@ function Repeats(voice) {
+ 		// common section followed by each ending in turn. If the last item in "endings" is -1, then
+ 		// the common section should be copied one more time but there isn't a corresponding ending for it.
+ 		var repeatInstructions = [] // { common: { start: number, end: number }, endings: Array<{start:number, end:number> }
++		// [Cadence patch] An end not yet set is undefined: tested as such below, where abcjs tested
++		// !end and took a section ending at element 0 for one not closed.
+ 		var currentRepeat = null
+ 		for (var i = 0; i < this.sections.length; i++) {
+ 			var section = this.sections[i]
+@@ -55,11 +149,11 @@ function Repeats(voice) {
+ 			switch (section.type) {
+ 				case "startRepeat":
+ 					if (currentRepeat) {
+-						if (!currentRepeat.common.end)
++						if (currentRepeat.common.end === undefined)
+ 							currentRepeat.common.end = section.index
+ 						if (currentRepeat.endings) {
+ 							for (e = 0; e < currentRepeat.endings.length; e++) {
+-								if (currentRepeat.endings[e] && !currentRepeat.endings[e].end && currentRepeat.endings[e].start !== section.index)
++								if (currentRepeat.endings[e] && currentRepeat.endings[e].end === undefined && currentRepeat.endings[e].start !== section.index)
+ 									currentRepeat.endings[e].end = section.index
+ 							}
+ 						}
+@@ -90,7 +184,7 @@ function Repeats(voice) {
+ 					break;
+ 				case "startEnding": {
+ 					if (currentRepeat) {
+-						if (!currentRepeat.common.end)
++						if (currentRepeat.common.end === undefined)
+ 							currentRepeat.common.end = section.index
+ 						if (!currentRepeat.endings)
+ 							currentRepeat.endings = []
+@@ -105,11 +199,11 @@ function Repeats(voice) {
+ 							currentRepeat.endings = []
+ 						if (currentRepeat.endings.length > 0) {
+ 							for (e = 0; e < currentRepeat.endings.length; e++) {
+-								if (currentRepeat.endings[e] && !currentRepeat.endings[e].end)
++								if (currentRepeat.endings[e] && currentRepeat.endings[e].end === undefined)
+ 									currentRepeat.endings[e].end = section.index
+ 							}
+ 						}
+-						if (!currentRepeat.common.end)
++						if (currentRepeat.common.end === undefined)
+ 							// This is a repeat that doesn't have first and second endings
+ 							currentRepeat.common.end = section.index
+ 					}
+@@ -117,11 +211,11 @@ function Repeats(voice) {
+ 			}
+ 		}
+ 		if (currentRepeat) {
+-			if (!currentRepeat.common.end)
++			if (currentRepeat.common.end === undefined)
+ 				currentRepeat.common.end = lastElement
+ 			if (currentRepeat.endings) {
+ 				for (e = 0; e < currentRepeat.endings.length; e++) {
+-					if (currentRepeat.endings[e] && !currentRepeat.endings[e].end)
++					if (currentRepeat.endings[e] && currentRepeat.endings[e].end === undefined)
+ 						currentRepeat.endings[e].end = lastElement
+ 				}
+ 			}
+@@ -158,12 +252,87 @@ function Repeats(voice) {
+ 	}
+ }
+ 
++// [Cadence patch] What a bar is to the repeats.
++function barKind(type) {
++	switch (type) {
++		case "bar_left_repeat": return "start"
++		case "bar_right_repeat": return "end"
++		case "bar_dbl_repeat": return "dbl"
++		case "bar_thin_thin":
++		case "bar_thin_thick":
++		case "bar_thick_thin": return "section"
++	}
++	return "thin"
++}
++
++// [Cadence patch] A |: that nothing closes is repeated when its section can only end in one
++// place (Cadence's ABC reader decided it, 2026-12-17: a |: only makes sense if it repeats;
++// abcjs played it once). Nothing to do when a :|, a :: or an ending ([1, |2) comes first: they
++// close it already. Otherwise its section ends:
++//  - at the next |: ("|: A |: B :|" plays A A B B), which becomes a :: ;
++//  - or at the end of the voice: the last bar, a plain one with no note after it, becomes a :|,
++//    else a :| goes after the last element (the return value).
++// A || (or |] or [|) on the way is that same end when no note comes between it and there: it
++// becomes the :|. With notes after it, the end is ambiguous (the || or further): played once, as
++// written. The rule of the reader's repair_open_repeats (recognition-research, abcrust
++// repeats.rs), shared by the sound (resolveRepeats) and the cursor (abc_tune.js setupEvents) so
++// that they go round the same way. Over TheSession's dump: 691 settings repaired, 32 ambiguous.
++//   bars: [{kind: barKind(), ending: bool}] in order, their kind changed in place;
++//   notesBetween(a, b): a note between bar a and bar b (b = bars.length: the end of the voice).
++function repairOpenRepeats(bars, notesBetween) {
++	var written = bars.map(function (bar) { return bar.kind })
++	var virtualEnd = false
++	for (var b = 0; b < bars.length; b++) {
++		if (written[b] !== "start")
++			continue
++		var sectionEnd = -1
++		var decided = false
++		for (var k = b + 1; k < bars.length; k++) {
++			if (written[k] === "end" || written[k] === "dbl" || bars[k].ending) {
++				decided = true // closed already
++				break
++			}
++			if (written[k] === "start") {
++				if (sectionEnd < 0)
++					bars[k].kind = "dbl"
++				else if (!notesBetween(sectionEnd, k))
++					bars[sectionEnd].kind = "end"
++				decided = true
++				break
++			}
++			if (written[k] === "section" && sectionEnd < 0)
++				sectionEnd = k
++		}
++		if (decided)
++			continue
++		if (sectionEnd >= 0) {
++			if (!notesBetween(sectionEnd, bars.length))
++				bars[sectionEnd].kind = "end"
++		} else {
++			var last = bars.length - 1
++			if (last > b && bars[last].kind === "thin" && !notesBetween(last, bars.length))
++				bars[last].kind = "end"
++			else
++				virtualEnd = true
++		}
++	}
++	return virtualEnd
++}
++
+ function duplicateSpan(input, output, start, end) {
+ 	//console.log("dup", {start, end})
+ 	if (start < 0) start = 0
+ 	// If there is a bar at the end of a line and a bar to start the next line, it would be duplicated.
+ 	if (output.length > 0 && input[start].el_type === 'bar' && output[output.length-1].el_type === 'bar')
+ 		start++
++	// [Cadence patch] A span played after a jump (the second time round, an ending) is in the key
++	// and metre written where it starts, as Cadence's ABC reader reads it, not in those left by
++	// the music played just before: a part with a [K:] inside it went round again in the new key
++	// (TheSession 4646, 2026-12-18).
++	if (output.length > 0 && start <= end) {
++		restoreWritten(input, output, start, 'key', function (a, b) { return areKeysEqual(a, b) })
++		restoreWritten(input, output, start, 'meter', function (a, b) { return a.num === b.num && a.den === b.den })
++	}
+ 
+ 	for (var i = start; i <= end; i++) {
+ 		// If there is a beginning element, it might be duplicated.
+@@ -190,6 +359,26 @@ function duplicateSpan(input, output, start, end) {
+ 	}
+ }
+ 
++// [Cadence patch] see duplicateSpan: the last element of this type written before `start`, added
++// to the output unless the one in force there is already the same.
++function restoreWritten(input, output, start, type, same) {
++	var written = null
++	for (var i = Math.min(start, input.length) - 1; i >= 0 && !written; i--) {
++		if (input[i].el_type === type)
++			written = input[i]
++	}
++	if (!written)
++		return
++	for (var o = output.length - 1; o >= 0; o--) {
++		if (output[o].el_type === type) {
++			if (same(written, output[o]))
++				return
++			break
++		}
++	}
++	output.push(duplicateItem(written))
++}
++
+ function duplicateItem(src) {
+ 	var item = Object.assign({},src);
+ 	if (item.pitches)
+@@ -233,4 +422,8 @@ function startEndingNumbers(startEnding) {
+ 	return nums
+ }
+ 
++// [Cadence patch] for the cursor (abc_tune.js setupEvents)
++Repeats.barKind = barKind
++Repeats.repairOpenRepeats = repairOpenRepeats
++
+ module.exports = Repeats;
+diff --git a/node_modules/abcjs/src/write/creation/abstract-engraver.js b/node_modules/abcjs/src/write/creation/abstract-engraver.js
+index e5752ef..3a27634 100644
+--- a/node_modules/abcjs/src/write/creation/abstract-engraver.js
++++ b/node_modules/abcjs/src/write/creation/abstract-engraver.js
+@@ -229,7 +229,14 @@ AbstractEngraver.prototype.createABCVoice = function (abcline, tempo, s, v, isSi
+ 	this.stemdir = (this.isBagpipes) ? "down" : null;
+ 	this.abcline = abcline;
+ 	if (this.partstartelem) {
++		// Cadence patch: an ending opened by the last bar line of the line
++		// before is drawn from here, with its number, and not there at all.
++		var openedAtLineEnd = this.partstartelem.openedAtLineEnd;
++		if (openedAtLineEnd)
++			this.partstartelem.hidden = true;
+ 		this.partstartelem = new EndingElem("", null, null);
++		if (openedAtLineEnd)
++			this.partstartelem.lineStartText = openedAtLineEnd;
+ 		voice.addOther(this.partstartelem);
+ 	}
+ 	var voiceNumber = voice.voicetotal < 2 ? -1 : voice.voicenumber;
+@@ -257,6 +264,8 @@ AbstractEngraver.prototype.createABCVoice = function (abcline, tempo, s, v, isSi
+ 	var pos = 0;
+ 	while (pos < this.abcline.length) {
+ 		var ret = getBeamGroup(this.abcline, pos);
++		// Cadence patch: read by the bar line that opens an ending.
++		this.lastInLine = pos + ret.count >= this.abcline.length;
+ 		var abselems = this.createABCElement(isFirstStaff, isSingleLineStaff, voice, ret.elem);
+ 		if (abselems) {
+ 			for (i = 0; i < abselems.length; i++) {
+@@ -332,6 +341,8 @@ AbstractEngraver.prototype.createABCElement = function (isFirstStaff, isSingleLi
+ 			if (voice.duplicate && elemset.length > 0) elemset[0].invisible = true;
+ 			break;
+ 		case "key":
++			// Cadence patch: drawn as the line's own key (wrap_lines.js).
++			if (elem.openingKey) break;
+ 			var absKey = createKeySignature(elem, this.tuneNumber);
+ 			if (absKey) {
+ 				elemset[0] = absKey;
+@@ -1035,9 +1046,15 @@ AbstractEngraver.prototype.createBarLine = function (voice, elem, isFirstStaff)
+ 		// MAE 17 May 2025 - Fixes drawing issue
+ 		if (voice.voicenumber === 0){
+ 			// only put the first & second ending marks on the first staff
+-			var textWidth = this.getTextSize.calc(elem.startEnding, "repeatfont", '').width;
+-			abselem.minspacing += textWidth + 10; // Give plenty of room for the ending number.
++			// Cadence patch: the line's last bar line has no room after it for
++			// the number, which goes to the next line (createABCVoice).
++			if (!this.lastInLine) {
++				var textWidth = this.getTextSize.calc(elem.startEnding, "repeatfont", '').width;
++				abselem.minspacing += textWidth + 10; // Give plenty of room for the ending number.
++			}
+ 			this.partstartelem = new EndingElem(elem.startEnding, anchor, null);
++			if (this.lastInLine)
++				this.partstartelem.openedAtLineEnd = elem.startEnding;
+ 			voice.addOther(this.partstartelem);
+ 		}
+ 	}
+diff --git a/node_modules/abcjs/src/write/draw/ending.js b/node_modules/abcjs/src/write/draw/ending.js
+index 53f325f..ae8c909 100644
+--- a/node_modules/abcjs/src/write/draw/ending.js
++++ b/node_modules/abcjs/src/write/draw/ending.js
+@@ -6,9 +6,17 @@ var roundNumber = require("./round-number");
+ function drawEnding(renderer, params, linestartx, lineendx, selectables) {
+ 	if (params.pitch === undefined)
+ 		window.console.error("Ending Element y-coordinate not set.");
++	// Cadence patch: drawn at the start of the next line (abstract-engraver.js).
++	if (params.hidden)
++		return [];
+ 	var y = roundNumber(renderer.calcY(params.pitch));
+ 	var height = 20;
+ 	var pathString = '';
++	if (!params.anchor1 && params.lineStartText) {
++		linestartx = roundNumber(linestartx);
++		pathString += sprintf("M %f %f L %f %f ",
++			linestartx, y, linestartx, roundNumber(y + height));
++	}
+ 
+ 	if (params.anchor1) {
+ 		linestartx = roundNumber(params.anchor1.x + params.anchor1.w);
+@@ -36,16 +44,16 @@ function drawEnding(renderer, params, linestartx, lineendx, selectables) {
+ 		fill: renderer.foregroundColor,
+ 		"data-name": "line"
+ 	});
+-	if (params.anchor1)
++	if (params.anchor1 || params.lineStartText)
+ 		renderText(renderer, {
+ 			x: roundNumber(linestartx + 5),
+ 			y: roundNumber(renderer.calcY(params.pitch - 0.5)),
+-			text: params.text,
++			text: params.anchor1 ? params.text : params.lineStartText,
+ 			type: 'repeatfont',
+ 			klass: 'ending',
+ 			anchor: "start",
+ 			noClass: true,
+-			name: params.text
++			name: params.anchor1 ? params.text : params.lineStartText
+ 		});
+ 	var g = renderer.paper.closeGroup();
+ 	selectables.wrapSvgEl({ el_type: "ending", startChar: -1, endChar: -1 }, g);

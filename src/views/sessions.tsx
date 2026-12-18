@@ -110,7 +110,7 @@ export function SessionsView(route: Extract<Route, { view: 'sessions' }>) {
           onStartLive={(kind, destination) => startLiveSession(ctx, kind, destination)}
           onImportFile={(file, destination) => { void startImport(ctx, file, destination); }}
           onImportLink={(destination) => startLinkImport(ctx, destination)}
-          onImportSession={() => showImportSessionModal(ctx)}
+          onImportSession={(destination, onImported) => showImportSessionModal(ctx, destination, onImported)}
           onOpenSession={(id, from) => ctx.navigate({ view: 'sessions', sessionId: id }, from)}
           initialSearch={search}
           folder={folder}

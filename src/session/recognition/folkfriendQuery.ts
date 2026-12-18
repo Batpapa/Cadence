@@ -1,9 +1,8 @@
 import type { TuneSearch } from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
 import type { PlayedPitch } from './playedPitch';
 import { pitchClassesForDisplay } from './contourShift';
-import { normalizeDisplayName } from '../../services/tuneDisplayName';
 import { signedKeyOffset, type WindowCandidate } from '../model';
-import { FF_QUERY_REPASS_SIZE, FF_MIN_QUERY_LENGTH } from '../sessionConfig';
+import { FF_QUERY_REPASS_SIZE, FF_MIN_QUERY_LENGTH, INDEX_SEARCH_LOOPS } from '../sessionConfig';
 
 // ── Querying the tune index ───────────────────────────────────────────────────
 // Cadence's own index search (transcriptor/rust/src/search/, in the
@@ -38,11 +37,13 @@ export interface RawQueryRecord {
 export const TOP_N_CANDIDATES = 10;
 
 /** A search set up to query as Cadence does: the tuned search (sessionConfig.ts,
- *  with the measurements). Pitch classes and every key are what the engine is:
- *  the index is folded as it is added. */
+ *  with the measurements), settings read in a loop. Pitch classes and every key are
+ *  what the engine is: the index is folded as it is added. Before the settings go in
+ *  (the loop's grams are made when the search is finished). */
 export function configureForQuery(s: TuneSearch): void {
   s.set_num_repass(FF_QUERY_REPASS_SIZE);
   s.set_min_query_length(FF_MIN_QUERY_LENGTH);
+  s.set_circular(INDEX_SEARCH_LOOPS);
 }
 
 // ── The index in, setting by setting ─────────────────────────────────────────
@@ -117,8 +118,11 @@ export class TuneQuery {
         meter: r.setting.meter,
         score: r.score,
       };
-      // Empty when the index has no name for the tune.
-      if (r.display_name) c.title = normalizeDisplayName(r.display_name);
+      // Empty when the index has no name for the tune. As the index writes it
+      // ("Kesh, The"): put in natural order where it is shown
+      // (tuneDisplayName.ts's shownIndexName), not here — until 2026-12-18 it
+      // was, on FolkFriend's names, in lower case.
+      if (r.display_name) c.title = r.display_name;
       // Stored only when off the written key: most windows are not, and every
       // window of an analysis is kept.
       const transpose = signedKeyOffset(r.transpose ?? 0);

@@ -2,7 +2,7 @@ import { followSpan, FollowWorker } from './scoreFollowClient';
 import { withPickup } from './scoreFollow';
 import { passGeometry, suggestionsIn, withinReach, alignmentPlan, type PassMark, type NoSuggestion } from './boundSuggest';
 import { getSettingAbcMeta } from './recognition/indexStore';
-import { builderAbc } from './recognition/abcContour';
+import { builderAbc } from './recognition/indexFile';
 import { scoreContour, bareScore, meterOf } from '../components/syncedScore';
 
 // ── Bounds from the alignment, computed ──────────────────────────────────────

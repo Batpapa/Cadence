@@ -398,6 +398,13 @@ export interface User {
   // simply not read.
   /** Absent = the app's theme decides — see `abcPaper` in abcService. */
   abcPaper?: AbcPaper;
+  /** How small, in percent of the normal size, a score may be drawn to keep
+   *  the lines of its ABC whole rather than cut them (engraveScore's
+   *  `minScale`; 100 = never smaller). Absent = DEFAULT_MIN_NOTE_PERCENT, read
+   *  through `abcMinNotePercent`. A choice is stored as it is, the default
+   *  included, so that moving the default later moves only those who never
+   *  chose. */
+  abcMinNotePercent?: number;
   // The metronome is NOT here, deliberately (2026-09-22): it belongs to the
   // session, not to the reader. You put a click on while you are learning a
   // passage and you do not want the next score you open to start clicking.

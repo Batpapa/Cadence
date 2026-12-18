@@ -48,7 +48,9 @@ export interface Detection {
    *  the name is looked up from the id when shown (ui/tuneNames.ts's
    *  tuneName), and this is what is left when nothing on this device knows the
    *  tune any more (a card deleted since, an analysis received from someone
-   *  else). As the recogniser gave it: TheSession's in lower case. Absent when
+   *  else). As the recogniser gave it: TheSession's in lower case until
+   *  2026-12-18 (FolkFriend's index), as TheSession writes it since ("Kesh,
+   *  The"); shown through tuneDisplayName.ts's shownIndexName. Absent when
    *  the index had no name for the tune (2026-12-06: an index from elsewhere
    *  may have none) — the view then says which index and which number.
    *
@@ -138,8 +140,8 @@ export interface Detection {
    *  the group on 11-11) — what happened on that tune, who started it. Same
    *  rules as Analysis.notes: absent = no note, a cleared note is deleted
    *  rather than stored empty. Absent on every detection before it existed —
-   *  no migration. A merge keeps both notes (SessionSummary), a re-analysis
-   *  loses them, as it loses the hearts, and says so first. */
+   *  no migration. A merge keeps both notes (SessionSummary); a re-analysis
+   *  carries them over, as it does the hearts (detectionState.ts's carryOver). */
   notes?: string;
   /** The user's word on whether this detection OPENS a set (2026-10-20) — the
    *  one mark the set breaks hang on, read by timelineModel.ts's withChains.
@@ -161,6 +163,13 @@ export interface Detection {
    *  could be aligned, and on every analysis made before this existed. A
    *  bound moved by hand afterwards leaves it as it is. */
   detected?: { start: number; end: number };
+  /** ⚠️ NAME FROZEN. The bounds were set by hand (2026-12-17): moved in the
+   *  bound editor — or dragged there as a joined neighbour — or chosen when the
+   *  detection was added by hand. What a re-analysis keeps over the new
+   *  decoder's bounds on a confirmed detection (detectionState.ts's
+   *  carryOver). Absent everywhere else, and on every bound moved before this
+   *  existed: those cannot be told from bounds the analysis put on the passes. */
+  boundsByHand?: true;
   /** The tempo it was played at, in QUAVERS a second — the median of the
    *  tempo readings inside it (liveTempo.ts, tempoSummary.ts's withTempo).
    *  Quavers, not beats: the beat is the metre's, and the metre is the shown

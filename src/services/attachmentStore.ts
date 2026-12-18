@@ -204,11 +204,12 @@ function reserveUnfiled(id: string): void { _unfiled.add(id); }
  *  either. Not on THIS page's sweep, mind: they are reserved as unfiled until
  *  a reload clears the set (see `_unfiled`), which is the safe direction. */
 export async function externaliseIncoming(
-  cards: Iterable<Card>, user: { attachmentThresholdKb?: number },
+  cards: Iterable<Card | AttachmentList>, user: { attachmentThresholdKb?: number },
 ): Promise<FileAttachment[]> {
   const moved: FileAttachment[] = [];
-  for (const card of cards) {
-    for (const att of card.content?.attachments ?? []) {
+  // A package's decks and folders bring lists of their own (2026-12-18).
+  for (const list of asLists(cards)) {
+    for (const att of list.attachments) {
       if (att.type !== 'file' || att.external || !att.data) continue;
       // Built from the entry rather than replacing the attachment: a file
       // attachment carries more than the three fields of a FileEntry

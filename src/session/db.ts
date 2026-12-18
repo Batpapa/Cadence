@@ -6,7 +6,7 @@ import {
 } from './model';
 import { generatedSessionName } from './sessionNaming';
 import { convertAnalysis, convertWindow } from './analysisIds';
-import { compareByDateThenName, editSessionTree, forgetSession } from './sessionTree';
+import { compareByDateThenName, deleteFolderTree, editSessionTree, forgetSession, type SessionTree } from './sessionTree';
 import { strippedReviewIds } from '../services/reviewEntries';
 import { ownedCopy } from '../services/ownedBlob';
 import { isAnalysisReviewId } from './reviewLink';
@@ -554,6 +554,27 @@ export async function saveSessionMeta(session: Analysis): Promise<void> {
   await (await localDb()).delete(DRAFT_STORE, session.id); // superseded by the finalized copy above
 }
 
+/** Imported analyses (sessionShareService.ts), finished ones, into the library
+ *  and arranged in its tree, in ONE write: a package of thirty evenings would
+ *  otherwise be thirty, each copying every other analysis (see deleteSessions),
+ *  and there would be moments where some had arrived and their folders not. */
+export async function saveImportedAnalyses(sessions: Analysis[], arrange: (tree: SessionTree) => void): Promise<void> {
+  const { mutate } = await storeModule();
+  await mutate(user => {
+    editAnalyserModule(user, mod => { for (const s of sessions) mod.sessions[s.id] = s; });
+    editSessionTree(user, arrange);
+  });
+}
+
+/** An import taken back out, its recordings kept so far included: the
+ *  analyses as deleteSessions deletes them, cleared at once (none had any time
+ *  to reach Drive worth waiting for), and the folders it made. */
+export async function undoImportedAnalyses(sessionIds: string[], folderIds: string[]): Promise<void> {
+  for (const leftover of await deleteSessions(sessionIds)) await leftover.clear().catch(() => {});
+  const { mutate } = await storeModule();
+  await mutate(user => editSessionTree(user, tree => { for (const id of folderIds) deleteFolderTree(tree, id); }));
+}
+
 /** Edits one finished analysis where it is stored — the copy inside mutate(),
  *  never an object a screen holds — with migrateSession's defaults written on
  *  the way. Nothing happens to an analysis that is no longer there (deleted
@@ -854,9 +875,15 @@ export function freeableSessionAudio(): Promise<{ ids: string[]; bytes: number }
   return analyserAudio.freeable();
 }
 
-/** Frees them. */
-export function freeSyncedSessionAudio(): Promise<{ count: number; bytes: number }> {
+/** Frees them — those Drive confirms; `kept`, the others. */
+export function freeSyncedSessionAudio(): Promise<{ count: number; bytes: number; kept: number }> {
   return analyserAudio.freeSynced();
+}
+
+/** Which of these recordings' Drive copies are really there, asked of Drive
+ *  before this device's copy is deleted (companionAudio's verifyCopies). */
+export function verifySessionAudioCopies(ids: string[]): Promise<{ proven: Set<string>; gone: string[]; outdated: string[]; checked: boolean }> {
+  return analyserAudio.verifyCopies(ids, true);
 }
 
 /** Deletes the Drive copy, leaving this device's untouched. */

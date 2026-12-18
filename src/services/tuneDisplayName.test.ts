@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeDisplayName, titleCaseTuneName } from './tuneDisplayName';
+import { normalizeDisplayName, shownIndexName, titleCaseTuneName } from './tuneDisplayName';
 
 describe('normalizeDisplayName', () => {
   it('moves a trailing ", The" to the front', () => {
@@ -79,5 +79,14 @@ describe('titleCaseTuneName — le repli, en attendant le vrai nom', () => {
 
   it('survit a un nom vide', () => {
     expect(titleCaseTuneName('')).toBe('');
+  });
+});
+
+describe('shownIndexName — un nom d\'index, tel qu\'il est montré', () => {
+  it('montre de même un titre de l\'index de FolkFriend (minuscules) et un de l\'index construit depuis', () => {
+    expect(shownIndexName('kesh, the')).toBe('The Kesh');
+    expect(shownIndexName('Kesh, The')).toBe('The Kesh');
+    expect(shownIndexName("McGoldrick's")).toBe("McGoldrick's");
+    expect(shownIndexName('the bucks of oranmore')).toBe('The Bucks of Oranmore');
   });
 });

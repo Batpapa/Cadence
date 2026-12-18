@@ -34,6 +34,12 @@ function ratedAt(ann: Detection, id: string): string | null {
   return history && reviewEntryIndex(history, id, null) !== -1 ? key : null;
 }
 
+/** Whether a detection of `sessionId` holds a rating — what a re-analysis
+ *  reads as a confirmation (rating confirms, 2026-10-10). */
+export function isRated(sessionId: string, ann: Detection): boolean {
+  return ratedAt(ann, detectionReviewId(sessionId, ann.id)) !== null;
+}
+
 async function apply(moves: Move[]): Promise<void> {
   if (moves.length === 0) return;
   await getContext().mutate(s => {

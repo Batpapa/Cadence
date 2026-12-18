@@ -14,7 +14,7 @@ export function isAppleTouchDevice(): boolean {
 }
 
 /** The `accept` filter of a file picker for one of Cadence's own formats
- *  (.cdb, .cds, .cdc). iOS filters by the types it knows, and greys out every
+ *  (.cdb, .cds, .cdc, .cdd, .cdf). iOS filters by the types it knows, and greys out every
  *  file for an extension it has none for — a backup could not even be picked
  *  to restore it. No filter there: the import checks what it is given anyway. */
 export function ownFormatAccept(extensions: string): string | undefined {

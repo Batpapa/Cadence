@@ -4,7 +4,10 @@ import { mutateWithRule } from '../services/attachmentStore';
 import { fromAttrs, originOf } from '../components/navOrigin';
 import { generateId, DAY_NAMES_KEYS, timeAgo, pct, availabilityColor } from '../utils';
 import { addTouchDragSupport } from '../components/touchDrag';
-import { TrashIcon, StarIcon, LibraryIcon, WandIcon, FolderIcon, ChevronDownIcon, PlusIcon } from '../components/icons';
+import { TrashIcon, StarIcon, LibraryIcon, WandIcon, FolderIcon, ChevronDownIcon, PlusIcon, UploadIcon, ImportTrayIcon } from '../components/icons';
+import { showExportModal } from './library';
+import { showPackageImportModal } from '../components/theSessionImport';
+import { deckScopeContent } from '../services/importExport';
 import { IconButton } from '../components/ui';
 import { AttachmentList } from '../components/attachmentList';
 import { ownedContentOptions } from '../components/ownedContent';
@@ -535,6 +538,52 @@ export function FolderView({ folderId }: { folderId: string | null }) {
               <ShrinkIcon><WandIcon size={14} /></ShrinkIcon>
               <ShrinkLabel shown={hiddenLabels === 0}>{t('smartEdit.open')}</ShrinkLabel>
             </button>
+          )}
+          {/* A package brought in here (2026-12-18, the user): its decks and
+              folders land in this folder — the library's import, from « Nouvelle
+              carte », lays them at the top. At the top too, for symmetry.
+              Import and export sit left of Study, as in the library. */}
+          <IconButton
+            label={t(folder ? 'folder.import' : 'folder.importTop')}
+            onClick={() => showPackageImportModal(getContext(), folder ? folder.id : null, t(folder ? 'folder.import' : 'folder.importTop'))}
+          >
+            <ImportTrayIcon size={14} />
+          </IconButton>
+          {/* The folder with everything under it — sub-folders, decks, their
+              cards and « Pièces jointes » — in a .cdc (2026-12-18). */}
+          {folder && (
+            <IconButton
+              label={t('folder.export')}
+              onClick={() => {
+                const content = deckScopeContent(user, { deckIds: [], folderIds: [folder.id] });
+                showExportModal(content.cards, user, { decks: content.decks, folders: content.folders, name: folder.name, title: t('folder.export') });
+              }}
+            >
+              <UploadIcon size={14} />
+            </IconButton>
+          )}
+          {/* Home too (2026-12-18, the user): every folder and deck of the top
+              in one file named after the user — several roots, which the
+              package's shape already carries, an import laying them where it
+              is made. Always a .cdf, Home being the top folder, even when it
+              holds decks alone (the user, same day: no format of its own).
+              The cards in no deck may go along, unticked to start with.
+              Hidden when the top holds nothing to export. */}
+          {!folder && (user.rootFolderIds.length > 0 || user.rootDeckIds.length > 0) && (
+            <IconButton
+              label={t('folder.exportTop')}
+              onClick={() => {
+                const content = deckScopeContent(user, { deckIds: user.rootDeckIds, folderIds: user.rootFolderIds });
+                const inDecks = new Set(Object.values(user.decks).flatMap(d => d.entries.map(e => e.cardId)));
+                showExportModal(content.cards, user, {
+                  decks: content.decks, folders: content.folders, name: user.name, title: t('folder.exportTop'),
+                  kind: 'folder', desc: t('folder.exportTopDesc'),
+                  looseCards: Object.values(user.cards).filter(c => !inDecks.has(c.id)),
+                });
+              }}
+            >
+              <UploadIcon size={14} />
+            </IconButton>
           )}
           {/* Only the folder view carries the tooltip: its label was shortened
               to "Study", while the home button keeps the self-explanatory

@@ -41,7 +41,7 @@ describe('buildCardIndex', () => {
     expect(aliases).toEqual({ 'card:own': ['My Reel'], 'thesession:7': ['The Kesh'] });
   });
 
-  // The difference: only versions not converted before go through abc2midi,
+  // The difference: only versions not converted before go through the reader,
   // and the cache keeps exactly the versions still on the cards.
   it('converts only what the cache lacks, and keeps only what is still there', () => {
     const seen: string[] = [];

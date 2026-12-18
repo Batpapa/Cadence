@@ -62,12 +62,6 @@ interface AnalysisView {
   detections: Array<Record<string, unknown>>;
 }
 
-/** A name as the screens show it: the recogniser keeps them lowercase, and
- *  every view capitalises each word (CSS `capitalize`, which this mimics). */
-function displayed(name: string): string {
-  return name.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-}
-
 /** The analyses, newest first, each detection reduced to what a question can
  *  be asked about. `externalId` is the bridge to the cards: a card imported
  *  from TheSession carries the same one. `rated` is the rating given from the
@@ -102,7 +96,9 @@ function detectionView(a: Analysis, d: Detection, ratings: Map<string, string>, 
   // TheSession id: it names that card instead, by the id the cards list uses.
   const ownCard = isCardId(d.tuneId) ? cardOfTuneId(d.tuneId, cards) : undefined;
   return {
-    tune: d.title ? displayed(d.title) : titleOrUnnamed(d),
+    // As the screens show a stored title (shownIndexName): re-cased when it is
+    // FolkFriend's lower case, the article in front.
+    tune: titleOrUnnamed(d),
     // A TheSession tune's id is already the external id its card carries.
     ...(isCardId(d.tuneId) ? (ownCard ? { card: ownCard.id } : {}) : { externalId: d.tuneId }),
     ...(d.dance ? { dance: d.dance } : {}),

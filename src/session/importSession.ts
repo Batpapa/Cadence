@@ -157,6 +157,17 @@ export class ImportSession {
   /** A live recording re-analysed: its length (Analysis.duration), which the
    *  repair of its holes must not run past (keepRepaired). Null otherwise. */
   liveDurationS: number | null = null;
+  /** The analysis being re-analysed, once its marks are carried over
+   *  (carryOver). Null for a fresh import. */
+  private previous: Analysis | null = null;
+
+  /** A re-analysis (2026-12-17): what the user put on the analysis being
+   *  redone carries over — see detectionState.ts's carryOver. Before start().
+   *  `rated`: whether a detection of it holds a rating. */
+  carryOver(previous: Analysis, rated: (d: Detection) => boolean): void {
+    this.previous = previous;
+    this.tracker.carryOver(previous, rated);
+  }
 
   /** What dates the analysis's seconds (reviewLink.ts): the date given, and the
    *  pauses of the live recording being re-analyzed. */
@@ -427,7 +438,10 @@ export class ImportSession {
   private afterChange(events: DetectionEvent[], final: boolean): void {
     const settled = this.tracker.takeSettled();
     const dominated = final ? this.tracker.dominated() : [];
-    if (this.dateOverride !== null && (settled.length > 0 || dominated.length > 0)) {
+    // A re-analysis moves no rating while it runs: stopped or failed, the
+    // analysis stays as it was, and so must the ratings filed under it. Its
+    // ratings follow once it is saved (save()).
+    if (this.previous === null && this.dateOverride !== null && (settled.length > 0 || dominated.length > 0)) {
       const ref = { id: this.sessionId, date: this.dateOverride, pauses: this.pauses, pauseDurations: this.pauseDurations };
       void import('./ratingFollow').then(async m => {
         await m.repinSettledRatings(ref, settled);
@@ -680,6 +694,23 @@ export class ImportSession {
       await saveSessionAudio(session.id, this.playbackFile);
     }
     await saveSessionMeta(session);
+    // A re-analysis, saved: its ratings follow their detections now (held back
+    // while it ran — afterChange), then the clips (clips.tsx's rekeyClips).
+    // Best-effort, the analysis is saved.
+    if (this.previous) {
+      const previous = this.previous;
+      const targets = this.tracker.carriedTargets();
+      if (this.dateOverride !== null) {
+        const ref = { id: this.sessionId, date: this.dateOverride, pauses: this.pauses, pauseDurations: this.pauseDurations };
+        const settled = this.getDetections().filter(d => d.finalized && d.end !== null);
+        const dominated = this.tracker.dominated();
+        await import('./ratingFollow').then(async m => {
+          await m.repinSettledRatings(ref, settled);
+          await m.settleDominatedRatings(ref, dominated);
+        }).catch(() => { /* best-effort */ });
+      }
+      await import('./ui/clips').then(m => m.rekeyClips(previous, session, targets)).catch(() => { /* best-effort */ });
+    }
     this.setPhase('done');
     return session;
   }

@@ -10,6 +10,7 @@ import { NewerVersionError } from '../../services/updateRequired';
 import { type Analysis } from '../model';
 import { keepRecordings } from '../keepRecordings';
 import { ArrowRightIcon } from '../../components/icons';
+import { showBlockingProgress } from './batchRunner';
 
 // The "import a shared session" dialog. Out of sessionModule.tsx since 2026-11-26.
 
@@ -41,7 +42,7 @@ function ShareChoiceCard({ icon, label, desc, onClick }: {
 }
 
 /** Same look as theSessionImport.ts's mkInputRow, without the unused info span. */
-function KeyEntryStep({ withAudio, onImported }: { withAudio: boolean; onImported: (session: Analysis) => void }) {
+function KeyEntryStep({ withAudio, into, onImported }: { withAudio: boolean; into: string | null; onImported: (sessions: Analysis[]) => void }) {
   const [key, setKey] = useState('');
   const [status, setStatus] = useState('');
   /** The status line is an error, shown as one. */
@@ -55,9 +56,9 @@ function KeyEntryStep({ withAudio, onImported }: { withAudio: boolean; onImporte
     setImporting(true);
     setFailed(false);
     setStatus(t('newCard.import.importing'));
-    void importSharedSession(key.trim(), withAudio).then(session => {
+    void importSharedSession(key.trim(), withAudio, into).then(sessions => {
       closeModal();
-      onImported(session);
+      onImported(sessions);
     }).catch(e => {
       setStatus(shareFailure(e));
       setFailed(true);
@@ -90,7 +91,10 @@ function KeyEntryStep({ withAudio, onImported }: { withAudio: boolean; onImporte
   );
 }
 
-function ImportSessionBody({ ctx }: { ctx: AppContext }) {
+/** `into`: the folder on screen, where what comes in is filed — its folders
+ *  made there (2026-12-16). `onImported`: the list re-read, when the screen
+ *  stays (more than one analysis came in). */
+function ImportSessionBody({ ctx, into, onImported }: { ctx: AppContext; into: string | null; onImported: () => void }) {
   const [step, setStep] = useState<'choice' | 'key'>('choice');
   // Whether the audio a package may carry comes in too (2026-11-04). Not known
   // to be there until the package is read, so asked for both ways in, and
@@ -108,11 +112,18 @@ function ImportSessionBody({ ctx }: { ctx: AppContext }) {
     </label>
   );
 
+  // One analysis: opened, as it always was. More: the screen stays where
+  // they were filed, and shows them.
+  const done = (sessions: Analysis[]) => {
+    if (sessions.length === 1) ctx.navigate({ view: 'sessions', sessionId: sessions[0]!.id });
+    else onImported();
+  };
+
   if (step === 'key') {
     return (
       <div class="space-y-2">
         {audioBox}
-        <KeyEntryStep withAudio={withAudio} onImported={(session) => ctx.navigate({ view: 'sessions', sessionId: session.id })} />
+        <KeyEntryStep withAudio={withAudio} into={into} onImported={done} />
       </div>
     );
   }
@@ -134,11 +145,24 @@ function ImportSessionBody({ ctx }: { ctx: AppContext }) {
           inp.onchange = () => {
             const file = inp.files?.[0];
             if (!file) return;
-            void importSessionFile(file, withAudio).then(session => {
-              ctx.navigate({ view: 'sessions', sessionId: session.id });
-            }).catch(e => alertModal(t('sessions.share.importTitle'),
-              // A file from a newer Cadence (updateRequired.ts): its reason, in words.
-              e instanceof NewerVersionError ? t('updateRequired.newerFile') : e instanceof Error ? e.message : String(e)));
+            // In view, and not to be left half done (a package of thirty
+            // evenings with their recordings takes a while): the blocking
+            // dialog, which keeps the page from being left meanwhile.
+            let result: Analysis[] | null = null;
+            let failure: unknown = null;
+            void showBlockingProgress(t('sessions.share.importTitle'), [{
+              label: file.name,
+              run: async () => {
+                try { result = await importSessionFile(file, withAudio, into); } catch (e) { failure = e; }
+                return { status: 'done' };
+              },
+            }]).then(() => {
+              if (result) { done(result); return; }
+              const e = failure;
+              alertModal(t('sessions.share.importTitle'),
+                // A file from a newer Cadence (updateRequired.ts): its reason, in words.
+                e instanceof NewerVersionError ? t('updateRequired.newerFile') : e instanceof Error ? e.message : String(e));
+            });
           };
           inp.click();
         }}
@@ -153,7 +177,7 @@ function ImportSessionBody({ ctx }: { ctx: AppContext }) {
   );
 }
 
-export function showImportSessionModal(ctx: AppContext): void {
-  const { el, cleanup } = renderModalBody(<ImportSessionBody ctx={ctx} />);
+export function showImportSessionModal(ctx: AppContext, into: string | null, onImported: () => void): void {
+  const { el, cleanup } = renderModalBody(<ImportSessionBody ctx={ctx} into={into} onImported={onImported} />);
   showModal(t('sessions.share.importTitle'), el, [], { maxWidth: MODAL_W.m, onDismiss: cleanup });
 }

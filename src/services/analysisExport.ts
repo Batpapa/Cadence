@@ -74,9 +74,11 @@ function ordered(session: Analysis): Detection[] {
 const endOf = (d: Detection, session: Analysis): number => d.end ?? session.duration;
 
 /** What a detection is called in an export. The detection's own title is a
- *  fallback, the recogniser's name in lower case ("the silver spear"); the
- *  screens look the proper spelling up (session/ui's tuneName), and pass that
- *  lookup here so a file reads like the screen it came from. */
+ *  fallback, the recogniser's name (in lower case before 2026-12-18, "the
+ *  silver spear"; as TheSession writes it since, "Kesh, The"), shown as the
+ *  screens show it (titleOrUnnamed); the screens look the proper spelling up
+ *  (session/ui's tuneName), and pass that lookup here so a file reads like the
+ *  screen it came from. */
 export type NameOf = (d: Detection) => string;
 const rawName: NameOf = titleOrUnnamed;
 

@@ -29,5 +29,5 @@ export function showEmbedModal(entry: EmbedEntry): void {
     body.appendChild(msg);
   }
 
-  showModal(entry.title ?? entry.url, body, [], { maxWidth: dims.width, nameTitle: 'line' });
+  showModal(entry.title ?? entry.url, body, [], { maxWidth: dims.width, nameTitle: 'line', viewer: true });
 }

@@ -1,5 +1,5 @@
 import { SCRAPER_BASE as BASE, SCRAPER_WAKE_MS, markScraperServerWarm } from './scraperServerStatus';
-import { HttpError, NetworkFailure, RequestTimeoutError, describeFailure, fetchWithin, isOffline, readBlobWithStall, readJson, timedFetch, watchdog } from './networkRequest';
+import { HttpError, NetworkFailure, RequestTimeoutError, describeFailure, isOffline, readBlobWithStall, readJson, timedFetch, watchdog } from './networkRequest';
 import { t } from './i18nService';
 import { NewerVersionError } from './updateRequired';
 
@@ -18,13 +18,6 @@ export class ShareTooLargeError extends Error {
   }
 }
 
-export interface ShareCapacity {
-  /** What would fit right now. */
-  availableBytes: number;
-  /** The most that could ever fit, once everything stored has expired. Null
-   *  from a server older than the queue. */
-  maxBytes: number | null;
-}
 
 /** No key with this code on the server: mistyped, or past its 10 minutes.
  *  Its own class so each screen says it in the user's language — it was a
@@ -37,15 +30,6 @@ export class ShareNotFoundError extends Error {
  *  stalled (2026-12-06): a connection that stalls without dropping used to
  *  leave « Envoi x/y » on screen for ever. */
 const SHARE_STALL_MS = 60_000;
-
-/** Room on the share server, asked before a package is offered for sending. */
-export async function getShareCapacity(): Promise<ShareCapacity> {
-  const res = await fetchWithin(`${BASE}/share/capacity`, SCRAPER_WAKE_MS);
-  if (!res.ok) throw new HttpError(res.status);
-  const json = await readJson(res) as { availableBytes: number; maxBytes?: number };
-  markScraperServerWarm();
-  return { availableBytes: json.availableBytes, maxBytes: json.maxBytes ?? null };
-}
 
 export interface UploadShareOptions {
   /** How much of the body has gone. */

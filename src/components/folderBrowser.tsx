@@ -1,9 +1,11 @@
 import type { ComponentChildren, JSX, RefObject } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
 import { t } from '../services/i18nService';
 import { hasLibrary } from '../services/pageMode';
 import { generateId } from '../utils';
 import { addTouchDragSupport } from './touchDrag';
+import { createLongPressHandlers, LONG_PRESS_MS } from './longPress';
 import { scoreMatch, NO_SCORE_MATCH } from '../services/nameSearch';
 import { promptModal, confirmModal } from './modal';
 import { PencilIcon, TrashIcon, FolderIcon, PlusIcon, ChevronDownIcon } from './icons';
@@ -14,7 +16,7 @@ import { leaveDeletedPage, navEntry } from '../store';
 import {
   childFolderIds, collectFolderSessionIds, createFolder, deleteFolderTree,
   folderChain, folderOrder, folderPathOf, isFolderDescendant, levelItems, moveFolder, parentFolderOf,
-  placeSession, renameFolder, searchItems, type SessionTree, type TreeItem,
+  placeSession, renameFolder, searchItems, selectionContent, type SessionTree, type TreeItem,
 } from '../session/sessionTree';
 
 // ── Browsing a module's items, one folder at a time ──────────────────────────
@@ -65,6 +67,17 @@ export interface FolderSource {
   /** What a row shows at its right end, folder or item, when anything — the
    *  analyser's count of liked detections (2026-11-28). */
   aside?: (item: TreeItem) => ComponentChildren;
+  /** Rows can be selected (see "Selection" below) — the analyser's, since
+   *  2026-12-16. Absent: none can, and a touch drag starts as it always did. */
+  selectable?: boolean;
+  /** What a selection can be done with: the buttons at the end of the
+   *  selection bar. `clear` empties the selection, once the action is done. */
+  selectionActions?: (picked: TreeItem[], clear: () => void) => ComponentChildren;
+}
+
+/** A row's key in the selection: a folder and an item may share an id. */
+function keyOf(item: TreeItem): string {
+  return `${item.type}:${item.id}`;
 }
 
 /** The way out of a folder: the same folder (icons.tsx's FolderIcon), with the
@@ -94,9 +107,16 @@ function ParentGlyph() {
 // Plain module variables and direct classList work, not state: dragover fires
 // many times a second and all it ever does is move one outline. Same mechanism
 // and same CSS class as components/sidebar.tsx (.drop-into in styles.css).
+//
+// A drag carries a LIST since 2026-12-16: a selected row carries the whole
+// selection — moving a selection is dragging it, there is no "Move" button
+// (the user) — and any other row, itself alone, as in a file explorer.
 
-let dragItem: TreeItem | null = null;
+let dragItems: TreeItem[] | null = null;
 let indicatorEl: HTMLElement | null = null;
+/** The rows being carried, dimmed while they are: a signal, every carried
+ *  row being drawn by its own Card. */
+const carried = signal<ReadonlySet<string>>(new Set());
 
 function clearIndicator(): void {
   indicatorEl?.classList.remove('drop-into');
@@ -120,15 +140,28 @@ type DropTarget =
   | { kind: 'folder'; id: string }
   | { kind: 'up'; id: string | null };
 
-type Drop = (drag: TreeItem, target: DropTarget) => void;
+type Drop = (drag: TreeItem[], target: DropTarget) => void;
+
+/** The end of a drag, wherever it ended. */
+function endCarry(): void {
+  dragItems = null;
+  carried.value = new Set();
+  clearIndicator();
+}
 
 function useCardDrag(ref: RefObject<HTMLElement>, opts: {
   dragItem?: TreeItem;
+  /** What dragging this card carries, asked at the start: itself, or the
+   *  selection it belongs to. Absent: itself. */
+  carry?: () => TreeItem[];
+  /** Touch, on a row that can be selected: what holding it does before any
+   *  drag (touchDrag.ts's TouchHold). */
+  onHold?: () => void;
   target: DropTarget;
   /** Whether this card will take what is being carried — asked by the browser,
    *  which is the only one holding the tree (a folder cannot land inside
    *  itself or inside its own descendant). */
-  accepts: (drag: TreeItem) => boolean;
+  accepts: (drag: TreeItem[]) => boolean;
   onDrop: Drop;
 }): void {
   const { dragItem: mine, target } = opts;
@@ -140,6 +173,13 @@ function useCardDrag(ref: RefObject<HTMLElement>, opts: {
   targetRef.current = target;
   const acceptsRef = useRef(opts.accepts);
   acceptsRef.current = opts.accepts;
+  const carryRef = useRef(opts.carry);
+  carryRef.current = opts.carry;
+  const holdRef = useRef(opts.onHold);
+  holdRef.current = opts.onHold;
+  // Whether a hold is wanted is read once: the touch support is attached once
+  // per element (touchDrag.ts).
+  const holds = !!opts.onHold;
 
   useEffect(() => {
     const el = ref.current;
@@ -147,19 +187,15 @@ function useCardDrag(ref: RefObject<HTMLElement>, opts: {
 
     const onDragStart = (e: DragEvent) => {
       if (!mine) return;
-      dragItem = mine;
+      const items = carryRef.current?.() ?? [mine];
+      dragItems = items;
       e.dataTransfer?.setData('text/plain', mine.id);
       // Deferred: applying it synchronously makes the browser snapshot a
       // half-transparent card as the drag image.
-      setTimeout(() => el.classList.add('opacity-40'), 0);
-    };
-    const onDragEnd = () => {
-      dragItem = null;
-      el.classList.remove('opacity-40');
-      clearIndicator();
+      setTimeout(() => { if (dragItems === items) carried.value = new Set(items.map(keyOf)); }, 0);
     };
     const onDragOver = (e: DragEvent) => {
-      if (!dragItem || !acceptsRef.current(dragItem)) return;
+      if (!dragItems || !acceptsRef.current(dragItems)) return;
       e.preventDefault();
       e.stopPropagation();
       setIndicator(el);
@@ -168,12 +204,14 @@ function useCardDrag(ref: RefObject<HTMLElement>, opts: {
       if (!el.contains(e.relatedTarget as Node)) clearIndicator();
     };
     const onDropEvt = (e: DragEvent) => {
-      if (!dragItem) return;
+      if (!dragItems) return;
       e.preventDefault();
       e.stopPropagation();
-      const moved = dragItem;
-      clearIndicator();
-      dragItem = null;
+      const moved = dragItems;
+      // Here as well as at dragend: the rows carried leave this level with
+      // the drop, and the card that started the drag may be gone before its
+      // dragend could say so.
+      endCarry();
       if (!acceptsRef.current(moved)) return;
       dropRef.current(moved, targetRef.current);
     };
@@ -182,16 +220,16 @@ function useCardDrag(ref: RefObject<HTMLElement>, opts: {
       el.draggable = true;
       // Touch has no HTML5 drag at all — the same polyfill the sidebar uses
       // synthesises the events from a long press and a move.
-      addTouchDragSupport(el);
+      addTouchDragSupport(el, holds ? { ms: LONG_PRESS_MS, onHold: () => holdRef.current?.() } : undefined);
     }
     el.addEventListener('dragstart', onDragStart);
-    el.addEventListener('dragend', onDragEnd);
+    el.addEventListener('dragend', endCarry);
     el.addEventListener('dragover', onDragOver);
     el.addEventListener('dragleave', onDragLeave);
     el.addEventListener('drop', onDropEvt);
     return () => {
       el.removeEventListener('dragstart', onDragStart);
-      el.removeEventListener('dragend', onDragEnd);
+      el.removeEventListener('dragend', endCarry);
       el.removeEventListener('dragover', onDragOver);
       el.removeEventListener('dragleave', onDragLeave);
       el.removeEventListener('drop', onDropEvt);
@@ -202,7 +240,22 @@ function useCardDrag(ref: RefObject<HTMLElement>, opts: {
 
 /** One card, whichever kind of thing it holds — a folder and an item are the
  *  same object to the eye here, which is the whole point of the shape. */
-function Card({ icon, iconTitle, name, detail, aside, onOpen, dragItem, target, accepts, onDrop, fromKey, tour }: {
+/** A row's part in the selection, when rows can be selected. */
+interface RowSelection {
+  selected: boolean;
+  /** Something is selected on screen: a click selects instead of opening. */
+  selecting: boolean;
+  /** A click, a tap or the checkbox: `range` is Shift held (Shift+click). */
+  toggle: (range: boolean) => void;
+  /** A touch held on the row (see "Selection" in FolderBrowser). */
+  hold: () => void;
+  /** What dragging the row carries. */
+  carry: () => TreeItem[];
+}
+
+/** One card, whichever kind of thing it holds — a folder and an item are the
+ *  same object to the eye here, which is the whole point of the shape. */
+function Card({ icon, iconTitle, name, detail, aside, onOpen, dragItem, target, accepts, onDrop, fromKey, tour, selection }: {
   icon: JSX.Element;
   iconTitle?: string;
   name: string;
@@ -219,15 +272,59 @@ function Card({ icon, iconTitle, name, detail, aside, onOpen, dragItem, target, 
    *  destination and a direction, never a passenger. */
   dragItem?: TreeItem;
   target: DropTarget;
-  accepts: (drag: TreeItem) => boolean;
+  accepts: (drag: TreeItem[]) => boolean;
   onDrop: Drop;
+  /** Absent on a row that cannot be selected — "..", and every row of a
+   *  module whose rows cannot be. */
+  selection?: RowSelection;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  useCardDrag(ref, { dragItem, target, accepts, onDrop });
+  useCardDrag(ref, { dragItem, target, accepts, onDrop, carry: selection?.carry, onHold: dragItem ? selection?.hold : undefined });
+  // A row that is not dragged (a search's) still selects by holding: the
+  // libraries' own long press, the drag's polyfill not being there to time it.
+  const holdRefs = {
+    timer: useRef<ReturnType<typeof setTimeout> | null>(null),
+    start: useRef<{ x: number; y: number } | null>(null),
+    fired: useRef(false),
+  };
+  const longPress = selection && !dragItem
+    ? createLongPressHandlers(holdRefs, () => selection.hold(), { ms: LONG_PRESS_MS })
+    : {};
+  const dim = dragItem !== undefined && carried.value.has(keyOf(dragItem));
+  const shiftRef = useRef(false);
 
   return (
-    <div ref={ref} class="rounded-lg border border-border bg-bg hover:border-accent/50 transition-colors" {...(fromKey ? fromAttrs(fromKey) : {})}>
-      <div class="flex items-center gap-3 p-3 cursor-pointer" data-tour={tour} onClick={onOpen}>
+    <div
+      ref={ref}
+      class={`rounded-lg border transition-colors ${selection?.selected ? 'border-accent/60 bg-elevated' : 'border-border bg-bg hover:border-accent/50'} ${dim ? 'opacity-40' : ''}`}
+      {...(fromKey ? fromAttrs(fromKey) : {})}
+    >
+      <div
+        class="group flex items-center gap-3 p-3 cursor-pointer"
+        data-tour={tour}
+        // Shift-clicking a row would otherwise select the text between the two.
+        onMouseDown={(e) => { if (selection?.selecting && e.shiftKey) e.preventDefault(); }}
+        onClick={(e) => {
+          if (selection?.selecting) { selection.toggle(e.shiftKey); return; }
+          onOpen(e);
+        }}
+        {...longPress}
+      >
+        {selection && (
+          <input
+            type="checkbox"
+            checked={selection.selected}
+            aria-label={t('sessions.folder.selectRow', { name })}
+            class={`card-checkbox shrink-0 transition-opacity ${selection.selected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'}`}
+            onMouseDown={(e) => { e.stopPropagation(); shiftRef.current = e.shiftKey; }}
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => {
+              const range = shiftRef.current;
+              shiftRef.current = false;
+              selection.toggle(range);
+            }}
+          />
+        )}
         <div class="flex-1 min-w-0">
           <div class="text-sm font-medium text-primary flex items-start gap-1.5">
             {/* Before the name, not after it: these are scanned down a column,
@@ -276,24 +373,175 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
 
   const items = levelItems(tree, here, sessions);
 
-  /** Moving something INTO a folder, wherever that folder came from. The
-   *  model carries the cycle guard too (moveFolder). */
-  const moveInto = (drag: TreeItem, into: string | null) => edit(tr => {
-    if (drag.type === 'folder') moveFolder(tr, drag.id, into);
-    else placeSession(tr, drag.id, into);
+  // A search: what the folder on screen and everything below it hold, ranked
+  // (see the search's own comment below).
+  const found = query
+    ? searchItems(tree, here, sessions, name => {
+      const tier = scoreMatch(name, query);
+      return tier < NO_SCORE_MATCH ? tier : null;
+    })
+    : null;
+
+  // ── Selection ──────────────────────────────────────────────────────────────
+  // A file explorer's (2026-12-16, the user: "le principe Windows Explorer"),
+  // as the card library has it: a checkbox on each row, Shift+click for a
+  // range, and once anything is selected a click selects instead of opening.
+  // A folder selected stands for everything under it, its sub-folders
+  // included (decided 2026-11-04) — so a selection never needs more than the
+  // level on screen, and it is emptied on leaving it, and when the search
+  // changes, which changes the rows.
+  //
+  // By touch (the user, 2026-12-16 — the gesture of Android's Files and
+  // Photos): holding a row selects it; once something is selected, a tap
+  // selects or unselects, and holding a row that is not selected selects the
+  // range up to it; a finger that moves after the hold carries the selection
+  // off (touchDrag.ts's TouchHold). Holding a row already selected only picks
+  // it up: a range there would add the rows between it and the last one
+  // touched to a selection about to be dragged.
+  const selectable = !!source.selectable;
+  const [selected, setSelectedState] = useState<ReadonlySet<string>>(new Set());
+  // Also kept in a ref, written with the state: a drag reads it when it
+  // starts, which can be after a hold's selection and before the render that
+  // follows it.
+  const selectedRef = useRef(selected);
+  const setSelected = (next: ReadonlySet<string>) => { selectedRef.current = next; setSelectedState(next); };
+  const lastTouched = useRef<{ key: string; selected: boolean } | null>(null);
+  const masterRef = useRef<HTMLInputElement>(null);
+  const clearSelection = () => { setSelected(new Set()); lastTouched.current = null; };
+  useEffect(clearSelection, [here, query]);
+
+  /** The rows on screen, in their order: what a range runs along. */
+  const rows: TreeItem[] = found ?? items;
+  /** What is selected and on screen: never more — a row gone since (deleted
+   *  on another device, moved by a drop) is not selected any more. */
+  const picked = rows.filter(r => selected.has(keyOf(r)));
+  const selecting = picked.length > 0;
+
+  /** `select`: what the range does — Shift+click repeats what the last row
+   *  touched did; a hold always selects (rowSelection's hold). */
+  const toggle = (item: TreeItem, range: boolean, select?: boolean) => {
+    const key = keyOf(item);
+    const last = lastTouched.current;
+    if (range && last && selecting) {
+      const adds = select ?? last.selected;
+      const a = rows.findIndex(r => keyOf(r) === last.key);
+      const b = rows.findIndex(r => keyOf(r) === key);
+      if (a !== -1 && b !== -1) {
+        const next = new Set(selectedRef.current);
+        for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+          const k = keyOf(rows[i]!);
+          if (adds) next.add(k); else next.delete(k);
+        }
+        setSelected(next);
+        return;
+      }
+    }
+    const now = !selectedRef.current.has(key);
+    const next = new Set(selectedRef.current);
+    if (now) next.add(key); else next.delete(key);
+    setSelected(next);
+    lastTouched.current = { key, selected: now };
+  };
+
+  const rowSelection = (item: TreeItem): RowSelection | undefined => {
+    if (!selectable) return undefined;
+    const isSelected = selected.has(keyOf(item));
+    return {
+      selected: isSelected,
+      selecting,
+      toggle: (range) => toggle(item, range),
+      hold: () => {
+        if (isSelected) return;
+        if (!selecting) { setSelected(new Set([keyOf(item)])); lastTouched.current = { key: keyOf(item), selected: true }; return; }
+        toggle(item, true, true);
+      },
+      // Read at the drag's start, through the ref (see selectedRef).
+      carry: () => (selectedRef.current.has(keyOf(item)) ? rows.filter(r => selectedRef.current.has(keyOf(r))) : [item]),
+    };
+  };
+
+  useLayoutEffect(() => {
+    if (masterRef.current) masterRef.current.indeterminate = selecting && picked.length < rows.length;
+  });
+
+  /** Deletes what is selected: its items, and each folder with everything
+   *  under it — as deleting one folder from inside does (removeFolder below),
+   *  in one write, behind one confirmation that counts what goes. Never the
+   *  folder on screen: a selection is made of its rows. */
+  const removeSelection = () => {
+    const chosen = picked;
+    const doomed = selectionContent(tree, chosen, id => byId.has(id)).sessions.map(s => s.id);
+    const folders = chosen.filter(i => i.type === 'folder').map(i => i.id);
+    confirmModal(
+      t('sessions.folder.deleteSelection.title'),
+      folders.length > 0
+        ? t(doomed.length === 1 ? 'sessions.folder.deleteSelection.withFolders' : 'sessions.folder.deleteSelection.withFoldersPlural', { n: doomed.length })
+        : t(doomed.length === 1 ? 'sessions.folder.deleteSelection.message' : 'sessions.folder.deleteSelection.messagePlural', { n: doomed.length }),
+      t('common.delete'),
+      () => { void (async () => {
+        const after = doomed.length > 0 ? await source.deleteItems(doomed) : undefined;
+        if (folders.length > 0) edit(tr => { for (const id of folders) deleteFolderTree(tr, id); });
+        clearSelection();
+        if (after) await after();
+      })(); },
+    );
+  };
+
+  /** The row between the search box and the list: select all, the count, and
+   *  what a selection can be done with. */
+  const selectionBar = selectable && rows.length > 0 && (
+    <div class="mt-3 flex items-center justify-between gap-2 min-h-9 px-3">
+      <label class="flex items-center gap-2 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          class="card-checkbox"
+          ref={masterRef}
+          checked={picked.length === rows.length}
+          onChange={() => {
+            lastTouched.current = null;
+            setSelected(picked.length === rows.length ? new Set() : new Set(rows.map(keyOf)));
+          }}
+        />
+        <span class="text-xs text-dim">
+          {selecting
+            ? t('sessions.folder.masterSelected', { count: picked.length, total: rows.length })
+            : t('sessions.folder.masterSelectAll', { count: rows.length })}
+        </span>
+      </label>
+      {selecting && (
+        <span class="flex gap-1 items-center">
+          {source.selectionActions?.(picked, clearSelection)}
+          <IconButton label={t('sessions.folder.deleteSelection.title')} variant="danger" onClick={removeSelection}>
+            <TrashIcon size={14} />
+          </IconButton>
+        </span>
+      )}
+    </div>
+  );
+
+  /** Moving things INTO a folder, wherever that folder came from — in one
+   *  write. The model carries the cycle guard too (moveFolder). */
+  const moveInto = (drag: TreeItem[], into: string | null) => edit(tr => {
+    for (const d of drag) {
+      if (d.type === 'folder') moveFolder(tr, d.id, into);
+      else placeSession(tr, d.id, into);
+    }
   });
 
   const onDrop: Drop = (drag, target) => {
     if (target.kind === 'session') return; // an analysis takes no drop
     moveInto(drag, target.id);
+    // What was carried has left this level: so has the selection.
+    clearSelection();
   };
 
   /** A folder cannot land in itself, nor anywhere below itself — the model
    *  refuses it too (moveFolder, applyDrop), but a drop indicator that lights
-   *  up for a move that will not happen is a lie told before the fact. */
-  const folderAccepts = (folderIdHere: string) => (drag: TreeItem) =>
-    drag.type === 'session'
-    || (drag.id !== folderIdHere && !isFolderDescendant(tree, drag.id, folderIdHere));
+   *  up for a move that will not happen is a lie told before the fact. One
+   *  such folder in what is carried and none of it lands. */
+  const folderAccepts = (folderIdHere: string) => (drag: TreeItem[]) => drag.every(d =>
+    d.type === 'session'
+    || (d.id !== folderIdHere && !isFolderDescendant(tree, d.id, folderIdHere)));
 
   /** An analysis row is no position — see the zone table at the top of this
    *  file. */
@@ -419,16 +667,14 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
   // here landing nowhere in sight. Nothing is dragged either: a flattened list
   // has no levels to drop into. Opening a folder found leaves the search
   // behind: that folder is where you were looking to go, not a narrower search.
-  if (query) {
-    const found = searchItems(tree, here, sessions, name => {
-      const tier = scoreMatch(name, query);
-      return tier < NO_SCORE_MATCH ? tier : null;
-    });
+  // Its rows select like any (found above).
+  if (found) {
     return (
       <>
       {breadcrumbRow(false)}
       {toolbar}
-      <div class="mt-4 space-y-2">
+      {selectionBar}
+      <div class={`${selectionBar ? 'mt-1' : 'mt-4'} space-y-2`}>
         {found.length === 0
           ? <EmptyState>{source.noResults}</EmptyState>
           : found.map(item => {
@@ -446,6 +692,7 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
                   accepts={() => false}
                   onDrop={() => {}}
                   fromKey={`folder:${folder.id}`}
+                  selection={rowSelection(item)}
                 />
               );
             }
@@ -464,6 +711,7 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
                 onDrop={() => {}}
                 fromKey={`${source.key}:${s.id}`}
                 tour={source.tour}
+                selection={rowSelection(item)}
               />
             );
           })}
@@ -476,8 +724,9 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
     <>
       {breadcrumbRow(true)}
       {toolbar}
+      {selectionBar}
 
-      <div class="mt-3 space-y-2">
+      <div class={`${selectionBar ? 'mt-1' : 'mt-3'} space-y-2`}>
         {/* The way out, first in the list and before anything else — it is both
             the click that climbs a level and the target that sends an analysis
             up there, which is why it has to be a card like the others rather
@@ -520,6 +769,7 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
                   accepts={folderAccepts(folder.id)}
                   onDrop={onDrop}
                   fromKey={`folder:${folder.id}`}
+                  selection={rowSelection(item)}
                 />
               );
             }
@@ -537,6 +787,7 @@ export function FolderBrowser({ source, items: sessions, query, folderId, onOpen
                 target={{ kind: 'session', id: session.id }}
                 accepts={sessionAccepts}
                 onDrop={onDrop}
+                selection={rowSelection(item)}
                 fromKey={`${source.key}:${session.id}`}
                 tour={source.tour}
               />

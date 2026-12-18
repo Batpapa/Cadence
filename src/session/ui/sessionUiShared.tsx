@@ -3,7 +3,7 @@ import { t } from '../../services/i18nService';
 import { TrashIcon, NotesIcon, MoreHorizontalIcon, CloudUpIcon } from '../../components/icons';
 import type { AutoUploadState } from '../companionAudio';
 import { IconButton, InlineStatus } from '../../components/ui';
-import { confirmModal } from '../../components/modal';
+import { confirmModal, showModal, closeModalOf } from '../../components/modal';
 import { useContextMenu, type ContextMenuEntry } from '../../components/contextMenu';
 import type { IndexProgress } from '../recognition/indexStore';
 import type { Detection } from '../model';
@@ -50,6 +50,58 @@ const NOT_ON_DRIVE_TITLE: Record<Exclude<DriveAudioState, 'on'>, string> = {
  *  Hover never changes the HUE, only its lightness: colour is state here, as on
  *  the header's indicator, and an accent-on-hover idle icon read as an upload
  *  started and stuck (2026-09-08). */
+/** What Drive said of some recordings' copies (companionAudio's verifyCopies). */
+export interface DriveCopies { proven: Set<string>; gone: string[]; outdated: string[]; checked: boolean }
+
+/** Waits for Drive's answer before a deletion is asked, in view when it is
+ *  slow: a sign-in window may be up, or one the browser blocked without a word
+ *  can hold it a minute (driveService's OAUTH_TIMEOUT_MS) — a click with no
+ *  answer meanwhile reads as a dead button. Shown only past a short delay, so
+ *  that the usual answer, a fraction of a second, does not flash a window.
+ *  Cancel drops the question; a failure counts as "not checked". */
+export function afterDriveCheck(check: Promise<DriveCopies>, then: (copies: DriveCopies) => void): void {
+  const body = document.createElement('p');
+  body.className = 'text-sm text-muted leading-relaxed';
+  body.textContent = t('sessions.forgetAudio.checking');
+  let cancelled = false, shown = false;
+  const timer = setTimeout(() => {
+    shown = true;
+    showModal(t('sessions.forgetAudio.title'), body, [
+      { label: t('common.cancel'), onClick: () => { cancelled = true; closeModalOf(body); } },
+    ], { onDismiss: () => { cancelled = true; } });
+  }, 400);
+  void check
+    .catch((): DriveCopies => ({ proven: new Set(), gone: [], outdated: [], checked: false }))
+    .then(copies => {
+      clearTimeout(timer);
+      if (cancelled) return;
+      if (shown) closeModalOf(body);
+      then(copies);
+    });
+}
+
+/** "Delete from this device", for one recording (an analysis's page, a
+ *  transcription's): with a record of a copy on Drive, Drive is asked first
+ *  whether it is really there (2026-12-18, the user — companionAudio's
+ *  verifyCopies), and the question says what is known: freed and
+ *  downloadable again; else why there is no copy to count on — gone, older
+ *  than this one (a repair not sent yet), or not checkable — followed by
+ *  `noCopy`, the module's own words for a recording with no copy anywhere
+ *  else (an analysis's detections, a transcription's score). */
+export function confirmForgetHere({ synced, verify, noCopy, onConfirm }: {
+  synced: boolean;
+  verify: () => Promise<DriveCopies>;
+  noCopy: string;
+  onConfirm: () => void;
+}): void {
+  const ask = (message: string) => confirmModal(t('sessions.forgetAudio.title'), message, t('sessions.forgetAudio'), onConfirm);
+  if (!synced) { ask(noCopy); return; }
+  afterDriveCheck(verify(), ({ proven, outdated, checked }) => ask(
+    proven.size > 0 ? t('sessions.forgetAudio.messageSynced')
+      : `${t(!checked ? 'sessions.forgetAudio.unverifiedNote' : outdated.length ? 'sessions.forgetAudio.outdatedNote' : 'sessions.forgetAudio.goneNote')} ${noCopy}`,
+  ));
+}
+
 export function NotOnDriveBtn({ state, onClick }: { state: Exclude<DriveAudioState, 'on'>; onClick: () => void }) {
   const uploading = state === 'uploading';
   const tone =

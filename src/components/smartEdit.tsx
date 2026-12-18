@@ -2,9 +2,9 @@ import { useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import { appState } from '../store';
 import { showModal, renderModalBody, closeModal, MODAL_W } from './modal';
-import { IconButton } from './ui';
+import { ExplainButton, ExplainText } from './ui';
 import { askIncompleteExport } from './incompleteExportModal';
-import { CheckIcon, ClipboardIcon, CopyIcon, FileIcon, HelpIcon, ImportTrayIcon, SaveIcon, UploadIcon, WandIcon, WarningTriangleIcon } from './icons';
+import { CheckIcon, ClipboardIcon, CopyIcon, FileIcon, ImportTrayIcon, SaveIcon, UploadIcon, WandIcon, WarningTriangleIcon } from './icons';
 import { t } from '../services/i18nService';
 import { toDateStr } from '../utils';
 import { copyText, copyTextWhenReady, downloadTextFile } from '../services/fileTransfer';
@@ -225,18 +225,9 @@ function SmartEdit({ onClose }: { onClose: () => void }) {
               <span class="text-primary">{t('smartEdit.withContent')}</span>
             </label>
             {/* Outside the label: opening the explanation must not tick the box. */}
-            <IconButton
-              on={contentHintOpen}
-              label={t('settings.explain')}
-              aria-expanded={contentHintOpen}
-              onClick={() => setContentHintOpen(o => !o)}
-            >
-              <HelpIcon size={14} />
-            </IconButton>
+            <ExplainButton open={contentHintOpen} onToggle={() => setContentHintOpen(o => !o)} />
           </div>
-          {contentHintOpen && (
-            <p class="text-xs text-dim leading-relaxed mt-2 px-3 py-2 rounded-lg border border-border bg-surface">{t('smartEdit.withContentHint')}</p>
-          )}
+          {contentHintOpen && <ExplainText class="mt-2">{t('smartEdit.withContentHint')}</ExplainText>}
         </div>
         <div class="flex flex-wrap gap-2">
           <button class={`btn-soft ${ACTION} ${dataCopied ? 'text-success' : ''}`} disabled={preparing} onClick={() => { void copyData(); }}>

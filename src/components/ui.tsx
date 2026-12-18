@@ -4,7 +4,8 @@
 // directly. Thin on purpose: a component here decides the LOOK, never what the
 // control does.
 import type { ComponentChildren, JSX } from 'preact';
-import { CheckIcon, WarningTriangleIcon, CrossIcon } from './icons';
+import { CheckIcon, WarningTriangleIcon, CrossIcon, HelpIcon } from './icons';
+import { t } from '../services/i18nService';
 
 type ButtonProps = Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, 'size' | 'label'>;
 
@@ -39,6 +40,33 @@ export function IconButton({ label, size = 'sm', variant = 'ghost', on = false, 
       {children}
     </button>
   );
+}
+
+/** The `?` beside a setting's name that unfolds what it does, rather than every
+ *  setting carrying a permanent paragraph (the general settings' row, where it
+ *  began). One drawing everywhere since 2026-12-18 (the user): there were
+ *  seven copies, two looks for an open `?` — the accent colour, or a filled
+ *  square — and two backgrounds for the explanation. The caller holds `open`
+ *  and puts `ExplainText` where its layout wants it, under its row. */
+export function ExplainButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    // A 32 px target around the 14 px drawing, its margins cancelled so that
+    // the name's line keeps its height. Open: the accent colour alone.
+    <IconButton
+      label={t('settings.explain')}
+      class={`-my-2 -mx-1.5${open ? ' text-accent hover:text-accent' : ''}`}
+      aria-expanded={open}
+      onClick={onToggle}
+    >
+      <HelpIcon size={14} />
+    </IconButton>
+  );
+}
+
+/** What an `ExplainButton` unfolds. A div, not a p: an explanation may hold
+ *  more than a sentence (the analyses' name template lists its fields). */
+export function ExplainText({ children, class: cls = '' }: { children: ComponentChildren; class?: string }) {
+  return <div class={`text-xs text-dim leading-relaxed px-3 py-2 rounded-lg border border-border bg-bg${cls ? ' ' + cls : ''}`}>{children}</div>;
 }
 
 /** An option that is on or off. One drawing for the whole app (the settings'

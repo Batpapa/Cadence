@@ -611,6 +611,14 @@ export class TuneSearch {
         }
     }
     /**
+    * Settings read in a loop, from their end back to their start (default off: FolkFriend's
+    * search). Set before `finish` (after it, `finish` again).
+    * @param {boolean} on
+    */
+    set_circular(on) {
+        wasm.tunesearch_set_circular(this.__wbg_ptr, on);
+    }
+    /**
     * Adds an index (JSON text, FolkFriend's format). Call `finish` once every index is in.
     * Returns the settings read, -1 when the text is not JSON.
     * @param {string} text

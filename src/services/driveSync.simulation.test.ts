@@ -49,6 +49,7 @@ type Upload =
   | 'commit-then-500'             // bytes landed, gateway answered an error
   | 'commit-then-hang'            // bytes landed, tab was killed before the answer
   | 'commit-then-wait'            // bytes landed, the answer is held back on purpose
+  | 'land-later'                  // the bytes land only when the test says so; no answer ever
   | 'error-before-commit';        // genuinely nothing happened (offline)
 
 class FakeDrive {
@@ -60,6 +61,9 @@ class FakeDrive {
   /** Releases an upload answer held by 'commit-then-wait'. Lets two tabs write
    *  in one order and be acknowledged in the other. */
   release: (() => void) | null = null;
+  /** Lands an upload held by 'land-later' — Drive committing a write after
+   *  the page that sent it is gone (seen 2026-12-17: 13.6 s late). */
+  landLate: (() => void) | null = null;
 
   write(payload: string): void { this.body = payload; this.version++; this.commits++; }
   /** Drive bumps `version` for server-side churn nobody asked for (indexing…). */
@@ -88,6 +92,13 @@ function installFetch(drive: FakeDrive): void {
       const outcome = drive.nextUpload;
       drive.nextUpload = 'ok';
       if (outcome === 'error-before-commit') throw new TypeError('Failed to fetch');
+      if (outcome === 'land-later') {
+        const body = String(init!.body);
+        drive.landLate = () => { drive.write(body); drive.landLate = null; };
+        return new Promise((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        });
+      }
       drive.write(String(init!.body));
       if (outcome === 'commit-then-network-error') throw new TypeError('Failed to fetch');
       if (outcome === 'commit-then-500') return response(500, {});
@@ -996,5 +1007,157 @@ describe('a click on the red cloud is answered (2026-12-06)', () => {
     expect(s.mod.getDriveStatus()).toBe('connected');
     expect(s.mod.lastDriveSyncError()).toBeNull();
     expect(s.mod.hasUnpushedChanges()).toBe(false);
+  });
+});
+
+// ── An upload that lands LATE, after a newer one (2026-12-17) ────────────────
+// Seen on a test Drive: a page's upload landed 13.6 s after it was sent, after
+// the reloaded page had pushed newer data. Drive then held an OLDER state of
+// this device's data, and the next read applied it — the newer edits silently
+// taken back (a conflict instead, with edits made since). Now recognised by
+// the note of that upload, kept when the next upload overwrote it
+// (driveService's ownLateWrite): local kept, and pushed again.
+
+describe('an upload that lands after a newer one', () => {
+  const localNote = (s: Session) => (s.local as unknown as { note?: string }).note;
+
+  /** The page `s` sends `value`; Drive will commit it only on landLate(). The
+   *  page is then gone (reloaded): its upload is never answered. */
+  async function sendLate(s: Session, value: string): Promise<void> {
+    advance(60_000);
+    edit(s, u => { u.note = value; });
+    drive.nextUpload = 'land-later';
+    void s.mod.manualSync();
+    await flushMicrotasks();
+    expect(drive.landLate).not.toBeNull();
+  }
+
+  it('landing before the reloaded page pushes: recognised as before, nothing asked', async () => {
+    const s1 = await connectedAndInSync();
+    await sendLate(s1, 'second');
+    advance(3_000);
+    const s2 = await openTab(s1.local);
+    expect(await reconcile(s2)).toEqual({ screen: 'none' });
+    drive.landLate!();
+    await s2.mod.manualSync();
+    expect(s2.duringFlush).toEqual([{ screen: 'none' }]);
+    expect(driveNote()).toBe('second');
+  });
+
+  it('landing after the reloaded page pushed the same data: kept, and Drive put back', async () => {
+    const s1 = await connectedAndInSync();
+    await sendLate(s1, 'second');
+    advance(3_000);
+    const s2 = await openTab(s1.local);
+    expect(await reconcile(s2)).toEqual({ screen: 'none' });
+    await s2.mod.manualSync();
+    const pushed = drive.payload()!._lastModified;
+    advance(2_000);
+    drive.landLate!();
+    expect(drive.payload()!._lastModified).toBeLessThan(pushed!);   // Drive went back
+
+    advance(60_000);
+    expect(await reconcile(s2)).toEqual({ screen: 'none' });
+    await s2.mod.manualSync();
+    expect(drive.payload()!._lastModified).toBeGreaterThan(pushed!); // and forward again
+    expect(driveNote()).toBe('second');
+  });
+
+  it('landing after the reloaded page pushed NEWER data: never taken back (was: applied silently)', async () => {
+    const s1 = await connectedAndInSync();
+    await sendLate(s1, 'second');
+    advance(3_000);
+    const s2 = await openTab(s1.local);
+    expect(await reconcile(s2)).toEqual({ screen: 'none' });
+    advance(1_000);
+    edit(s2, u => { u.note = 'third'; });
+    await s2.mod.manualSync();
+    advance(2_000);
+    drive.landLate!();
+    expect(driveNote()).toBe('second');
+
+    advance(60_000);
+    expect(await reconcile(s2)).toEqual({ screen: 'none' });
+    expect(localNote(s2)).toBe('third');
+    await s2.mod.manualSync();
+    expect(driveNote()).toBe('third');
+    // Settled: the next read finds nothing to say.
+    expect(await reconcile(s2)).toEqual({ screen: 'none' });
+  });
+
+  it('seen only a day later — the app closed meanwhile: still recognised (the review of 2026-12-17)', async () => {
+    const s1 = await connectedAndInSync();
+    await sendLate(s1, 'second');
+    advance(3_000);
+    const s2 = await openTab(s1.local);
+    expect(await reconcile(s2)).toEqual({ screen: 'none' });
+    edit(s2, u => { u.note = 'third'; });
+    await s2.mod.manualSync();
+    drive.landLate!();
+    advance(25 * 60 * 60_000);
+    const s3 = await openTab(s2.local);           // reopened the next day
+    expect(await reconcile(s3)).toEqual({ screen: 'none' });
+    await s3.mod.manualSync();
+    expect(driveNote()).toBe('third');
+  });
+
+  it('a read finding Drive where we left it, 10 minutes on, lets the note go: that content later is a revert, taken', async () => {
+    const s1 = await connectedAndInSync();
+    await sendLate(s1, 'second');                 // never landed
+    advance(3_000);
+    const s2 = await openTab(s1.local);
+    expect(await reconcile(s2)).toEqual({ screen: 'none' });
+    await s2.mod.manualSync();                    // the note kept
+    advance(15 * 60_000);
+    edit(s2, u => { u.note = 'third'; });
+    await s2.mod.manualSync();                    // Drive found at our base: let go
+    advance(60_000);
+    drive.landLate!();                            // stands for the user restoring that revision
+    expect(await reconcile(s2)).toEqual({ screen: 'apply' });
+  });
+
+  it('edited again before reading it: no question either (was: the conflict screen)', async () => {
+    const s1 = await connectedAndInSync();
+    await sendLate(s1, 'second');
+    advance(3_000);
+    const s2 = await openTab(s1.local);
+    expect(await reconcile(s2)).toEqual({ screen: 'none' });
+    edit(s2, u => { u.note = 'third'; });
+    await s2.mod.manualSync();
+    drive.landLate!();
+    advance(60_000);
+    edit(s2, u => { u.note = 'fourth'; });
+    await s2.mod.manualSync();
+    expect(s2.duringFlush).toEqual([{ screen: 'none' }]);
+    expect(driveNote()).toBe('fourth');
+  });
+
+  it('a tab opened alongside, whose upload left after this page started, is still taken from Drive', async () => {
+    // Its data may hold what this page never saw: applied, as before — never
+    // pushed over.
+    const s = await connectedAndInSync();
+    advance(1_000);
+    const here = await openTab(structuredClone(s.local));
+    await sendLate(s, 'only in the other tab');   // sent after `here` started
+    advance(1_000);
+    edit(here, u => { u.extra = 1; });
+    await here.mod.manualSync();                  // keeps the other's note
+    drive.landLate!();
+    advance(60_000);
+    expect(await reconcile(here)).toEqual({ screen: 'apply' });
+    expect(localNote(here)).toBe('only in the other tab');
+  });
+
+  it('a deliberate revert of the file to an earlier version of ours is still taken (the 2026-08-31 incident)', async () => {
+    const s = await connectedAndInSync();
+    const earlier = drive.body!;
+    advance(60_000);
+    edit(s, u => { u.note = 'second'; });
+    await s.mod.manualSync();
+    expect(driveNote()).toBe('second');
+    advance(60_000);
+    drive.write(earlier);                         // restored from Drive's history
+    expect(await reconcile(s)).toEqual({ screen: 'apply' });
+    expect(localNote(s)).toBe('first');
   });
 });

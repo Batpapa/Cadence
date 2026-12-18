@@ -22,6 +22,16 @@
 //  - Divergence is NEVER resolved silently. The old "same device wrote Drive →
 //    newer timestamp wins" shortcut is gone: last writer says nothing about
 //    lineage (a stale tab writes later yet carries older data).
+//  - One case IS lineage, proven rather than guessed (2026-12-17): Drive holds
+//    one of THIS device's uploads that never got its answer and was followed
+//    by a newer one — it landed late (seen on a test Drive: 13.6 s late, after
+//    the reloaded page had already pushed newer data). Prepared before this
+//    page read its data, its content was saved on the device first, so this
+//    page started from it: an earlier state of local, not news. Applied, it
+//    would silently take local back. Kept local, re-pushed — `ownEarlierWrite`
+//    (driveService's ownLateWrite). Only those uploads: an older stamp of this
+//    device alone is also what a deliberate revert of the file looks like,
+//    which must still be taken (the test of the 2026-08-31 incident below).
 
 export interface ReconcileInputs {
   /** False when the Drive file exists but holds nothing usable (empty husk). */
@@ -43,6 +53,11 @@ export interface ReconcileInputs {
   /** Local edit counter / its value at last sync. */
   editSeq: number;
   syncedSeq: number;
+  /** Drive's content is one of this device's uploads that never got its
+   *  answer, followed by a newer one, prepared before this page read its
+   *  data: an earlier state of local's own lineage, already part of local. A
+   *  tab open alongside, whose upload left after this page started, is not. */
+  ownEarlierWrite?: boolean;
 }
 
 export interface ReconcileDecision {
@@ -51,7 +66,16 @@ export interface ReconcileDecision {
    *  caller should record driveVersion as the new base (a phantom version
    *  bump, or a base known by its content stamp only — below). */
   adoptVersion: boolean;
+  /** Drive holds an earlier state of local (ownEarlierWrite): local is kept
+   *  and must go up again, or Drive stays behind — and another device would
+   *  take that earlier state. Set with `adoptVersion`, so the push's
+   *  precondition passes over exactly the version just read. */
+  repush?: boolean;
 }
+
+/** ownEarlierWrite's verdict: local kept, Drive's version adopted as the base,
+ *  local pushed over it. */
+const KEEP_AND_REPUSH: ReconcileDecision = { action: 'none', adoptVersion: true, repush: true };
 
 export function decideReconcile(i: ReconcileInputs): ReconcileDecision {
   // Drive holds nothing usable: local is the only real copy, keep it (a later
@@ -75,6 +99,7 @@ export function decideReconcile(i: ReconcileInputs): ReconcileDecision {
     if (i.hasData && i.driveTs > 0 && i.driveTs === i.syncedTs) {
       return { action: 'none', adoptVersion: true };
     }
+    if (i.ownEarlierWrite) return KEEP_AND_REPUSH;
     if (!localMoved) return { action: 'apply', adoptVersion: false };
     return { action: 'conflict', adoptVersion: false };
   }
@@ -94,6 +119,7 @@ export function decideReconcile(i: ReconcileInputs): ReconcileDecision {
     // stamps and the local wall clock as the pre-redesign code did; the clock
     // comparisons went, the stamp's proof stays — it is not transitional.
     if (i.driveTs === i.syncedTs) return { action: 'none', adoptVersion: true };
+    if (i.ownEarlierWrite) return KEEP_AND_REPUSH;
     if (!localMoved) return { action: 'apply', adoptVersion: false };
     return { action: 'conflict', adoptVersion: false };
   }

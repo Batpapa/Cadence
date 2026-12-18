@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { cardOfTuneId } from '../detections';
 import type { Card } from '../../types';
 import { primeCachedTuneNames, cachedTuneName, ensureTuneNameIndex } from '../../services/tuneNameIndexService';
-import { titleCaseTuneName } from '../../services/tuneDisplayName';
+import { shownIndexName } from '../../services/tuneDisplayName';
 import { getContext } from '../../store';
 import { theSessionNumberOf } from '../recognition/indexedId';
 import { unnamedTuneLabel } from '../unnamedTune';
@@ -12,10 +12,12 @@ import { unnamedTuneLabel } from '../unnamedTune';
 // ── What a recognised tune is called ─────────────────────────────────────────
 // A detection carries a tune id ("thesession:55", "card:<id>" —
 // recognition/indexedId.ts) and, as a fallback only, the name it had when it
-// was written (Detection.title): the recognition index's, which holds
-// TheSession's names ENTIRELY in lower case (0 capitals across its 46 867
-// aliases, measured on the real file), because matching ignores case. So
-// "mcgoldrick's", where the same tune imported as a card reads "McGoldrick's".
+// was written (Detection.title): the recognition index's — until 2026-12-18
+// FolkFriend's, which held TheSession's names ENTIRELY in lower case (0
+// capitals across its 46 867 aliases, measured on the real file), because
+// matching ignores case: "mcgoldrick's", where the same tune imported as a
+// card reads "McGoldrick's". Since, TheSession's own as it writes it ("Kesh,
+// The"), the index being built on the device from TheSession-data.
 //
 // The id is the durable thing, so the name is looked UP from it, in the order
 // of how much each source is worth (decided with the user, 2026-09-10):
@@ -24,9 +26,10 @@ import { unnamedTuneLabel } from '../unnamedTune';
 //      it is the only name the user recognises as theirs.
 //   2. TheSession's name index, if this device has it — the authoritative
 //      spelling, offline, free.
-//   3. Otherwise: start fetching that index, and re-case the stored title in
-//      the meantime. Rules are tolerable here because nothing is stored from
-//      them and they are corrected the moment the index lands.
+//   3. Otherwise: start fetching that index, and show the stored title in
+//      the meantime (shownIndexName: re-cased when in lower case, the article
+//      put back in front). Rules are tolerable here because nothing is stored
+//      from them and they are corrected the moment the index lands.
 //   4. No title either (an index without a name for the tune, 2026-12-06):
 //      the index and the tune's id in it, made here and never stored — the
 //      name only exists where it is shown (the user).
@@ -67,6 +70,6 @@ export function tuneName(d: { tuneId: string; title?: string }, cardOf?: (tuneId
   const indexed = number !== null ? cachedTuneName(number) : undefined;
   if (indexed) return { text: indexed, exact: true };
 
-  if (d.title) return { text: titleCaseTuneName(d.title), exact: false };
+  if (d.title) return { text: shownIndexName(d.title), exact: false };
   return { text: unnamedTuneLabel(d.tuneId), exact: false };
 }

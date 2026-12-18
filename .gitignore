@@ -31,3 +31,7 @@ experiments/threshold-sweep/.cache/
 transcriptor/out/
 transcriptor/rust/target/
 transcriptor/rust/pkg-*/
+# The ABC reader's Rust build and wasm-pack output (transcriptor/abccontour/README.md; the
+# shipped one is in vendor/abccontour/).
+transcriptor/abccontour/target/
+transcriptor/abccontour/pkg-*/

@@ -9,6 +9,7 @@ import { DEBUG_LIVE_AUDIO } from './sessionConfig';
 import type { CardIndexTune } from './recognition/cardIndex';
 import type { LiveLook } from './recognition/screenDetections';
 import { BUILT_IN_INDEXES, type ExternalIndexDescriptor } from './recognition/externalIndex';
+import { freshTheSessionIndex } from './recognition/theSessionRebuild';
 
 // ── Main-thread wrapper around the recognition worker (ffWorker.ts) ───────────
 // Implements RecognitionSink: PCM sources (mic worklet, decoded file) feed it
@@ -104,6 +105,9 @@ export class RecognitionClient implements RecognitionSink {
    *  over and the worker has moved on. */
   private cardsStep: IndexProgress | null = null;
   private cardsRead = false;
+  /** A live recording's: TheSession's index, looked at once it has ended
+   *  (theSessionRebuild.ts), nothing competing with it meanwhile. */
+  private freshAfter: ExternalIndexDescriptor | null = null;
 
   constructor(sampleRate: number, callbacks: RecognitionCallbacks = {}, options: RecognitionOptions = {}) {
     this.cb = callbacks;
@@ -165,15 +169,26 @@ export class RecognitionClient implements RecognitionSink {
       }
     };
 
-    // `init` goes at once, so that it is the worker's first message whatever
+    // `init` goes first, so that it is the worker's first message whatever
     // the caller sends next; the cards follow when gathered (some ABC may come
     // off this device's database), and the worker waits for them before it
     // loads the index. A failure to gather sends none rather than stalling.
     const sources = recognitionSources?.() ?? null;
-    this.send({
+    const indexes = sources?.indexes ?? [...BUILT_IN_INDEXES];
+    // TheSession's index made fresh first for a file — an import, a
+    // re-analysis: a build under way, or one due, is waited for (seconds,
+    // next to the analysis), its steps on the loading line. Never for a live
+    // recording, which starts on the copy kept, keeps it to its end, and looks
+    // for a newer one once over (dispose). (theSessionRebuild.ts)
+    const theSession = indexes.find(d => d.build === 'thesession-data');
+    const fresh = theSession && options.file
+      ? freshTheSessionIndex(theSession, p => { this.workerStep = p; this.sayInit(); })
+      : Promise.resolve();
+    if (theSession && !options.file) this.freshAfter = theSession;
+    const initSent = fresh.then(() => this.send({
       type: 'init', sampleRate, hopS: options.hopS, tempo: options.tempo, file: options.file,
-      cards: sources?.cards ?? false, indexes: sources?.indexes ?? [...BUILT_IN_INDEXES], sourceOrder: sources?.sourceOrder ?? [],
-    });
+      cards: sources?.cards ?? false, indexes, sourceOrder: sources?.sourceOrder ?? [],
+    }));
     if (sources?.cards) {
       // On a line of its own beside the worker's step (the user, 2026-11-16):
       // both go on at once. Once read, the count stays only while the worker
@@ -189,7 +204,7 @@ export class RecognitionClient implements RecognitionSink {
         this.sayInit();
       };
       void sources.gatherCards(onRead, count => this.cb.onCardsUnreachable?.(count)).catch((e: unknown) => { console.warn('[recognition] cards not gathered', e); return []; })
-        .then(tunes => this.send({ type: 'cards', tunes }));
+        .then(tunes => initSent.then(() => this.send({ type: 'cards', tunes })));
     }
   }
 
@@ -234,6 +249,8 @@ export class RecognitionClient implements RecognitionSink {
 
   dispose(): void {
     this.worker.terminate();
+    if (this.freshAfter) void freshTheSessionIndex(this.freshAfter);
+    this.freshAfter = null;
     // Unblock any source still awaiting an ack.
     this.ackQueue.forEach(fn => fn());
     this.ackQueue = [];

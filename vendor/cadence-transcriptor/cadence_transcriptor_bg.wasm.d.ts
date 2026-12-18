@@ -35,6 +35,7 @@ export function tunesearch_query(a: number, b: number, c: number, d: number): vo
 export function tunesearch_query_n(a: number, b: number, c: number, d: number, e: number): void;
 export function tunesearch_query_weighted(a: number, b: number, c: number, d: number, e: number, f: number): void;
 export function tunesearch_set_aliases(a: number, b: number, c: number, d: number, e: number): void;
+export function tunesearch_set_circular(a: number, b: number): void;
 export function tunesearch_set_extra(a: number, b: number): void;
 export function tunesearch_set_min_query_length(a: number, b: number): void;
 export function tunesearch_set_num_repass(a: number, b: number): void;

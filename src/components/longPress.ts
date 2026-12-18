@@ -10,7 +10,10 @@ import { useRef } from 'preact/hooks';
 // (e.g. useContextMenu). Same gesture, different things done with it per
 // caller — not a full "long-press menu" component, just the raw detection.
 
-const DEFAULT_MS = 550;
+/** How long a press must hold to be a long press — the same everywhere a list
+ *  selects by it (the card and detection libraries, the folder browser). */
+export const LONG_PRESS_MS = 550;
+const DEFAULT_MS = LONG_PRESS_MS;
 const DEFAULT_MOVE_TOLERANCE = 10;
 
 export interface LongPressRefs {

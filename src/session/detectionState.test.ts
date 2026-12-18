@@ -318,3 +318,114 @@ describe('DetectionTracker — the live screen\'s provisional name (screenDetect
     expect(t.rawIdOf('p')).toBe('r');
   });
 });
+
+describe('DetectionTracker.carryOver — a re-analysis keeps what the user put on it (2026-12-17)', () => {
+  const none = () => false;
+
+  it('a confirmed detection lands on the new one covering it, under its own id, with its tune and marks', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [det('old', { start: 10, end: 60, userConfirmed: true, liked: true, notes: 'n' }, MORRISON)] }, none);
+    t.finish([open(det('new', { start: 12, end: 62 }))]);
+    const d = t.list();
+    expect(d.map(x => [x.id, x.tuneId, x.start, x.end, x.liked, x.notes, x.userConfirmed])).toEqual([['old', '99', 12, 62, true, 'n', true]]);
+    expect(t.carriedTargets().get('old')).toBe('old');
+  });
+
+  it('a rated detection counts as confirmed (rating confirms)', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [det('old', {}, MORRISON)] }, d => d.id === 'old');
+    t.finish([open(det('new'))]);
+    expect(t.list().map(x => [x.id, x.tuneId])).toEqual([['old', '99']]);
+  });
+
+  it('a confirmation nothing covers any more stays as it was', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [det('old', { start: 10, end: 60, userConfirmed: true })] }, none);
+    t.finish([open(det('new', { start: 100, end: 150 }, MORRISON))]);
+    expect(t.list().map(x => [x.id, x.start, x.end])).toEqual([['old', 10, 60], ['new', 100, 150]]);
+  });
+
+  it('two confirmations on one new detection: the one it covers most wins', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [
+      det('a', { start: 10, end: 30, userConfirmed: true }, KESH),
+      det('b', { start: 30, end: 90, userConfirmed: true }, MORRISON),
+    ] }, none);
+    t.finish([open(det('new', { start: 10, end: 90 }))]);
+    expect(t.list().map(x => [x.id, x.tuneId])).toEqual([['b', '99']]);
+    expect(t.dominated().map(x => [x.loser.id, x.winner.id])).toEqual([['a', 'b']]);
+    expect(t.carriedTargets().get('a')).toBe('b');
+  });
+
+  it('a heart and a note not confirmed go to the stretch, whatever its tune, without confirming it', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [det('old', { start: 10, end: 60, liked: true, notes: 'n' }, KESH)] }, none);
+    t.finish([open(det('new', { start: 15, end: 65 }, MORRISON))]);
+    expect(t.list().map(x => [x.id, x.tuneId, x.liked, x.notes, x.userConfirmed])).toEqual([['new', '99', true, 'n', false]]);
+  });
+
+  it('…only onto a detection covering at least half of the shorter of the two', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [det('old', { start: 10, end: 60, liked: true })] }, none);
+    // 10 s of the old 50, and 10 s of the new 50: not enough.
+    t.finish([open(det('new', { start: 50, end: 100 }))]);
+    expect(t.get('new')?.liked).toBe(false);
+    expect(t.carriedTargets().has('old')).toBe(false);
+  });
+
+  it('two hearts and notes on one: the heart kept, the notes end to end', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [
+      det('a', { start: 10, end: 40, liked: true, notes: 'one' }),
+      det('b', { start: 40, end: 70, notes: 'two' }),
+    ] }, none);
+    t.finish([open(det('new', { start: 10, end: 70 }))]);
+    expect(t.get('new')?.liked).toBe(true);
+    expect(t.get('new')?.notes).toBe('one\n\ntwo');
+  });
+
+  it('bounds set by hand on a confirmed detection stay, and the neighbours give way', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [det('old', { start: 20, end: 50, userConfirmed: true, boundsByHand: true })] }, none);
+    t.finish([
+      open(det('before', { start: 0, end: 25 }, MORRISON)),
+      open(det('new', { start: 24, end: 55 })),
+      open(det('after', { start: 52, end: 80 }, BUTTERFLY)),
+    ]);
+    expect(t.list().map(x => [x.id, x.start, x.end])).toEqual([['before', 0, 20], ['old', 20, 50], ['after', 52, 80]]);
+    expect(t.get('old')?.boundsByHand).toBe(true);
+  });
+
+  it('a cut or a link of sets stays where its detection started', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [det('old', { start: 100, end: 150, opensSet: true })] }, none);
+    t.finish([open(det('new', { start: 103, end: 150 }))]);
+    expect(t.get('new')?.opensSet).toBe(true);
+  });
+
+  it('a set shown while it ran does not take the old set\'s place, a tune more in it or not', () => {
+    const t = new DetectionTracker();
+    t.carryOver({
+      annotations: [det('a', { start: 10, end: 60 }), det('b', { start: 80, end: 130 }, MORRISON)],
+      tunesets: [{ id: 'set', detectionIds: ['a', 'b'], liked: true }],
+    }, none);
+    // A tune deleted by hand is back between them, and the screen asked for
+    // the sets while it ran.
+    t.apply([open(det('x', { start: 11, end: 61 })), open(det('n', { start: 61, end: 80 }, BUTTERFLY)), open(det('y', { start: 80, end: 131 }, MORRISON))]);
+    t.setTable(() => 'run');
+    t.finish([]);
+    const sets = t.finalSets(() => 'fresh');
+    expect(sets?.map(s => [s.id, s.liked])).toEqual([['set', true]]);
+  });
+
+  it('a set keeps its identity, heart and note through its detections', () => {
+    const t = new DetectionTracker();
+    t.carryOver({
+      annotations: [det('a', { start: 10, end: 60 }), det('b', { start: 60, end: 110 }, MORRISON)],
+      tunesets: [{ id: 'set', detectionIds: ['a', 'b'], liked: true, notes: 's' }],
+    }, none);
+    t.finish([open(det('x', { start: 11, end: 61 })), open(det('y', { start: 61, end: 111 }, MORRISON))]);
+    const sets = t.finalSets(() => 'fresh');
+    expect(sets?.map(s => [s.id, s.detectionIds, s.liked, s.notes])).toEqual([['set', ['x', 'y'], true, 's']]);
+  });
+});

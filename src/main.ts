@@ -24,6 +24,7 @@ import { initSessionDbForUser, initAudioUploadRetry } from './session/db';
 import { initAudioDownloads } from './session/audioDownloads';
 import { installCardRecognition } from './session/recognition/cardIndexSource';
 import { installUserIndexes } from './session/recognition/externalIndex';
+import { initTheSessionRefresh } from './session/recognition/theSessionRebuild';
 import { initAttachmentDbForUser } from './services/attachmentDb';
 import { initTranscriptionDbForUser } from './transcription/audioDb';
 import { transcriptionAudio, transcriptionDownloads } from './transcription/audioSync';
@@ -537,6 +538,10 @@ function finishBoot(root: HTMLElement): void {
   // same reason: their links, names and scores are read as the page draws.
   installUserIndexes(() => appState.value);
   mountApp(root);
+  // TheSession's recognition index brought up to date in the background, once
+  // the page is drawn and idle: weekly, ready before the next analysis
+  // (theSessionRebuild.ts).
+  initTheSessionRefresh(() => appState.value);
   markNativeBundleReady();
   registerCommandPalette(getContext);
   // Recordings whose automatic copy to Drive did not go through, sent again.

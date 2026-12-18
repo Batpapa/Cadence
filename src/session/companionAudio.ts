@@ -556,15 +556,74 @@ export function companionAudio(host: CompanionAudioHost) {
     return { ids, bytes };
   }
 
-  /** Frees them. Nothing is lost: `fetch` brings any of them back on demand,
-   *  which is what makes this safe to offer as one button. */
-  async function freeSynced(): Promise<{ count: number; bytes: number }> {
-    const { appState } = await storeModule();
-    const user = appState.value;
-    const synced = host.synced(user) ?? {};
-    let count = 0, bytes = 0;
-    for (const id of host.ids(user)) {
-      if (!synced[id]) continue;
+  /** Which of `ids`' copies on Drive are THERE, asked of Drive itself before
+   *  this device's copy is deleted on the strength of them (2026-12-18, the
+   *  user: a warning when the other copy is no longer there). A record is a
+   *  belief written when the upload returned (see reconcile): a file deleted
+   *  from the Drive since would otherwise be « freed » here — the last copy
+   *  gone, with a message promising it can be downloaded again.
+   *
+   *  One listing of the folder, as reconcile, and the records whose file is
+   *  gone dropped the same way (safe, and the reason why: see there) —
+   *  `gone` says which. Anything short of a complete answer proves nothing
+   *  and drops nothing: `checked` false, `proven` empty. `interactive`: from
+   *  a click, which may raise a sign-in window. */
+  async function verifyCopies(ids: string[], interactive: boolean): Promise<{ proven: Set<string>; gone: string[]; outdated: string[]; checked: boolean }> {
+    const synced = await syncedNow();
+    const asked = ids.filter(id => synced[id]);
+    if (asked.length === 0) return { proven: new Set(), gone: [], outdated: [], checked: true };
+    const unchecked = { proven: new Set<string>(), gone: [], outdated: [], checked: false };
+    const drive = await driveModule();
+    if (!drive.isDriveConnected() || isOffline()) return unchecked;
+    let onDrive: Map<string, number | null>;
+    try {
+      const root = await drive.findCompanionPath([], interactive);
+      // No folder found is not proof that it is empty (reconcile's caution).
+      if (!root) return unchecked;
+      onDrive = new Map((await drive.listCompanionChildren(root, interactive)).map(c => {
+        const size = Number(c.size);
+        return [c.id, c.size !== undefined && Number.isFinite(size) ? size : null] as const;
+      }));
+    } catch (e) {
+      console.warn(`${log} could not check the recordings' copies on Drive`, e);
+      return unchecked;
+    }
+    const gone = asked.filter(id => !onDrive.has(synced[id]!.fileId));
+    if (gone.length) {
+      const { mutate } = await storeModule();
+      await mutate(user => host.drop(user, gone));
+    }
+    // There, but not THIS recording (the review of 2026-12-18): a re-analysis
+    // repaired it here and its replacement is still waiting (replaceCopy —
+    // the record points at the old file until the new one is up), or Drive's
+    // is smaller than the one here for any other reason. A repair only ever
+    // adds frames: a copy as large is the same recording. Deleting this one
+    // on the strength of the old would lose the repair — and forget() would
+    // drop the waiting replacement with it.
+    const replacing = new Set(toReplace?.read() ?? []);
+    const outdated: string[] = [];
+    const proven = new Set<string>();
+    for (const id of asked) {
+      if (gone.includes(id)) continue;
+      const entry = synced[id]!;
+      const there = onDrive.get(entry.fileId) ?? entry.bytes;
+      const here = (await host.local.get(id))?.size ?? 0;
+      if (replacing.has(id) || there < here) outdated.push(id);
+      else proven.add(id);
+    }
+    return { proven, gone, outdated, checked: true };
+  }
+
+  /** Frees them — those whose copy Drive confirms now (verifyCopies); the
+   *  others are kept here and counted in `kept`: their copy is gone, or could
+   *  not be checked. Nothing is lost: `fetch` brings any freed one back on
+   *  demand, which is what makes this safe to offer as one button. */
+  async function freeSynced(): Promise<{ count: number; bytes: number; kept: number }> {
+    const { ids } = await freeable();
+    const { proven } = await verifyCopies(ids, true);
+    let count = 0, bytes = 0, kept = 0;
+    for (const id of ids) {
+      if (!proven.has(id)) { kept++; continue; }
       const blob = await host.local.get(id);
       if (!blob) continue;
       // Re-read and delete one at a time rather than from a list gathered
@@ -572,7 +631,7 @@ export function companionAudio(host: CompanionAudioHost) {
       try { await forget(id); count++; bytes += blob.size; }
       catch (e) { console.warn(`${log} could not free the audio of ${id}`, e); }
     }
-    return { count, bytes };
+    return { count, bytes, kept };
   }
 
   /** Deletes the Drive copy, leaving this device's untouched. */
@@ -796,7 +855,7 @@ export function companionAudio(host: CompanionAudioHost) {
     uploadOnWifiOnly, setUploadOnWifiOnly,
     autoUploadState, initUploadRetry,
     save, replaceCopy, refreshIfStale, queueUpload, upload, pendingUploads, uploadPending,
-    reconcile, freeable, freeSynced, unsync, untrashResurrected,
+    reconcile, freeable, freeSynced, verifyCopies, unsync, untrashResurrected,
     load, probe, downloadOnce, keepHere, fetch, downloadProgress, arrivals,
     freedIds, driveOnly, forget, forgetMarks,
   };

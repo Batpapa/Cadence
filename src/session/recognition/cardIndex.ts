@@ -2,8 +2,8 @@
 // Next to TheSession's index (indexStore.ts), the tunes of the user's cards: each
 // version of each ABC of a card of type `tune` — attached, kept out of the
 // state, or linked (cardIndexSource.ts) — becomes one setting,
-// its contour made exactly as FolkFriend's index builder makes TheSession's
-// (abcContour.ts). The two are merged when a recognition starts (ffWorker.ts),
+// its contour made by Cadence's reader of ABC (abcContour.ts), of the kind
+// FolkFriend's index builder makes TheSession's. The two are merged when a recognition starts (ffWorker.ts),
 // each setting tagged with the index it comes from (`source`: "card" here,
 // "thesession" for TheSession's), and the user's order of the indexes decides a
 // tie — the cards' first by default (set_source_order, recognitionIndexes.ts).
@@ -103,7 +103,7 @@ export function abcVersionHash(abc: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
-/** The cards' index: one setting per version abc2midi makes notes of, and a
+/** The cards' index: one setting per version the reader makes notes of, and a
  *  name for each card tune. `contours` is the cache as it should now be kept:
  *  the versions still on the cards, whether converted now or before.
  *  `contourOf` converts one ABC (abcContour), null when it gives nothing. */
@@ -120,7 +120,7 @@ export function buildCardIndex(
     let any = false;
     for (const v of tune.versions) {
       const hash = abcVersionHash(v.abc);
-      // An empty string is cached too: abc2midi made nothing of it last time,
+      // An empty string is cached too: the reader made nothing of it last time,
       // and will not this time either.
       const contour = hash in cached ? cached[hash]! : (contourOf(v.abc) ?? '');
       contours[hash] = contour;

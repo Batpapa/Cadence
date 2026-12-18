@@ -1,11 +1,12 @@
 import { Analyzer, TuneSearch } from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
 import { wasmAnalyser } from '../../../transcriptor/src/unified/index.ts';
 import type { TakeLevel } from '../../../transcriptor/src/unified/takeLevel.ts';
-import { loadExternalIndex, prefixedIndex, KV_CARD_CONTOURS, type ContourMaker, type IndexProgress } from './indexStore';
+import { loadExternalIndex, prefixedIndex, KV_CARD_CONTOURS, KV_CARD_CONTOURS_ABC2MIDI, KV_CARD_CONTOURS_ABC2MIDI_ORNAMENTS, type ContourMaker, type IndexProgress } from './indexStore';
 import type { ExternalIndexDescriptor } from './externalIndex';
+import { loadTheSessionIndex } from './theSessionIndex';
 import { abcVersionHash, buildCardIndex, type CardIndexTune } from './cardIndex';
-import { abcContour, builderAbc } from './abcContour';
-import { kvGet, kvSet } from '../db';
+import { abcContour, initAbcContour, settingContour } from './abcContour';
+import { kvDelete, kvGet, kvSet } from '../db';
 import { PlayedPitch } from './playedPitch';
 import { initTranscriptor } from './transcriptorInit';
 import { addAliases, addSettings, configureForQuery, settingsOf, TuneQuery } from './folkfriendQuery';
@@ -70,7 +71,9 @@ export type FFWorkerRequest =
   /** The indexes to search (recognitionIndexes.ts): `cards` — a `cards`
    *  message follows, to be merged before the index loads; `indexes` — the
    *  downloaded ones (externalIndex.ts), loaded (downloaded the first time)
-   *  only when on, TheSession's among them; `sourceOrder` — the indexes'
+   *  only when on, TheSession's among them (built here only on a device with
+   *  none, else by the page in the background: theSessionRebuild.ts);
+   *  `sourceOrder` — the indexes'
    *  sources in the order that wins ties. */
   | { type: 'init'; sampleRate: number; hopS?: number; tempo?: boolean; file?: boolean; cards: boolean; indexes: ExternalIndexDescriptor[]; sourceOrder: string[] }
   /** The user's tune cards (cardIndex.ts), once the page has gathered them. */
@@ -224,41 +227,46 @@ const cardsReceived = new Promise<CardIndexTune[]>(resolve => {
  *  not a thousand. */
 const PROGRESS_EVERY_MS = 150;
 
-/** abc2midi (abcContour.ts), fetched and compiled once, the first time a
- *  contour has to be made: a card's version new since the last recognition, or
- *  a downloaded index's setting its file gave none for. */
-let abc2midiModule: Promise<WebAssembly.Module> | null = null;
-const abc2midi = (): Promise<WebAssembly.Module> =>
-  (abc2midiModule ??= fetch(new URL('../../../vendor/abc2midi/abc2midi.wasm', import.meta.url))
-    .then(res => res.arrayBuffer()).then(bytes => WebAssembly.compile(bytes)));
-
-/** The contours a downloaded index leaves out, made as FolkFriend's builder
- *  makes TheSession's (indexStore.ts). */
+/** The contours a downloaded index leaves out, made by Cadence's reader
+ *  (abcContour.ts), as the cards' — its WebAssembly fetched only then. A
+ *  contour the file gives is never touched. TheSession's index, built here
+ *  (theSessionIndex.ts), has all of its own made by it.
+ *  Nothing is forced on a copy kept from before 2026-12-18, its contours made
+ *  by abc2midi (and before 2026-12-17 with the ornaments): they are made again
+ *  at its next download, which, for an index added from a link — the only
+ *  kind a file leaves contours out of — is at the first recognition a day
+ *  after the copy was made, in the background, for the one after. Telling
+ *  such a copy apart would take a mark stored with every copy, for contours
+ *  that still recognise their tunes (the two readings differ on one setting in
+ *  nine of TheSession's: repeats, voices, chords) for a day or two. */
 const indexContours: ContourMaker = async () => {
-  const module = await abc2midi();
-  return s => abcContour(module, builderAbc(s));
+  await initAbcContour();
+  return settingContour;
 };
 
 /** The cards' versions into the search, after the downloaded indexes (abc
  *  emptied like TheSession's), their names into `aliases`. Only versions not
- *  converted before go through abc2midi — the module is not even fetched when
+ *  converted before go through Cadence's reader (abcContour.ts: the notes as
+ *  they are heard, ornaments out) — its WebAssembly is not even fetched when
  *  there are none — and the contour cache keeps exactly the versions still on
  *  the cards. A TheSession tune keeps its own names. */
 async function mergeCardIndex(search: TuneSearch, aliases: Record<string, string[]>, tunes: CardIndexTune[]): Promise<void> {
+  // the caches of before, their contours made by abc2midi (indexStore.ts)
+  void kvDelete(KV_CARD_CONTOURS_ABC2MIDI_ORNAMENTS).catch(() => { /* a cache: nothing lost */ });
+  void kvDelete(KV_CARD_CONTOURS_ABC2MIDI).catch(() => { /* a cache: nothing lost */ });
   if (!tunes.length) return;
   const cached = (await kvGet<Record<string, string>>(KV_CARD_CONTOURS).catch(() => undefined)) ?? {};
-  let module: WebAssembly.Module | null = null;
   // Every version not in the cache: buildCardIndex converts each of them.
   const total = tunes.reduce((n, t) => n + t.versions.filter(v => !(abcVersionHash(v.abc) in cached)).length, 0);
   const missing = total > 0;
   if (missing) {
     post({ type: 'init-progress', progress: { phase: 'contours', done: 0, total } });
-    module = await abc2midi();
+    await initAbcContour();
   }
   let done = 0;
   let saidAt = Date.now();
   const built = buildCardIndex(tunes, cached, abc => {
-    const contour = module ? abcContour(module, abc) : null;
+    const contour = missing ? abcContour(abc) : null;
     done++;
     // Posted from inside a synchronous loop: delivered all the same, the page
     // is not the one busy.
@@ -304,7 +312,12 @@ async function handleInit(msg: Extract<FFWorkerRequest, { type: 'init' }>): Prom
   // name only for a tune with none (an empty list is a name list).
   const aliases: Record<string, string[]> = {};
   for (const d of indexes) {
-    const loaded = await loadExternalIndex(d, progress => post({ type: 'init-progress', progress }), indexContours);
+    // TheSession's: the copy kept, at once — built here, before `ready`, only
+    // on a device with none at all; a newer one is built in the background
+    // (theSessionIndex.ts, theSessionRebuild.ts), never swapped in under a
+    // running recognition.
+    const load = d.build === 'thesession-data' ? loadTheSessionIndex : loadExternalIndex;
+    const loaded = await load(d, progress => post({ type: 'init-progress', progress }), indexContours);
     const merged = prefixedIndex(loaded.indexData, d.id, sourceOrder.length ? d.id : undefined);
     addSettings(search, merged.settings);
     Object.assign(aliases, merged.aliases);

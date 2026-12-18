@@ -15,7 +15,7 @@ import { deckPins } from '../components/deckPins';
 import { generateId } from '../utils';
 import { tagsWithTunes, setsMatchTuneTags } from '../services/cardRefService';
 import { CardMap } from '../components/cardMap';
-import { exportCards, exportCardsCSV, exportCardsTXT, cardsTextReport, cardPackageBlob } from '../services/importExport';
+import { exportCards, exportCardsCSV, exportCardsTXT, cardsTextReport, cardPackageBlob, packageKindOf, type PackageKind, type PackageDeck, type PackageCardFolder } from '../services/importExport';
 import { uploadShare, isAbortError, ShareTooLargeError, shareFailure } from '../services/shareService';
 import { confirmModal, closeAllModals, bindBackdropClose, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from '../components/modal';
 import { modalMaxW, modalMaxH } from '../services/zoomService';
@@ -82,7 +82,24 @@ function sourceIdOf(card: Card, prefix: string): number {
 
 // ── Export modal ──────────────────────────────────────────────────────────────
 
-function showExportModal(cards: Card[], user: AppState): void {
+/** The export window: a selection of cards (the library's bar), or — with
+ *  `shape` — a deck or a folder with everything under it (2026-12-18, the
+ *  deck and folder pages): its cards, and the decks and folders themselves
+ *  (importExport.ts's deckScopeContent), in a .cdd or a .cdf named after it. */
+export function showExportModal(
+  cards: Card[], user: AppState,
+  shape?: {
+    decks: PackageDeck[]; folders: PackageCardFolder[]; name: string; title: string;
+    /** The package row's description, when the kind's own does not fit (Home's). */
+    desc?: string;
+    /** The file's kind when it is not the content's (Home's: always a folder). */
+    kind?: PackageKind;
+    /** Cards that may go along at the user's choice, unticked to start with —
+     *  Home's cards in no deck (2026-12-18, the user: an exception to Home
+     *  showing only decks and folders). */
+    looseCards?: Card[];
+  },
+): void {
   // Built per row: an Element can only sit in one place of the DOM.
   const iconCdc   = () => iconElement(UploadIcon, 20);
   // A spreadsheet grid: no icon of icons.tsx draws one, so it stays drawn here.
@@ -168,11 +185,21 @@ function showExportModal(cards: Card[], user: AppState): void {
     return btn;
   };
 
+  // Cadence's own format, named for what it carries — cards (.cdc), a deck
+  // (.cdd), a folder (.cdf): importExport.ts's packageKindOf.
+  const kind = shape ? packageKindOf(shape) : 'cards';
+  const pkgLabel = t('library.export.cdc');   // the selection's row and window: a deck or a folder shows its own title
+  const pkgDesc = shape?.desc ?? t(kind === 'cards' ? 'library.export.cdcDesc' : kind === 'deck' ? 'library.export.cddDesc' : 'library.export.cdfDesc');
+  const loose = shape?.looseCards ?? [];
+  let withLoose = false;
+  const packaged = () => (withLoose ? [...cards, ...loose] : cards);
+
+  // The library's selection only: CSV and TXT, beside the package.
   const renderRoot = () => {
     titleEl.textContent = t('library.exportSelected');
     backBtn.classList.add('hidden');
     body.innerHTML = '';
-    const cdc = mkChoice(iconCdc, t('library.export.cdc'), t('library.export.cdcDesc'), renderCdc);
+    const cdc = mkChoice(iconCdc, pkgLabel, pkgDesc, renderCdc);
     cdc.dataset.tour = 'export-cdc';
     body.appendChild(cdc);
     body.appendChild(mkChoice(iconCsv, 'CSV', t('library.export.csvDesc'), () => { close(); exportCardsCSV(cards, user); }));
@@ -203,14 +230,31 @@ function showExportModal(cards: Card[], user: AppState): void {
     body.appendChild(copyRow);
   };
 
+  // A deck or a folder has no CSV or TXT (never asked for — 2026-12-18, the
+  // user): its window opens straight on the package's two destinations, with
+  // no level above to go back to.
   const renderCdc = () => {
-    titleEl.textContent = t('library.export.cdc');
-    backBtn.classList.remove('hidden');
+    titleEl.textContent = shape ? shape.title : pkgLabel;
+    backBtn.classList.toggle('hidden', !!shape);
     backBtn.onclick = renderRoot;
     body.innerHTML = '';
+    if (loose.length > 0) {
+      // modal.tsx's confirmModalWithOption checkbox, read at the click.
+      const label = document.createElement('label');
+      label.className = 'flex items-center gap-2 cursor-pointer select-none text-sm text-primary pb-1';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.className = 'card-checkbox';
+      checkbox.checked = withLoose;
+      checkbox.onchange = () => { withLoose = checkbox.checked; };
+      const text = document.createElement('span');
+      text.textContent = t(loose.length !== 1 ? 'folder.exportLoosePlural' : 'folder.exportLoose', { count: loose.length });
+      label.append(checkbox, text);
+      body.appendChild(label);
+    }
     // The cards these refer to go with them (cardDependencies), for the
     // receiver to take or leave.
-    body.appendChild(mkChoice(iconFile,  t('library.export.file'),  t('library.export.cdcDesc'),  () => { close(); void exportCards(cards, askIncompleteExport, appState.value.cards); }));
+    body.appendChild(mkChoice(iconFile,  t('library.export.file'),  pkgDesc,  () => { close(); void exportCards(packaged(), askIncompleteExport, appState.value.cards, shape); }));
     body.appendChild(mkChoice(iconShare, t('library.share.label'),  t('library.share.desc'),       () => { void renderShareResult(); }));
   };
 
@@ -225,7 +269,7 @@ function showExportModal(cards: Card[], user: AppState): void {
       // Built before anything is sent: a share is the one export that leaves
       // this device for good, so an attachment it could not fetch back has to
       // be settled here rather than discovered by whoever receives the key.
-      const pkg = await cardPackageBlob(cards, askIncompleteExport, appState.value.cards);
+      const pkg = await cardPackageBlob(packaged(), askIncompleteExport, appState.value.cards, shape);
       if (pkg === null) { renderCdc(); return; }
       const { key, secondsRemaining } = await uploadShare(pkg, {
         signal: shareAbort.signal,
@@ -264,7 +308,7 @@ function showExportModal(cards: Card[], user: AppState): void {
   };
 
   document.body.appendChild(overlay);
-  renderRoot();
+  if (shape) renderCdc(); else renderRoot();
 }
 
 /** The "no type" chip. A sentinel rather than the empty string so it can never
@@ -1174,7 +1218,10 @@ export function LibraryView() {
               // and its long-press handler (treatAsShift = always true, long-press
               // being mobile's equivalent of holding Shift while clicking).
               const selectRange = (card: Card, treatAsShift: boolean): void => {
-                if (treatAsShift && lastClickRef.current) {
+                // Nothing selected: a hold selects this card alone (the user,
+                // 2026-12-16) — never a range from a card touched before the
+                // selection was emptied.
+                if (treatAsShift && lastClickRef.current && selected.size > 0) {
                   const { cardId: lastId, wasSelected } = lastClickRef.current;
                   const lastIdx = filtered.findIndex(c => c.id === lastId);
                   const currIdx = filtered.findIndex(c => c.id === card.id);

@@ -38,6 +38,11 @@ impl TuneSearch {
     pub fn set_min_query_length(&mut self, n: usize) {
         self.params.min_query_length = n;
     }
+    /// Settings read in a loop, from their end back to their start (default off: FolkFriend's
+    /// search). Set before `finish` (after it, `finish` again).
+    pub fn set_circular(&mut self, on: bool) {
+        self.index.set_circular(on);
+    }
     /// The sources that win ties among equal scores, first first.
     pub fn set_source_order(&mut self, order: Vec<String>) {
         self.index.set_source_order(&order);

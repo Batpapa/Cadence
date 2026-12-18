@@ -39,7 +39,18 @@ function verticalScroller(el: HTMLElement): HTMLElement {
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
 }
 
-export function addTouchDragSupport(el: HTMLElement): void {
+/** A hold that does something of its own before any drag: the folder browser's
+ *  rows, where holding a row selects it (2026-12-16, the user — the gesture of
+ *  Android's Files and Photos). `onHold` runs once the finger has stayed put
+ *  for `ms`; the drag starts only if the finger then moves, and a release
+ *  without moving is the hold alone — its click swallowed, or the row would
+ *  be opened, or unselected again, under the finger that just selected it. */
+export interface TouchHold {
+  ms: number;
+  onHold: () => void;
+}
+
+export function addTouchDragSupport(el: HTMLElement, hold?: TouchHold): void {
   if (touchDragAttached.has(el)) return;
   touchDragAttached.add(el);
   // Keeps the text unselectable while `draggable` is off (styles.css).
@@ -58,6 +69,8 @@ export function addTouchDragSupport(el: HTMLElement): void {
   let pressTimer: ReturnType<typeof setTimeout> | null = null;
   let startX = 0, startY = 0;
   let dragging = false;
+  /** `hold` given: the finger has held long enough, and the hold has run. */
+  let held = false;
   let ghost: HTMLElement | null = null;
   let lastDragTarget: Element | null = null;
   let scroller: HTMLElement | null = null;
@@ -147,18 +160,31 @@ export function addTouchDragSupport(el: HTMLElement): void {
     const touch = e.touches[0]!;
     startX = touch.clientX; startY = touch.clientY;
     if (el.draggable) { el.draggable = false; suspendedNative = true; }
+    held = false;
     // Not when the finger already carries something else — the drawer being
     // swiped over this row (drawerSwipe.ts): one finger, one thing.
-    pressTimer = setTimeout(() => { if (!touchDragActive.value) activate(touch); }, LONG_PRESS_MS);
+    pressTimer = hold
+      ? setTimeout(() => {
+        if (touchDragActive.value) return;
+        held = true;
+        hold.onHold();
+      }, hold.ms)
+      : setTimeout(() => { if (!touchDragActive.value) activate(touch); }, LONG_PRESS_MS);
   }, { passive: true });
 
   el.addEventListener('touchmove', (e) => {
     const touch = e.touches[0]!;
     if (!dragging) {
-      if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > MOVE_CANCEL_PX) {
-        clearTimeout(pressTimer!); pressTimer = null;
+      const moved = Math.hypot(touch.clientX - startX, touch.clientY - startY) > MOVE_CANCEL_PX;
+      if (!held) {
+        if (moved) { clearTimeout(pressTimer!); pressTimer = null; }
+        return;
       }
-      return;
+      // Held: the list must not scroll under the finger now — it is carrying
+      // or about to carry. Moving past the threshold picks up.
+      e.preventDefault();
+      if (!moved) return;
+      activate(touch);
     }
     e.preventDefault();
     finger = { x: touch.clientX, y: touch.clientY };
@@ -183,6 +209,12 @@ export function addTouchDragSupport(el: HTMLElement): void {
     dispatchDrag('dragend', el, clientX, clientY);
   };
 
-  el.addEventListener('touchend',    (e) => { const tc = e.changedTouches[0]!; endDrag(tc.clientX, tc.clientY, true); });
-  el.addEventListener('touchcancel', (e) => { const tc = e.changedTouches[0]!; endDrag(tc.clientX, tc.clientY, false); });
+  el.addEventListener('touchend', (e) => {
+    // A hold released where it was: the hold was the whole gesture.
+    if (held && !dragging) e.preventDefault();
+    held = false;
+    const tc = e.changedTouches[0]!;
+    endDrag(tc.clientX, tc.clientY, true);
+  });
+  el.addEventListener('touchcancel', (e) => { held = false; const tc = e.changedTouches[0]!; endDrag(tc.clientX, tc.clientY, false); });
 }

@@ -1,10 +1,11 @@
 // Out of utils.ts since 2026-11-26.
 
 // ── Tune display name normalization ───────────────────────────────────────────
-// Both FolkFriend's tune index (ffWorker.ts) and TheSession's static GitHub
-// data dump (adactio/TheSession-data — trendingSyncService.ts's
-// json/tune_popularity.json, tuneNameIndexService.ts's json/tunes.json) store
-// names in library-catalog sort order — the leading article moved to the end
+// TheSession's static GitHub data dump (adactio/TheSession-data —
+// trendingSyncService.ts's json/tune_popularity.json, tuneNameIndexService.ts's
+// json/tunes.json, the recognition index built from it, theSessionIndex.ts),
+// and FolkFriend's tune index before it, store names in library-catalog sort
+// order — the leading article moved to the end
 // so the name alphabetizes under its real first word ("Kesh, The", so it
 // sorts under K, not T). That's a sorting convention, not how anyone actually
 // says or writes the name — flip it back for display ("The Kesh"). NOT
@@ -20,9 +21,12 @@ export function normalizeDisplayName(name: string): string {
 }
 
 // ── Reading a recognised name before the real one arrives ────────────────────
-// The recognition index holds its names ENTIRELY in lower case — measured, not
-// assumed: 0 capitals across its 46 867 aliases, "'ma' mcnulty's favourite"
-// included. Case was dropped because matching ignores it.
+// FolkFriend's recognition index, Cadence's until 2026-12-18, held its names
+// ENTIRELY in lower case — measured, not assumed: 0 capitals across its 46 867
+// aliases, "'ma' mcnulty's favourite" included. Case was dropped because
+// matching ignores it. Every detection written before keeps such a title
+// (Detection.title); one written since is TheSession's name as written,
+// "Kesh, The", capitals and all, which this leaves alone.
 //
 // This is the LAST resort for showing one, and deliberately temporary: the
 // name a detection really deserves is its card's, or TheSession's own from the
@@ -74,4 +78,13 @@ export function titleCaseTuneName(name: string): string {
       return lower.split('-').map(fixInternalCaps).join('-');
     }).join('');
   }).join('/');
+}
+
+/** A name a recognition index gave, as it is shown: re-cased when it came in
+ *  lower case (FolkFriend's index, before 2026-12-18), the article put back in
+ *  front ("Kesh, The" → "The Kesh"). The name is stored as the index gives it
+ *  — the index's is the authority (the user, 2026-12-17) — and made readable
+ *  here, where it is shown, and nowhere else. */
+export function shownIndexName(name: string): string {
+  return normalizeDisplayName(titleCaseTuneName(name));
 }

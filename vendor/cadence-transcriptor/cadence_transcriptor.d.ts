@@ -170,6 +170,12 @@ export class TuneSearch {
 */
   settings_of(tune_id: string): string;
 /**
+* Settings read in a loop, from their end back to their start (default off: FolkFriend's
+* search). Set before `finish` (after it, `finish` again).
+* @param {boolean} on
+*/
+  set_circular(on: boolean): void;
+/**
 * Adds an index (JSON text, FolkFriend's format). Call `finish` once every index is in.
 * Returns the settings read, -1 when the text is not JSON.
 * @param {string} text
@@ -290,6 +296,7 @@ export interface InitOutput {
   readonly tunesearch_query_n: (a: number, b: number, c: number, d: number, e: number) => void;
   readonly tunesearch_query_weighted: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
   readonly tunesearch_set_aliases: (a: number, b: number, c: number, d: number, e: number) => void;
+  readonly tunesearch_set_circular: (a: number, b: number) => void;
   readonly tunesearch_set_extra: (a: number, b: number) => void;
   readonly tunesearch_set_min_query_length: (a: number, b: number) => void;
   readonly tunesearch_set_num_repass: (a: number, b: number) => void;

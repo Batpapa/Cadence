@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { formatBytes } from '../../utils';
 import { showModal, closeAllModals, renderModalBody, confirmModal, alertModal, MODAL_W } from '../../components/modal';
-import { IconButton, Switch, InlineStatus } from '../../components/ui';
+import { IconButton, Switch, InlineStatus, ExplainButton, ExplainText } from '../../components/ui';
 import {
   setSyncAudioByDefault, SYNC_AUDIO_BY_DEFAULT,
   setAutoLiveBackup, AUTO_LIVE_BACKUP_BY_DEFAULT, reconcileSyncedAudio, analyserAudio,
@@ -24,7 +24,7 @@ import {
   TEMPLATE_FIELDS
 } from '../sessionNaming';
 import { fmtLongTime } from './sessionUiShared';
-import { HelpIcon, ChevronDownIcon, TrashIcon } from '../../components/icons';
+import { ChevronDownIcon, TrashIcon } from '../../components/icons';
 import { recognitionIndexesOf, storedRecognitionIndexes, type RecognitionIndexChoice } from '../recognition/recognitionIndexes';
 import { CARD_INDEX } from '../recognition/indexedId';
 import { BUILT_IN_INDEXES, externalIndexOf, userIndexesOf } from '../recognition/externalIndex';
@@ -78,21 +78,12 @@ function SettingRow({ checked, onToggle, label, hint, children }: {
           picking items, a switch for turning an option on). */}
       <div class="flex items-center gap-1.5">
         <span class="text-sm text-primary min-w-0">{label}</span>
-        <IconButton
-          label={t('settings.explain')}
-          on={hintOpen}
-          aria-expanded={hintOpen}
-          onClick={() => setHintOpen(o => !o)}
-        >
-          <HelpIcon size={14} />
-        </IconButton>
+        <ExplainButton open={hintOpen} onToggle={() => setHintOpen(o => !o)} />
         <span class="ml-auto shrink-0 flex">
           <Switch checked={checked} onChange={onToggle} label={label} />
         </span>
       </div>
-      {hintOpen && (
-        <p class="text-xs text-dim leading-relaxed mt-2 px-3 py-2 rounded-lg border border-border bg-bg">{hint}</p>
-      )}
+      {hintOpen && <ExplainText class="mt-2">{hint}</ExplainText>}
       {children}
     </div>
   );
@@ -141,13 +132,9 @@ function RecognitionIndexesBlock() {
     <div class="space-y-2">
       <div class="flex items-center gap-1.5">
         <span class="text-sm text-primary min-w-0">{label}</span>
-        <IconButton label={t('settings.explain')} on={hintOpen} aria-expanded={hintOpen} onClick={() => setHintOpen(o => !o)}>
-          <HelpIcon size={14} />
-        </IconButton>
+        <ExplainButton open={hintOpen} onToggle={() => setHintOpen(o => !o)} />
       </div>
-      {hintOpen && (
-        <p class="text-xs text-dim leading-relaxed px-3 py-2 rounded-lg border border-border bg-bg">{t('sessions.indexes.hint')}</p>
-      )}
+      {hintOpen && <ExplainText>{t('sessions.indexes.hint')}</ExplainText>}
       <div class="rounded-lg border border-border divide-y divide-border/50">
         {choices.map((c, i) => {
           const name = c.id === CARD_INDEX ? t('sessions.indexes.cards') : externalIndexOf(c.id)?.name ?? c.id;

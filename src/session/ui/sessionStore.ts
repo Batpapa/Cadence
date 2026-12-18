@@ -22,6 +22,10 @@ import type { WindowResult } from '../model';
 
 export const activeLive = signal<LiveSession | null>(null);
 export const activeImport = signal<ImportSession | null>(null);
+/** A bulk re-analysis runs (bulkReanalyze.tsx, 2026-12-17): no screen of its
+ *  own, but a recognition at work all the same — one at a time, and the same
+ *  guards as a recording (no update's reload, no pull to refresh). */
+export const bulkReanalysisRunning = signal(false);
 
 /** Reactive mirror of activeLive/activeImport — plain signals aren't enough on
  *  their own for chrome far from the session screens (header dot, modules
@@ -30,14 +34,19 @@ export const activeImport = signal<ImportSession | null>(null);
 export const sessionRecordingSignal = signal(false);
 
 function syncRecordingSignal(): void {
-  sessionRecordingSignal.value = activeLive.value !== null || activeImport.value !== null;
+  sessionRecordingSignal.value = activeLive.value !== null || activeImport.value !== null || bulkReanalysisRunning.value;
+}
+
+export function setBulkReanalysisRunning(v: boolean): void {
+  bulkReanalysisRunning.value = v;
+  syncRecordingSignal();
 }
 
 /** The live recording failed to start: its screen stays (it says why, and
  *  Fermer clears it), but nothing records, so the header's red dot and the
  *  guards that protect a recording let go (the tester, 2026-12-06). */
 export function liveStartFailed(): void {
-  sessionRecordingSignal.value = activeImport.value !== null;
+  sessionRecordingSignal.value = activeImport.value !== null || bulkReanalysisRunning.value;
 }
 
 export function setActiveLive(v: LiveSession | null): void {

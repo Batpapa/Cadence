@@ -75,6 +75,10 @@ interface DeckChoiceOptions {
   /** Decks to start ticked beyond the pinned ones — the deck a "new card" was
    *  launched from, say. Ticked, not pinned: it applies to this card only. */
   preTicked?: Iterable<string>;
+  /** Why the question comes, above the decks — where it comes as a surprise:
+   *  the cards of a package that are in none of its decks, the cards sent
+   *  along with an import (2026-12-18, the user). */
+  message?: string;
   /** Runs ONLY on the confirm button, with the decks to add to. Dismissing the
    *  modal — ✕, Escape, a click outside — cancels the whole operation, card
    *  creation included. */
@@ -196,7 +200,8 @@ export function NewDeckField({ onCreated }: { onCreated: (deckId: string, name: 
   );
 }
 
-function DeckChoiceBody({ pinned, alreadyIn, initial, draft }: {
+function DeckChoiceBody({ pinned, alreadyIn, initial, draft, message }: {
+  message?: string;
   pinned: Set<string> | undefined;
   alreadyIn: Set<string>;
   initial: Set<string>;
@@ -237,6 +242,7 @@ function DeckChoiceBody({ pinned, alreadyIn, initial, draft }: {
 
   return (
     <div class="space-y-1">
+      {message && <p class="text-sm text-muted leading-relaxed pb-2">{message}</p>}
       {decks.map(deck => (
         <DeckRow
           key={deck.id}
@@ -268,7 +274,7 @@ export function showDeckChoiceModal(opts: DeckChoiceOptions): void {
   const draft: Draft = { chosen: [...initial] };
 
   const { el, cleanup } = renderModalBody(
-    <DeckChoiceBody pinned={opts.pinned} alreadyIn={alreadyIn} initial={initial} draft={draft} />,
+    <DeckChoiceBody pinned={opts.pinned} alreadyIn={alreadyIn} initial={initial} draft={draft} message={opts.message} />,
   );
   // No disabled state on the confirm: ticking nothing is a real answer ("put it
   // nowhere"), and when the card is already in every deck it is the ONLY answer

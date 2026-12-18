@@ -11,7 +11,10 @@
 // recognition bench (the research journal, outside the repository) and frozen by
 // src/session/recognition/indexSearchGolden.test.ts. What differs: no panic (an unknown tune, a
 // missing field, an index without names), the settings stored once in flat arrays, and the
-// n-gram pass run from an inverted list of the index's grams rather than a scan of it.
+// n-gram pass run from an inverted list of the index's grams rather than a scan of it. And,
+// when asked (`set_circular`), the LOOP: a setting read again from its start after its end,
+// in the alignment (nw::score_loop) and in the n-gram pass (the same symbols) — FolkFriend
+// reads each setting once, so a window over the end of a tune and its repeat matched nowhere.
 
 pub mod abc;
 pub mod json;
@@ -24,6 +27,9 @@ use std::collections::HashMap;
 /// from MIDI 48 (a C); folded to pitch classes, 'a'..'l'.
 pub const ALPHABET: &[u8; 48] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV";
 const NGRAM: usize = 4;
+/// The loop's least length past a setting's end: a window's contour (at most ~85 symbols at
+/// 180 bpm), more when the query is longer — the length the bench measured (2026-12-16).
+pub const LOOP_MIN: usize = 96;
 /// ff_config::QUERY_REPASS_SIZE, Cadence's FF_QUERY_REPASS_SIZE.
 pub const DEFAULT_REPASS: usize = 4000;
 /// ff_config::PC_ANY_KEY_EXTRA.
@@ -103,6 +109,8 @@ pub struct Index {
     id_rank: Vec<u32>,
     tie_rank: Vec<u8>,
     postings: Postings,
+    /// settings read in a loop (set_circular): their grams over the end, their alignment
+    circular: bool,
     finished: bool,
 }
 
@@ -176,6 +184,7 @@ impl Index {
             id_rank: Vec::new(),
             tie_rank: Vec::new(),
             postings: Postings::default(),
+            circular: false,
             finished: false,
         }
     }
@@ -220,6 +229,25 @@ impl Index {
     /// A tune's names (a tune named before: replaced, as a JS object merge).
     pub fn set_aliases(&mut self, tune_id: &str, names: Vec<String>) {
         self.aliases.insert(tune_id.to_string(), names);
+    }
+
+    /// Settings read in a loop from now on (the grams over their end are made by `finish`:
+    /// changing it asks for `finish` again). Off: FolkFriend's search, bit for bit.
+    pub fn set_circular(&mut self, on: bool) {
+        if on != self.circular {
+            self.circular = on;
+            self.finished = false;
+        }
+    }
+
+    /// The symbols the n-gram pass reads past a setting's end when read in a loop: the
+    /// beginning the alignment reads there (LOOP_MIN), its grams counted again. Only the
+    /// NGRAM - 1 grams over the end instead (2026-12-16, the same bench): the windows gained,
+    /// not the detections (690 of 703 found, 14 false positives, against 692 and 10).
+    /// Hardly any memory: a setting's opening grams are its own already, only their counts
+    /// grow; the grams over the end are the only new entries.
+    fn wrap(&self, len: usize) -> usize {
+        if self.circular && len > 0 { LOOP_MIN } else { 0 }
     }
 
     pub fn contour(&self, i: u32) -> &[u8] {
@@ -295,7 +323,9 @@ impl Index {
         for &i in &self.live {
             let c = &self.contours[i as usize];
             let mut code = 0usize;
-            for (k, &v) in c.iter().enumerate() {
+            // read in a loop: the last grams run over the end into the start
+            for k in 0..c.len() + self.wrap(c.len()) {
+                let v = c[k % c.len()];
                 code = (code % 1728) * 12 + v as usize;
                 if k >= NGRAM - 1 && last[code] != i {
                     let prev = if last[code] == u32::MAX { 0 } else { last[code] };
@@ -321,7 +351,9 @@ impl Index {
         for &i in &self.live {
             let c = &self.contours[i as usize];
             let mut code = 0usize;
-            for (k, &v) in c.iter().enumerate() {
+            // read in a loop: the last grams run over the end into the start
+            for k in 0..c.len() + self.wrap(c.len()) {
+                let v = c[k % c.len()];
                 code = (code % 1728) * 12 + v as usize;
                 if k < NGRAM - 1 {
                     continue;
@@ -441,6 +473,8 @@ impl Index {
         match weights {
             None => {
                 let nq = query.len();
+                // read in a loop: at least a window's length past each setting's end
+                let ext = if self.circular { LOOP_MIN.max(nq) } else { 0 };
                 for r in 0..12u8 {
                     let key = &keys[r as usize];
                     let mut batch: Vec<usize> = Vec::new();
@@ -449,7 +483,7 @@ impl Index {
                             continue;
                         }
                         let c = self.contour(s);
-                        if c.len() >= nq && nq > 0 {
+                        if nq > 0 && if ext > 0 { !c.is_empty() } else { c.len() >= nq } {
                             batch.push(i);
                         } else {
                             scores[i] = nw::score(key, c);
@@ -462,15 +496,19 @@ impl Index {
                     batch.sort_unstable_by_key(|&i| self.contour(first[i].0).len());
                     let bs: Vec<&[u8]> = batch.iter().map(|&i| self.contour(first[i].0)).collect();
                     let mut out = vec![0f32; bs.len()];
-                    nw::score_batch(key, &bs, &mut out);
+                    nw::score_batch(key, &bs, ext, &mut out);
                     for (k, &i) in batch.iter().enumerate() {
                         scores[i] = out[k];
                     }
                 }
             }
             Some(w) => {
+                let ext = if self.circular { LOOP_MIN.max(query.len()) } else { 0 };
                 for (i, &(s, r)) in first.iter().enumerate() {
-                    scores[i] = nw::score_weighted(&keys[r as usize], w, self.contour(s));
+                    let c = self.contour(s);
+                    // read in a loop: the contour followed by its beginning (research path only)
+                    let looped: Vec<u8> = if ext > 0 && !c.is_empty() { (0..c.len() + ext).map(|k| c[k % c.len()]).collect() } else { c.to_vec() };
+                    scores[i] = nw::score_weighted(&keys[r as usize], w, &looped);
                 }
             }
         }
@@ -573,7 +611,9 @@ impl Index {
                     }
                     for &s in sub {
                         let mut code = 0usize;
-                        for (k, &v) in self.contour(s).iter().enumerate() {
+                        let c = self.contour(s);
+                        for k in 0..c.len() + self.wrap(c.len()) {
+                            let v = c[k % c.len()];
                             code = (code % 1728) * 12 + v as usize;
                             if k >= NGRAM - 1 && at[code] != u32::MAX {
                                 for &(r, m) in &lists[at[code] as usize] {

@@ -2,19 +2,26 @@ import { loadTuneNameIndexDb, saveTuneNameIndexDb, loadTuneAliasIndexDb, saveTun
 import { rankByRelevance } from './nameSearch';
 import { normalizeDisplayName } from './tuneDisplayName';
 import { fetchWithin, watchdog, isOffline, readJson, effectiveStatus, HttpError, NetworkFailure, RequestTimeoutError } from './networkRequest';
-import { DATA_OWNER as OWNER, DATA_REPO as REPO, rawDataUrl, lfsDataUrl, isLfsPointer } from './theSessionData';
+import { DATA_OWNER as OWNER, DATA_REPO as REPO, rawDataUrl, lfsDataUrl, isLfsPointer, readPublishedData, type PublishedData, type PublishedName } from './theSessionData';
 
 // ── Local TheSession tune-name search ─────────────────────────────────────────
-// Same adactio/TheSession-data repo as trendingSyncService.ts (both
-// api.github.com and raw.githubusercontent.com send
-// Access-Control-Allow-Origin: *, so this is fetchable client-side with no
-// server proxy), but a DIFFERENT sync shape: json/tune_popularity.json gets a
-// weekly commit and trendingSyncService replays the whole commit history to
-// build a time series. json/tunes.json (~24 MB) has no history we need —
-// only ever the LATEST snapshot matters for name search — so this only ever
-// fetches once per actual change upstream: a single lightweight "what's the
-// latest commit for this path" API call decides whether the full file needs
-// re-downloading at all.
+// Same adactio/TheSession-data repo as trendingSyncService.ts, but a DIFFERENT
+// sync shape: json/tune_popularity.json gets a weekly commit and
+// trendingSyncService replays the whole commit history to build a time
+// series. json/tunes.json (~24 MB) has no history we need — only ever the
+// LATEST snapshot matters for name search — so this only ever fetches once
+// per actual change upstream.
+//
+// Read since 2026-12-18 from the copy the deploy publishes beside the app
+// (theSessionData.ts), the one the recognition index is built from: its
+// meta.json says which commit each file is — the sha the commits API gave
+// before, so a copy stored under it is not downloaded again — and GitHub Pages
+// sends the file compressed. When that copy cannot be read, the copy stored
+// here stands; with none, the repository itself, as before (the commits API
+// for the sha, raw then LFS media for the file). The recognition index (in its
+// worker) and this one may both want tunes.json in one visit: not shared by
+// hand — both ask with `no-cache`, so the second is the HTTP cache's,
+// revalidated (a 304), unless the copy changed in between.
 //
 // tunes.json is a per-SETTING dump (one row per setting, many settings share
 // a tune_id) and carries full ABC/date/username/composer per row — far more
@@ -53,10 +60,27 @@ export interface IndexSyncProgress {
   totalBytes?: number;
 }
 
-async function downloadJson<T>(path: string, onProgress?: (p: IndexSyncProgress) => void): Promise<T> {
-  let merged = await download(rawDataUrl('main', path), path, onProgress);
-  // the repository keeps its JSON in Git LFS since 2026-12-13 (theSessionData.ts)
-  if (isLfsPointer(merged)) merged = await download(lfsDataUrl('main', path), path, onProgress);
+/** The published copy, read once a tab — the names and the aliases ask for it
+ *  together. Not kept when it could not be read: the next sync tries again. */
+let _published: Promise<PublishedData | null> | null = null;
+function publishedData(): Promise<PublishedData | null> {
+  _published ??= readPublishedData(GITHUB_STALL_MS).catch(() => null)
+    .then(data => { if (!data) _published = null; return data; });
+  return _published;
+}
+
+/** `path` from the published copy when there is one (`name` its file
+ *  there), else from the repository. */
+async function downloadJson<T>(path: string, published: PublishedData | null, name: PublishedName, onProgress?: (p: IndexSyncProgress) => void): Promise<T> {
+  let merged: Uint8Array;
+  if (published) {
+    // Revalidated: the meta just read may be newer than a copy in the HTTP cache.
+    merged = await download(`${published.base}${name}.json`, path, onProgress, { cache: 'no-cache' });
+  } else {
+    merged = await download(rawDataUrl('main', path), path, onProgress);
+    // the repository keeps its JSON in Git LFS since 2026-12-13 (theSessionData.ts)
+    if (isLfsPointer(merged)) merged = await download(lfsDataUrl('main', path), path, onProgress);
+  }
 
   onProgress?.({ phase: 'processing' });
   // No JSON: a Wi-Fi login page answered in GitHub's place — the network.
@@ -65,7 +89,7 @@ async function downloadJson<T>(path: string, onProgress?: (p: IndexSyncProgress)
 
 /** `url`'s bytes, streamed: progress as they come, given up when GitHub stays
  *  silent too long. */
-async function download(url: string, path: string, onProgress?: (p: IndexSyncProgress) => void): Promise<Uint8Array> {
+async function download(url: string, path: string, onProgress?: (p: IndexSyncProgress) => void, init?: RequestInit): Promise<Uint8Array> {
   if (isOffline()) throw new NetworkFailure('offline');
   const ctrl = new AbortController();
   const dog = watchdog(GITHUB_STALL_MS, () => ctrl.abort());
@@ -73,7 +97,7 @@ async function download(url: string, path: string, onProgress?: (p: IndexSyncPro
   let loadedBytes = 0;
   let totalBytes: number | undefined;
   try {
-    const res = await fetch(url, { signal: ctrl.signal });
+    const res = await fetch(url, { ...init, signal: ctrl.signal });
     if (!res.ok || !res.body) throw new HttpError(effectiveStatus(res), `${path} fetch failed: ${res.status}`);
     totalBytes = parseInt(res.headers.get('content-length') ?? '', 10) || undefined;
     const reader = res.body.getReader();
@@ -131,20 +155,23 @@ function normalizeTunes(tunes: LocalTune[]): LocalTune[] {
 async function syncTuneNameIndex(onProgress?: (p: IndexSyncProgress) => void): Promise<LocalTune[]> {
   onProgress?.({ phase: 'checking' });
   const stored = await loadTuneNameIndexDb();
+  // Offline, or the copy not there — whatever is stored will do.
+  const published = await publishedData();
 
-  let latestSha: string | null = null;
-  try {
-    latestSha = await fetchLatestCommitSha();
-  } catch {
-    // Offline or a GitHub API hiccup — fall back to whatever's cached below.
-  }
-
-  if (stored.tunes.length > 0 && (latestSha === null || latestSha === stored.commitSha)) {
+  if (stored.tunes.length > 0 && (published === null || published.tunes.sha === stored.commitSha)) {
     _memoryIndex = normalizeTunes(stored.tunes);
     return _memoryIndex;
   }
 
-  const raw = await downloadJson<RawSettingEntry[]>(FILE_PATH, onProgress);
+  let latestSha: string | null = published?.tunes.sha ?? null;
+  if (!published) {
+    try {
+      latestSha = await fetchLatestCommitSha();
+    } catch {
+      // A GitHub API hiccup: stored without a sha, downloaded again next time.
+    }
+  }
+  const raw = await downloadJson<RawSettingEntry[]>(FILE_PATH, published, 'tunes', onProgress);
   const tunes = dedupeToTunes(raw);
   // Stored as fetched (raw catalog-order names) — a faithful mirror of
   // upstream, normalized only at the in-memory presentation boundary above.
@@ -154,10 +181,11 @@ async function syncTuneNameIndex(onProgress?: (p: IndexSyncProgress) => void): P
 }
 
 /** Loads the local tune-name index, refreshing from adactio/TheSession-data's
- *  json/tunes.json only if a newer commit exists upstream. First-ever call on
- *  a device does a full ~24 MB download; every later call (including on every
- *  subsequent app/import-modal open) is just the one lightweight commit-SHA
- *  check unless TheSession's upstream dump actually changed since. Safe to
+ *  json/tunes.json (its published copy) only if a newer commit exists
+ *  upstream. First-ever call on a device downloads the whole file (~6 MB
+ *  compressed); every later call (including on every subsequent
+ *  app/import-modal open) is just the published copy's small meta.json unless
+ *  TheSession's upstream dump actually changed since. Safe to
  *  call repeatedly/concurrently — in-flight and completed results are both
  *  cached in memory for the life of the tab. */
 export function ensureTuneNameIndex(onProgress?: (p: IndexSyncProgress) => void): Promise<LocalTune[]> {
@@ -173,11 +201,15 @@ export function ensureTuneNameIndex(onProgress?: (p: IndexSyncProgress) => void)
 }
 
 // ── Looking one name up, for the recogniser's sake ───────────────────────────
-// The recognition index (folkfriend-non-user-data.json) holds its names
-// ENTIRELY in lower case — measured on the real file, 0 capitals across its
-// 46 867 aliases — because it is a search index and matching ignores case. So
-// a tune imported from TheSession reads "McGoldrick's" while the same tune
-// recognised from a recording reads "mcgoldrick's".
+// FolkFriend's recognition index (folkfriend-non-user-data.json), which
+// Cadence downloaded until 2026-12-18, held its names ENTIRELY in lower case —
+// measured on the real file, 0 capitals across its 46 867 aliases — because
+// it is a search index and matching ignores case. So a tune imported from
+// TheSession reads "McGoldrick's" while the same tune recognised from a
+// recording reads "mcgoldrick's": every detection written before keeps that
+// title. The index built on the device since (theSessionIndex.ts) names tunes
+// as TheSession writes them; the name looked up here stays the current one,
+// whatever the detection was given when it was written.
 //
 // THIS index has the real names, keyed by the same TheSession tune id, so the
 // answer is a lookup rather than a reconstruction. Guessing the capitals from
@@ -254,16 +286,20 @@ function aliasMap(raw: Record<string, string[]>): Map<number, string[]> {
 
 async function syncTuneAliasIndex(): Promise<Map<number, string[]>> {
   const stored = await loadTuneAliasIndexDb();
-  let latestSha: string | null = null;
-  try {
-    latestSha = await fetchLatestCommitSha(ALIAS_FILE_PATH);
-  } catch {
-    // Offline or a GitHub API hiccup — whatever is cached will do.
-  }
+  // Offline, or the copy not there — whatever is stored will do.
+  const published = await publishedData();
   const hasStored = Object.keys(stored.aliases).length > 0;
-  if (hasStored && (latestSha === null || latestSha === stored.commitSha)) return aliasMap(stored.aliases);
+  if (hasStored && (published === null || published.aliases.sha === stored.commitSha)) return aliasMap(stored.aliases);
 
-  const rows = await downloadJson<RawAliasEntry[]>(ALIAS_FILE_PATH);
+  let latestSha: string | null = published?.aliases.sha ?? null;
+  if (!published) {
+    try {
+      latestSha = await fetchLatestCommitSha(ALIAS_FILE_PATH);
+    } catch {
+      // A GitHub API hiccup: stored without a sha, downloaded again next time.
+    }
+  }
+  const rows = await downloadJson<RawAliasEntry[]>(ALIAS_FILE_PATH, published, 'aliases');
   // Every row kept, in upstream order: duplicates and spelling variants are
   // what a misspelled query lands on.
   const aliases: Record<string, string[]> = {};

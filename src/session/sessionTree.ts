@@ -377,6 +377,49 @@ export function collectFolderSessionIds(tree: SessionTree, folderId: string): st
   return [...folder.sessionIds, ...folder.folderIds.flatMap(subId => collectFolderSessionIds(tree, subId))];
 }
 
+/** A folder as a package describes it (sessionShareService.ts): its parent
+ *  one of the package's own folders, or null for the top of wherever the
+ *  package is imported. */
+export interface PackageFolder { id: string; name: string; parentId: string | null }
+
+/** What a selection made on one level stands for (folderBrowser.tsx): the
+ *  analyses picked, and each folder picked with everything under it, its
+ *  sub-folders included (decided 2026-11-04) — the folders as a package
+ *  describes them, the picked ones at its top, and each analysis with its
+ *  folder. `exists`: the analyses there really are (a tree may still name one
+ *  deleted on another device); one named twice is taken once. */
+export function selectionContent(
+  tree: SessionTree, picked: readonly TreeItem[], exists: (sessionId: string) => boolean,
+): { folders: PackageFolder[]; sessions: Array<{ id: string; folderId: string | null }> } {
+  const folders: PackageFolder[] = [];
+  const sessions: Array<{ id: string; folderId: string | null }> = [];
+  const seenFolders = new Set<string>();
+  const seenSessions = new Set<string>();
+  const addSession = (id: string, folderId: string | null) => {
+    if (seenSessions.has(id) || !exists(id)) return;
+    seenSessions.add(id);
+    sessions.push({ id, folderId });
+  };
+  const addFolder = (id: string, parentId: string | null) => {
+    const folder = tree.folders[id];
+    if (!folder || seenFolders.has(id)) return;
+    seenFolders.add(id);
+    folders.push({ id, name: folder.name, parentId });
+    for (const sid of folder.sessionIds) addSession(sid, id);
+    for (const sub of folder.folderIds) addFolder(sub, id);
+  };
+  // A search picks across levels: a folder picked inside another picked one
+  // goes in its place under it, not at the top.
+  const pickedFolders = picked.filter(i => i.type === 'folder').map(i => i.id);
+  for (const id of pickedFolders) {
+    if (!pickedFolders.some(other => other !== id && isFolderDescendant(tree, other, id))) addFolder(id, null);
+  }
+  for (const item of picked) {
+    if (item.type === 'session') addSession(item.id, null);
+  }
+  return { folders, sessions };
+}
+
 /** Removes a folder and every sub-folder under it.
  *
  *  The analyses themselves are NOT this function's business: the tree only

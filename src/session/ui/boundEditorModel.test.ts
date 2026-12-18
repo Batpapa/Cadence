@@ -123,14 +123,14 @@ describe('findTwin', () => {
   const anns = [det('a', 10, 62, 'the kesh'), det('b', 62, 114, "morrison's"), det('c', 128, 177, 'silver spear')];
 
   it('finds the previous tune sitting on our start', () => {
-    expect(findTwin(anns, 'b', 62, 'end', 200)).toEqual({ id: 'a', name: 'the kesh', edge: 'end' });
+    expect(findTwin(anns, 'b', 62, 'end', 200)).toEqual({ id: 'a', name: 'The Kesh', edge: 'end' });
   });
 
   it('finds the next tune sitting on our end', () => {
     expect(findTwin(anns, 'c', 128, 'end', 200)).toBeNull();
     expect(findTwin(anns, 'b', 114, 'start', 200)).toBeNull();
     expect(findTwin([det('a', 10, 62), det('b', 62, 114)], 'a', 62, 'start', 200))
-      .toEqual({ id: 'b', name: 'b', edge: 'start' });
+      .toEqual({ id: 'b', name: 'B', edge: 'start' });
   });
 
   it('says nothing when the bounds merely overlap, which is the norm', () => {
@@ -157,8 +157,8 @@ describe('closingSnap', () => {
   const draft = { start: 70, end: 110 };
 
   it('closes up on the end of the tune before and the start of the one after', () => {
-    expect(closingSnap(anns, 'b', 70, 'start', draft, 200)).toEqual({ id: 'a', name: 'the kesh', edge: 'end', t: 62 });
-    expect(closingSnap(anns, 'b', 70, 'end', draft, 200)).toEqual({ id: 'c', name: 'silver spear', edge: 'start', t: 128 });
+    expect(closingSnap(anns, 'b', 70, 'start', draft, 200)).toEqual({ id: 'a', name: 'The Kesh', edge: 'end', t: 62 });
+    expect(closingSnap(anns, 'b', 70, 'end', draft, 200)).toEqual({ id: 'c', name: 'Silver Spear', edge: 'start', t: 128 });
   });
 
   it('closes an overlap the same way', () => {

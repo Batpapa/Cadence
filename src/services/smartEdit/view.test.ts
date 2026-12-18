@@ -93,7 +93,8 @@ describe('what the AI is shown', () => {
     s.modules = { 'tune-analyser': {
       sessions: {
         old: { id: 'old', name: 'Old', date: '2026-01-01T20:00:00.000Z', duration: 3600.4, mimeType: 'audio/webm', source: 'live', status: 'done',
-          annotations: [det('d2', 'thesession:55', 'the kesh', 300), det('d1', 'thesession:1', "o'neill's", 10.6, { userConfirmed: true, liked: true })] },
+          // a title of FolkFriend's index (lower case), one of the index built since (as TheSession writes it)
+          annotations: [det('d2', 'thesession:55', 'Kesh, The', 300), det('d1', 'thesession:1', "o'neill's", 10.6, { userConfirmed: true, liked: true })] },
         new: { id: 'new', name: 'New', date: '2026-09-01T20:00:00.000Z', duration: 60, mimeType: 'audio/webm', source: 'import', status: 'done', annotations: [] },
       },
       folders: { af: { id: 'af', name: '2026', folderIds: [], sessionIds: ['old'] } }, rootFolderIds: ['af'],
@@ -105,7 +106,7 @@ describe('what the AI is shown', () => {
     // The confidence the app shows (certainty.ts): the user's word is certain; the
     // other, sigmoid(-4.5 + 7 x 1 + 2.5 ln 1) = 0.92 (no alternate, no window).
     expect(v.analyses[1]!.detections).toEqual([
-      { tune: "O'neill's", externalId: 'thesession:1', dance: 'jig', start: 11, end: 71, confidence: 1, confirmed: true, liked: true },
+      { tune: "O'Neill's", externalId: 'thesession:1', dance: 'jig', start: 11, end: 71, confidence: 1, confirmed: true, liked: true },
       { tune: 'The Kesh', externalId: 'thesession:55', dance: 'jig', start: 300, end: 360, confidence: 0.92, rated: 'hard' },
     ]);
   });

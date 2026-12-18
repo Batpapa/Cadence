@@ -20,7 +20,7 @@ import { unlockAbcjsAudio, claimAudioFocus, releaseAudioFocus } from '../service
 import {
   injectDefaultTempo, stripForRender, decodeAbc, splitAbcTunes, parseAbcBlock, abcOpenMode, maxVersionNumber,
   showAbcSyntaxCheck, suggestPlayedVersion, blankForRender, locateAbcWarning, abcWarningRange,
-  abcPaper, abcSwingAtOpen, meterCanSwing, ABC_PAPERS
+  abcPaper, abcSwingAtOpen, meterCanSwing, ABC_PAPERS, abcMinNotePercent
 } from '../services/abcService';
 import { engraveScore, type ScoreMeasure } from '../services/abcLineBreaks';
 import { ENGRAVE_HYSTERESIS, engraveOptions, engraveWidthOf, cropToInk } from './scoreEngraving';
@@ -2845,7 +2845,10 @@ export function mountAbcViewer(ctx: ViewerContext): void {
         // in the paper's own ink so it does not turn black on a dark page.
         // `dragging` is left off: abcjs's note-dragging would edit pitches.
         selectionColor: ink,
-      }, scoreMeasure);
+        // Smaller rather than cut, down to the user's minimum (abcLineBreaks'
+        // engraveScore): read at each drawing, so the preferences' re-apply
+        // takes a new value at once.
+      }, scoreMeasure, abcMinNotePercent(appState.value) / 100);
 
       // abcjs's warnings about this drawing are not shown here any more: they
       // belong to the ABC face, under the text they name (2026-10-19) — see

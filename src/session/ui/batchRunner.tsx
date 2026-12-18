@@ -52,11 +52,21 @@ export interface BatchCommit {
 
 interface Issue { label: string; reason: string; failed: boolean }
 
-function BatchProgress({ steps, commit, cancelled, onFinished }: {
+/** The tally's words: the tunes' by default; a batch over something else —
+ *  recordings (bulkAudio.tsx) — names what it counts. */
+export interface BatchWords { done: string; donePlural: string; issues: string; issuesPlural: string }
+
+const TUNE_WORDS: BatchWords = {
+  done: 'sessions.batch.done', donePlural: 'sessions.batch.donePlural',
+  issues: 'sessions.batch.issues', issuesPlural: 'sessions.batch.issuesPlural',
+};
+
+function BatchProgress({ steps, commit, cancelled, onFinished, words = TUNE_WORDS }: {
   steps: BatchStep[];
   commit?: BatchCommit;
   cancelled: { now: boolean };
   onFinished: (issues: Issue[]) => void;
+  words?: BatchWords;
 }) {
   const [done, setDone] = useState(0);
   const [within, setWithin] = useState(0);
@@ -131,7 +141,7 @@ function BatchProgress({ steps, commit, cancelled, onFinished }: {
       <div class="knowledge-bar"><div class="knowledge-fill bg-accent transition-all" style={{ width: `${pct}%` }} /></div>
       <p class="text-xs text-muted">
         {finished
-          ? t(ok === 1 ? 'sessions.batch.done' : 'sessions.batch.donePlural', { n: ok })
+          ? t(ok === 1 ? words.done : words.donePlural, { n: ok })
           : t('sessions.batch.progress', { done, total })}
       </p>
       {/* Which one it is on. Not a decoration: the slow step is an MP3 being
@@ -141,7 +151,7 @@ function BatchProgress({ steps, commit, cancelled, onFinished }: {
       {finished && issues.length > 0 && (
         <div class="space-y-1">
           <p class="text-xs text-warn">
-            {t(issues.length === 1 ? 'sessions.batch.issues' : 'sessions.batch.issuesPlural', { n: issues.length })}
+            {t(issues.length === 1 ? words.issues : words.issuesPlural, { n: issues.length })}
           </p>
           <ul class="text-xs text-muted list-disc pl-4 max-h-32 overflow-y-auto">
             {issues.map((issue, i) => (
@@ -159,10 +169,10 @@ function BatchProgress({ steps, commit, cancelled, onFinished }: {
 /** Runs `steps` behind a progress dialog. `onFinished` fires when the run ends
  *  AND when the dialog is dismissed part-way: either way the screen behind it
  *  is now out of date with what was written. */
-export function showBatchProgress(title: string, steps: BatchStep[], onFinished?: () => void, commit?: BatchCommit): void {
+export function showBatchProgress(title: string, steps: BatchStep[], onFinished?: () => void, commit?: BatchCommit, words?: BatchWords): void {
   const cancelled = { now: false };
   const { el, cleanup } = renderModalBody(
-    <BatchProgress steps={steps} commit={commit} cancelled={cancelled} onFinished={() => onFinished?.()} />,
+    <BatchProgress steps={steps} commit={commit} cancelled={cancelled} onFinished={() => onFinished?.()} words={words} />,
   );
   // No footer: a bar that reaches its end and a tally under it need no button
   // to agree with, and the ✕, Escape and the backdrop already close it — which
@@ -183,21 +193,21 @@ export function showBatchProgress(title: string, steps: BatchStep[], onFinished?
  *
  *  Closes itself once done; anything that went wrong is then said in an
  *  alert, since a dialog with no ✕ has no way to leave a report open. */
-export function showBlockingProgress(title: string, steps: BatchStep[]): Promise<void> {
+export function showBlockingProgress(title: string, steps: BatchStep[], words: BatchWords = TUNE_WORDS): Promise<void> {
   return new Promise(resolve => {
     const holdPage = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
     window.addEventListener('beforeunload', holdPage);
     // Nor a required update's reload (services/updateRequired.ts).
     const releaseUpdate = holdUpdate();
     const { el, cleanup } = renderModalBody(
-      <BatchProgress steps={steps} cancelled={{ now: false }} onFinished={(issues) => {
+      <BatchProgress steps={steps} cancelled={{ now: false }} words={words} onFinished={(issues) => {
         window.removeEventListener('beforeunload', holdPage);
         releaseUpdate();
         closeModalOf(el);
         cleanup();
         if (issues.length > 0) {
           alertModal(
-            t(issues.length === 1 ? 'sessions.batch.issues' : 'sessions.batch.issuesPlural', { n: issues.length }),
+            t(issues.length === 1 ? words.issues : words.issuesPlural, { n: issues.length }),
             issues.map(i => `${i.label} — ${i.reason}`).join(' · '),
           );
         }

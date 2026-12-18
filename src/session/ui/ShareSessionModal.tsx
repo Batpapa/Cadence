@@ -4,9 +4,8 @@ import { showModal, closeModal, updateTopModal, renderModalBody } from '../../co
 import { ArrowRightIcon } from '../../components/icons';
 import { ChoiceCard, InlineStatus } from '../../components/ui';
 import { loadSessionAudio, probeSyncedAudio, downloadSyncedAudioOnce, type SyncedAudioProbe } from '../db';
-import { shareSession, exportSessionFile, packageSize } from '../../services/sessionShareService';
-import { getShareCapacity, ShareTooLargeError, isAbortError, shareFailure } from '../../services/shareService';
-import { describeFailure } from '../../services/networkRequest';
+import { shareAnalyses, exportAnalysesFile, packageSize, singleContent } from '../../services/sessionShareService';
+import { ShareTooLargeError, isAbortError, shareFailure } from '../../services/shareService';
 import { exportAnalysisCSV, exportAnalysisTXT, exportAnalysisClipsZip, analysisTextReport } from '../../services/analysisExport';
 import { isScraperServerWarm } from '../../services/scraperServerStatus';
 import { formatBytes } from '../../utils';
@@ -23,7 +22,7 @@ import { getContext } from '../../store';
 // component's own content.
 
 export const SHARE_ICON_FILE_UP = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
-const SHARE_ICON_SHARE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>';
+export const SHARE_ICON_SHARE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>';
 export const SHARE_ICON_CSV = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/></svg>';
 export const SHARE_ICON_TXT = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>';
 export const SHARE_ICON_CLIPBOARD = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
@@ -49,7 +48,7 @@ export function ShareChoiceCard({ icon, label, desc, onClick, disabled = false }
   );
 }
 
-function ShareKeyResult({ keyValue, secondsRemaining }: { keyValue: string; secondsRemaining: number }) {
+export function ShareKeyResult({ keyValue, secondsRemaining }: { keyValue: string; secondsRemaining: number }) {
   const [copied, setCopied] = useState(false);
   return (
     <>
@@ -83,18 +82,6 @@ type UploadState =
   | { phase: 'result'; key: string; secondsRemaining: number }
   | { phase: 'error'; message: string };
 
-/** Room on the share server (2026-11-15: no fixed cap any more, it takes what
- *  fits on its disk, and what does not fit yet waits its turn). Asked when the
- *  package view opens — which also wakes the server. `max` null: a server
- *  older than the queue. `unknown`: the question failed, and the server
- *  decides at the upload. */
-type CapacityState =
-  | { status: 'checking' }
-  | { status: 'ok'; available: number; max: number | null }
-  /** `reason`: why it could not be asked, shown under the button
-   *  (2026-12-06) — the line used to vanish without a word. */
-  | { status: 'unknown'; reason: string };
-
 /** The clips zip, from the click to the download. */
 type ClipsState =
   | { phase: 'idle' }
@@ -117,7 +104,6 @@ function ShareSessionModal({ session }: { session: Analysis }) {
   const [view, setView] = useState<'root' | 'package' | 'txt'>('root');
   const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
   const [detailed, setDetailed] = useState(false);
-  const [capacity, setCapacity] = useState<CapacityState | null>(null); // null: not asked yet
   // The wait in the queue and the upload after it: cancelled by the button,
   // and by the window closing — a key nobody will see is not worth the room
   // it takes from the next in line.
@@ -170,17 +156,6 @@ function ShareSessionModal({ session }: { session: Analysis }) {
     })();
     // eslint-disable-next-line
   }, [session.id]);
-
-  // Only for the package: CSV and TXT never touch the share server.
-  useEffect(() => {
-    if (view !== 'package' || capacity !== null) return;
-    setCapacity({ status: 'checking' });
-    getShareCapacity().then(
-      c => setCapacity({ status: 'ok', available: c.availableBytes, max: c.maxBytes }),
-      e => setCapacity({ status: 'unknown', reason: describeFailure(e, message => t('theSession.error', { message })) }),
-    );
-    // eslint-disable-next-line
-  }, [view]);
 
   /** From the button, so a token window may open: the only way past "the
    *  Google connection needs renewing" that GIS allows. */
@@ -241,7 +216,7 @@ function ShareSessionModal({ session }: { session: Analysis }) {
     const ctrl = new AbortController();
     uploadCtrl.current = ctrl;
     try {
-      const { key, secondsRemaining } = await shareSession(session, withAudio, {
+      const { key, secondsRemaining } = await shareAnalyses(singleContent(session, withAudio), {
         signal: ctrl.signal,
         onWaiting: position => setUpload({ phase: 'waiting', position }),
         onProgress: (sent, total) => setUpload({ phase: 'uploading', sent, total }),
@@ -249,28 +224,19 @@ function ShareSessionModal({ session }: { session: Analysis }) {
       setUpload({ phase: 'result', key, secondsRemaining });
     } catch (e) {
       if (isAbortError(e)) { setUpload({ phase: 'idle' }); return; }
-      // Larger than the server could ever hold — its own figure, which the
-      // capacity asked at the opening may not have had: back to the choices,
-      // the button greyed with the reason.
-      if (e instanceof ShareTooLargeError) {
-        setCapacity({ status: 'ok', available: 0, max: e.maxBytes });
-        setUpload({ phase: 'idle' });
-        return;
-      }
-      setUpload({ phase: 'error', message: shareFailure(e) });
+      // Said after the click, in the window, as the card export says it
+      // (2026-12-17, the user): the server is asked nothing before — a server
+      // that cannot be reached, or a package larger than it could ever hold.
+      setUpload({ phase: 'error', message: e instanceof ShareTooLargeError
+        ? t('sessions.share.tooBigForServer', { max: formatBytes(e.maxBytes), needed: formatBytes(needed) })
+        : shareFailure(e) });
     }
   };
 
   const remoteBytes = remote?.status === 'ok' ? remote.bytes : null;
   const audioBytes = audioBlob?.size ?? remoteBytes;
-  // What the key would send, against the room on the share server. Greyed
-  // while the server is asked — it may take a minute to wake — and, with the
-  // two figures, when it could never fit. Too large for NOW says nothing
-  // before the click (the user's call, 2026-11-16): the wait shows itself.
-  // The file export never depends on any of it.
-  const needed = packageSize(session, includeAudio ? audioBytes : null);
-  const checkingRoom = capacity === null || capacity.status === 'checking';
-  const neverFits = capacity?.status === 'ok' && capacity.max !== null && needed > capacity.max;
+  // What the key would send — said if the server refuses it as too large.
+  const needed = packageSize(singleContent(session, null), [includeAudio ? audioBytes : null]);
 
   /** The audio to send, fetched from Drive at the moment it is needed when it
    *  is not here. A failure says so and sends nothing: an analysis quietly
@@ -407,24 +373,15 @@ function ShareSessionModal({ session }: { session: Analysis }) {
             icon={SHARE_ICON_FILE_UP}
             label={t('library.export.file')}
             desc={t('sessions.share.fileDesc')}
-            onClick={() => { void withAudio(async audio => { await exportSessionFile(session, audio); closeModal(); }); }}
+            onClick={() => { void withAudio(async audio => { await exportAnalysesFile(singleContent(session, audio), session.name); closeModal(); }); }}
           />
           <ShareChoiceCard
             icon={SHARE_ICON_SHARE}
             label={t('library.share.label')}
             desc={t('library.share.desc')}
-            disabled={checkingRoom || neverFits}
             onClick={() => { void withAudio(doUpload); }}
           />
-          {checkingRoom && (
-            <p class="text-xs text-dim">{t(isScraperServerWarm() ? 'sessions.share.checkingRoom' : 'sessions.share.wakingServer')}</p>
-          )}
-          {/* The question failed: the button stays, the server decides at the
-              upload — but the reader knows the room could not be checked. */}
-          {capacity?.status === 'unknown' && <InlineStatus tone="warn">{capacity.reason}</InlineStatus>}
-          {neverFits && capacity?.status === 'ok' && capacity.max !== null && (
-            <p class="text-xs text-warn">{t('sessions.share.tooBigForServer', { max: formatBytes(capacity.max), needed: formatBytes(needed) })}</p>
-          )}        </div>
+        </div>
       </div>
     );
   }

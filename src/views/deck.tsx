@@ -5,7 +5,9 @@ import { fromAttrs, originOf } from '../components/navOrigin';
 import { pct, timeAgo, availabilityColor } from '../utils';
 import { addTouchDragSupport } from '../components/touchDrag';
 import { CardSearchField } from '../components/cardSearchField';
-import { TrashIcon, StarIcon, PlusIcon, LibraryIcon, ChevronDownIcon } from '../components/icons';
+import { TrashIcon, StarIcon, PlusIcon, LibraryIcon, ChevronDownIcon, UploadIcon } from '../components/icons';
+import { showExportModal } from './library';
+import { deckScopeContent } from '../services/importExport';
 import { IconButton, Metric, EmptyState } from '../components/ui';
 import { confirmModal, confirmModalWithOption } from '../components/modal';
 import { CustomSelect } from '../components/customSelect';
@@ -226,6 +228,18 @@ export function DeckView({ deckId }: { deckId: string }) {
             </div>
           </div>
           <div class="flex gap-2 shrink-0">
+            {/* The deck itself, its cards and its « Pièces jointes », in a .cdd
+                (2026-12-18) — the library's export window. Left of Study, as
+                in the library (2026-12-18, the user). */}
+            <IconButton
+              label={t('deck.export')}
+              onClick={() => {
+                const content = deckScopeContent(user, { deckIds: [deckId], folderIds: [] });
+                showExportModal(content.cards, user, { decks: content.decks, folders: content.folders, name: deck.name, title: t('deck.export') });
+              }}
+            >
+              <UploadIcon size={14} />
+            </IconButton>
             {/* Stays clickable when all cards are mastered: the study modal
                 hosts the "exclude mastered" toggle that unlocks that case,
                 and one press opens it when nothing would come up. */}
@@ -350,6 +364,8 @@ export function DeckView({ deckId }: { deckId: string }) {
             variant="outline"
             data-tour="deck-add-btn"
             label={t('deck.addCards')}
+            // Cards, this deck ticked: a deck or a folder is imported from
+            // Home or a folder (2026-12-18, the user — three kinds).
             onClick={() => showNewCardModal(getContext(), [deckId])}
           >
             <PlusIcon size={14} />

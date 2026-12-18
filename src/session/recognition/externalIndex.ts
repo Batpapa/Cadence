@@ -1,14 +1,16 @@
 import { THESESSION_INDEX, indexOfId, localIdOf } from './indexedId';
-import { TUNE_INDEX_URL, TUNE_INDEX_META_URL, INDEX_MAX_AGE_DAYS } from '../sessionConfig';
+import { INDEX_MAX_AGE_DAYS } from '../sessionConfig';
+import { PUBLISHED_DATA } from '../../services/theSessionData';
 import { analyserModuleOf, type CarriedIndexSetting, type UserIndexEntry } from '../model';
 
 // ── A recognition index from elsewhere, in FolkFriend's format ───────────────
 // FolkFriend's index format is the norm for every index Cadence downloads
 // (2026-12-07, the user): `settings` (setting id → tune_id, meter, mode, abc,
 // dance, contour) and `aliases` (tune id → names, the first one shown).
-// TheSession's is one such index, built by FolkFriend's builder and served from
-// its repository — nothing in the loader is TheSession's own: what differs from
-// one index to the next is said here, in its descriptor.
+// What differs from one index to the next is said here, in its descriptor.
+// TheSession's is one such index; until 2026-12-18 FolkFriend's build of it,
+// downloaded from its repository, since then built on the device from
+// TheSession-data (theSessionIndex.ts, `build` below).
 //
 // The user's tune cards are another kind of index (cardIndex.ts): made from
 // the library, not downloaded.
@@ -19,8 +21,14 @@ export interface ExternalIndexDescriptor {
   /** Its name on screen ("TheSession"): the settings' list, the loading line,
    *  a tune with no name ("TheSession n° 55"). */
   name: string;
-  /** Where the index is (a JSON file in FolkFriend's format). */
+  /** Where the index is (a JSON file in FolkFriend's format) — or, for one
+   *  built here (`build`), where what it is built from is published. */
   url: string;
+  /** Built on the device rather than downloaded: TheSession's, from
+   *  TheSession-data's tunes and aliases (theSessionIndex.ts). `metaUrl` and
+   *  `aliasesUrl` are not read for it; `maxAgeDays` is how often it looks for
+   *  a newer copy of them. */
+  build?: 'thesession-data';
   /** A small JSON `{ v: number }` saying the index's version, in days: a copy
    *  this many days behind (`maxAgeDays`) is downloaded again, in the
    *  background, for the next time. Absent: a copy downloaded `maxAgeDays`
@@ -29,9 +37,11 @@ export interface ExternalIndexDescriptor {
   metaUrl?: string;
   maxAgeDays?: number;
   /** Under which key of this device's storage the index is kept. Absent:
-   *  `externalIndex:<id>`. TheSession's keeps the key it always had, so that
-   *  no device downloads its 34 MB again. */
+   *  `externalIndex:<id>`. */
   storageKey?: string;
+  /** A key a copy of it was kept under before, read when there is none under
+   *  `storageKey` yet (indexStore.ts's keptIndex). */
+  legacyStorageKey?: string;
   /** A tune's page, `{tune}` its id in the index; a setting's, `{setting}` too.
    *  Absent: no link. */
   tuneUrl?: string;
@@ -41,14 +51,22 @@ export interface ExternalIndexDescriptor {
   aliasesUrl?: string;
 }
 
-/** FolkFriend's build of TheSession's tunes. */
+/** TheSession's tunes, built on the device from the copy of TheSession-data
+ *  the deploy publishes beside the app (theSessionIndex.ts). Its id, and with
+ *  it every id analyses store ("thesession:55"), are FolkFriend's index's:
+ *  TheSession's own numbers, in both. */
 export const THESESSION_INDEX_DESCRIPTOR: ExternalIndexDescriptor = {
   id: THESESSION_INDEX,
   name: 'TheSession',
-  url: TUNE_INDEX_URL,
-  metaUrl: TUNE_INDEX_META_URL,
+  url: PUBLISHED_DATA,
+  build: 'thesession-data',
   maxAgeDays: INDEX_MAX_AGE_DAYS,
-  storageKey: 'tuneIndex',
+  // A key of its own: a tab still on a bundle of before, which downloads
+  // FolkFriend's build under 'tuneIndex', can neither overwrite it nor be
+  // mixed with it.
+  storageKey: 'theSessionIndex',
+  // LEGACY until 2027-06-18 — FolkFriend's build of TheSession's index kept under 'tuneIndex' (and its version under 'tuneIndexMeta'), not written since 2026-12-18 (uncommitted): this key, its reading in indexStore.ts's keptIndex and in theSessionIndex.ts (loadTheSessionIndex, theSessionBuildDue), and their deletion in theSessionIndex.ts's dropLegacyCopy.
+  legacyStorageKey: 'tuneIndex',
   tuneUrl: 'https://thesession.org/tunes/{tune}',
   settingUrl: 'https://thesession.org/tunes/{tune}#setting{setting}',
 };

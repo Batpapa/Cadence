@@ -63,6 +63,47 @@ export function isClipAttached(session: ClipSessionRef, ann: Detection): boolean
   return card.content.attachments.some(a => a.type === 'file' && (a.clipOf === key || legacyClipTag(a.name)?.key === key));
 }
 
+/** A re-analysis's clips (2026-12-17): a clip is known by its analysis and
+ *  the second its detection started (clipKey), and the detection that carried
+ *  it may start elsewhere now. Each clip of `was` is re-keyed onto the
+ *  detection of `now` its detection went to (`targets`, detectionState.ts's
+ *  carriedTargets) — when that one is the same tune, whose card holds it.
+ *  The file is left as it is. One write. */
+export async function rekeyClips(
+  was: ClipSessionRef & { annotations: readonly Detection[] },
+  now: ClipSessionRef & { annotations: readonly Detection[] },
+  targets: ReadonlyMap<string, string>,
+): Promise<void> {
+  const moves: Array<{ tuneId: string; from: string; to: string }> = [];
+  for (const old of was.annotations) {
+    const to = targets.get(old.id);
+    const d = to ? now.annotations.find(x => x.id === to) : undefined;
+    if (!d || d.tuneId !== old.tuneId) continue;
+    const from = clipKey(was, old);
+    const key = clipKey(now, d);
+    if (from !== key) moves.push({ tuneId: d.tuneId, from, to: key });
+  }
+  if (moves.length === 0) return;
+  await getContext().mutate(s => {
+    // Found first, moved after: a clip moving onto the key another is just
+    // leaving (the same tune twice, both shifted) must not be refused for it.
+    const found = moves.flatMap(m => {
+      const card = cardOfTuneId(m.tuneId, s.cards);
+      const att = card?.content.attachments.find(a => a.type === 'file' && a.clipOf === m.from);
+      return card && att && att.type === 'file' ? [{ card, att, to: m.to }] : [];
+    });
+    const moving = new Set(found.map(f => f.att));
+    const taken = new Set<string>();
+    for (const { card, att, to } of found) {
+      // A clip staying on that key keeps it; and two old clips gone to one
+      // detection: the first takes the key, the other keeps its own.
+      if (taken.has(card.id + to) || card.content.attachments.some(a => a.type === 'file' && a.clipOf === to && !moving.has(a))) continue;
+      taken.add(card.id + to);
+      att.clipOf = to;
+    }
+  });
+}
+
 /** A clip cut and stored, not yet on its card. */
 export interface PreparedClip { att: FileAttachment; clipOf: string }
 

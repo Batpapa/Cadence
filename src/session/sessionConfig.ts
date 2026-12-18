@@ -1,12 +1,10 @@
 // ── Session feature configuration ─────────────────────────────────────────────
 
-/** FolkFriend tune index (~34 MB JSON, maps directly to TheSession.org tune IDs).
- *  Self-hostable later: point these at your own mirror. */
-export const TUNE_INDEX_URL      = 'https://raw.githubusercontent.com/TomWyllie/folkfriend-app-data/master/public/folkfriend-non-user-data.json';
-export const TUNE_INDEX_META_URL = 'https://raw.githubusercontent.com/TomWyllie/folkfriend-app-data/master/public/nud-meta.json';
-
-/** Re-download the index when the remote version is this much newer (days). */
-export const INDEX_MAX_AGE_DAYS = 28;
+/** TheSession's index looks for a newer copy of TheSession-data this many days
+ *  after the last look (theSessionIndex.ts): TheSession-data exports once a
+ *  week, and the deploy copies it every Monday (the user, 2026-12-18; 28 days
+ *  for FolkFriend's build, downloaded until then). */
+export const INDEX_MAX_AGE_DAYS = 7;
 
 /** Recognition analysis: hop and window, in seconds. The very first analysis
  *  also waits for a full ANALYSIS_WINDOW_S of signal (2026-08-15) — no
@@ -153,6 +151,19 @@ export const FF_QUERY_REPASS_SIZE = 4000;
  *  At 20, not one window carrying the right tune was emptied, and noise scored
  *  lower than with no cap at all. 30 starts losing real rank-1 windows. */
 export const FF_MIN_QUERY_LENGTH = 20;
+
+/** Settings read in a LOOP by the index search: after its last symbol a setting's contour
+ *  starts again, as the tune does when it is played round (transcriptor/rust/src/search/,
+ *  `set_circular`). Read once, as FolkFriend reads it, a window over the end of a tune and its
+ *  repeat (the end of B, then A again) matches nowhere — for every tune, every round.
+ *  Measured 2026-12-16 (bench outside the repository, 18 sessions, the index of 2026-11-28,
+ *  the loop simulated by contours followed by their beginning): tunes found 690 → 692 of 703,
+ *  false positives 13 → 10, brief wrong names 22 → 19, the right tune first in 93.85 → 95.03 %
+ *  of the windows inside tunes (218 better, 47 worse); detections' starts and ends nearer the
+ *  annotations (ends 23 better, 7 worse); 171 solo recordings: 168 → 169 found, wrong names 5 → 5,
+ *  windows 78 better, 29 worse. Looping only the candidates the plain search found gains the
+ *  windows but not the detections (690, 14 false positives). */
+export const INDEX_SEARCH_LOOPS = true;
 
 /** Samples per chunk posted from the audio worklet to the recognition worker (~340 ms @48kHz). */
 export const WORKLET_CHUNK_SAMPLES = 16384;

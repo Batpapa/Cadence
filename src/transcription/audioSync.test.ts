@@ -39,6 +39,14 @@ const drive = vi.hoisted(() => ({
   outcomes: [] as Array<'ok' | 'network'>,
   uploads: [] as string[],
   trashed: [] as string[],
+  /** Files deleted from the Drive itself, behind the app's back. */
+  deletedThere: [] as string[],
+  /** The folder's listing fails (offline mid-way, Drive down). */
+  listingFails: false,
+  /** Files that went up, by id. */
+  files: [] as string[],
+  /** The size Drive reports for a file, when the test says one. */
+  sizes: {} as Record<string, string>,
 }));
 vi.mock('../services/driveService', () => ({
   isDriveConnected: () => true,
@@ -47,8 +55,14 @@ vi.mock('../services/driveService', () => ({
     drive.uploads.push(name);
     const outcome = drive.outcomes.shift() ?? 'ok';
     if (outcome === 'network') return Promise.reject(new Error('Failed to fetch'));
-    return Promise.resolve(`file-${drive.uploads.length}`);
+    const fileId = `file-${drive.uploads.length}`;
+    drive.files.push(fileId);
+    return Promise.resolve(fileId);
   },
+  findCompanionPath: () => Promise.resolve('root'),
+  listCompanionChildren: () => drive.listingFails
+    ? Promise.reject(new Error('Failed to fetch'))
+    : Promise.resolve(drive.files.filter(f => !drive.deletedThere.includes(f)).map(id => ({ id, ...(drive.sizes[id] ? { size: drive.sizes[id] } : {}) }))),
   trashCompanionFile: (id: string) => { drive.trashed.push(id); return Promise.resolve(true); },
   registerDrivePendingWork: () => {},
 }));
@@ -83,7 +97,7 @@ beforeEach(() => {
   stores.clear();
   localStorage.clear();
   store.state = { id: 'u1', modules: {} };
-  Object.assign(drive, { outcomes: [], uploads: [], trashed: [] });
+  Object.assign(drive, { outcomes: [], uploads: [], trashed: [], deletedThere: [], listingFails: false, files: [], sizes: {} });
   initTranscriptionDbForUser('u1');
   transcriptionAudio.setUploadOnWifiOnly(false);
 });
@@ -138,5 +152,60 @@ describe("a transcription's recording on Drive", () => {
     expect(await getTranscriptionAudio(kept)).toBeDefined();
     // and it is now on Drive only, to be brought back
     expect((await transcriptionAudio.driveOnly()).map(r => r.id)).toEqual([copied]);
+  });
+
+  // 2026-12-18 (the user): a copy deleted from the Drive itself left a record
+  // behind, and "free" deleted the last copy on the strength of it.
+  it('is not freed when its copy was deleted from Drive meanwhile: the record goes, the recording stays', async () => {
+    const id = await addTranscription(record(), audio('x'));
+    await settle();
+    drive.deletedThere = ['file-1'];
+    expect(await transcriptionAudio.freeSynced()).toEqual({ count: 0, bytes: 0, kept: 1 });
+    expect(await getTranscriptionAudio(id)).toBeDefined();
+    expect(mod()?.syncedAudio?.[id]).toBeUndefined();
+  });
+
+  it('is not freed when Drive cannot be asked, and no record is dropped for it', async () => {
+    const id = await addTranscription(record(), audio('x'));
+    await settle();
+    drive.listingFails = true;
+    expect(await transcriptionAudio.freeSynced()).toEqual({ count: 0, bytes: 0, kept: 1 });
+    expect(await getTranscriptionAudio(id)).toBeDefined();
+    expect(mod()?.syncedAudio?.[id]).toBeDefined();
+  });
+
+  // The review of 2026-12-18: a copy on Drive older than the one here (a
+  // repair not sent yet) is not this recording.
+  it('is not freed when the copy on Drive is smaller than the one here', async () => {
+    const id = await addTranscription(record(), audio('xy'));
+    await settle();
+    drive.sizes = { 'file-1': '1' };
+    const r = await transcriptionAudio.verifyCopies([id], true);
+    expect(r.outdated).toEqual([id]);
+    expect(r.proven.size).toBe(0);
+    expect(await transcriptionAudio.freeSynced()).toEqual({ count: 0, bytes: 0, kept: 1 });
+    expect(await getTranscriptionAudio(id)).toBeDefined();
+    // the record stays: the file is there, only older
+    expect(mod()?.syncedAudio?.[id]).toBeDefined();
+    // as large: the same recording
+    drive.sizes = { 'file-1': '2' };
+    expect([...(await transcriptionAudio.verifyCopies([id], true)).proven]).toEqual([id]);
+  });
+
+  it('says which copies are there, gone, or not checkable', async () => {
+    const a = await addTranscription(record(), audio('x'));
+    await settle();
+    const b = await addTranscription(record(), audio('y'));
+    await settle();
+    drive.outcomes = ['network'];
+    const none = await addTranscription(record(), audio('z'));
+    await settle();
+    drive.deletedThere = ['file-2'];
+    const r = await transcriptionAudio.verifyCopies([a, b, none], true);
+    expect([...r.proven]).toEqual([a]);
+    expect(r.gone).toEqual([b]);
+    expect(r.checked).toBe(true);
+    drive.listingFails = true;
+    expect(await transcriptionAudio.verifyCopies([a], true)).toEqual({ proven: new Set(), gone: [], outdated: [], checked: false });
   });
 });

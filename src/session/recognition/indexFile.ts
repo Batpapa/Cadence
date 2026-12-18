@@ -3,8 +3,9 @@
 // { tune_id, meter, mode, abc, dance, contour } — and `aliases` — tune id →
 // names, the first one shown. What an index from elsewhere may leave out
 // (2026-12-07, the user):
-//   - `contour`: made here from the ABC, as FolkFriend's builder makes it
-//     (abcContour.ts) — an index of ABC alone is enough;
+//   - `contour`: made here from the ABC by Cadence's reader (abcContour.ts,
+//     since 2026-12-18; until then abc2midi, as FolkFriend's builder makes
+//     it), without the ornaments — an index of ABC alone is enough;
 //   - `aliases`, and any tune's entry in it: a tune with no name is shown as
 //     its index and its number (session/unnamedTune.ts);
 //   - `meter`, `mode`, `dance`: empty;
@@ -32,6 +33,9 @@ export interface IndexFileSetting {
   /** Empty when the file gave none and none could be made. */
   contour: string;
   unit?: string;
+  /** TheSession's, when it says one (theSessionIndex.ts), as FolkFriend's
+   *  index kept it; read by nothing yet. */
+  composer?: string;
 }
 
 export interface IndexFileData {
@@ -150,4 +154,15 @@ export function withAliases(aliases: Record<string, string[]>, more: Record<stri
     out[tune] = [...have, ...names.filter(n => !have.includes(n))];
   }
   return out;
+}
+
+/** A setting's ABC as a whole tune, for drawing it (boundSuggestClient.ts): a
+ *  header made up from its meter and mode, as FolkFriend's index builder makes
+ *  it (`generate_midi_contour`), then its body without backslashes or CRs.
+ *  `L:1/8` unless the index says another `unit` — TheSession writes every tune
+ *  in quavers, and without it a 2/4 tune would be read in semiquavers. (The
+ *  contour reader makes the same header itself: abcContour.ts.) */
+export function builderAbc(setting: { abc: string; meter: string; mode: string; unit?: string }): string {
+  const header = ['X:1', 'T:', `M:${setting.meter.trim()}`, `L:${setting.unit?.trim() || '1/8'}`, `K:${setting.mode.trim()}`];
+  return header.concat(setting.abc.replace(/\\/g, '').replace(/\r/g, '').split('\n')).join('\n');
 }

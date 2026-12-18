@@ -222,9 +222,41 @@ export interface ScoreMeasure {
   sections: MeasuredSection[];
 }
 
+/** The narrowest staff on which every line of the ABC fits whole at
+ *  `minSpacing` — the same test as `sectionBreaks`, so a staff this wide cuts
+ *  no line. Null when the measured widths do not line up with the structure. */
+export function wholeLinesWidth(structure: SourceMeasures, measured: MeasuredSection[], minSpacing: number): number | null {
+  if (structure.length !== measured.length) return null;
+  let widest = 0;
+  structure.forEach((lines, s) => {
+    const m = measured[s]!;
+    let first = 0, start = 0;
+    for (const line of lines) {
+      const last = first + line.length - 1;
+      if (line.some(Boolean)) {
+        let w = 0;
+        for (let i = start; i <= last; i++) w += m.measureWidths[i] ?? 0;
+        widest = Math.max(widest, m.left + w * minSpacing);
+        start = last + 1;
+      }
+      first = last + 1;
+    }
+  });
+  return widest;
+}
+
 /** Draws a score with its lines where the ABC has them, on a staff no wider
  *  than they read well at (`cappedStaffWidth`; the box centres a narrower
  *  drawing, `.abc-score-paper svg`).
+ *
+ *  `minScale` (1 = never) lets a score SHRINK rather than cut its lines: when
+ *  a line of the ABC does not fit the box, the staff is laid out as wide as
+ *  the widest line needs and the drawing, wider than its box, is narrowed to
+ *  it (`.abc-score-paper svg`'s `max-width`), notes and all — provided that
+ *  takes them no smaller than `minScale`. A score that would need to go
+ *  smaller is drawn as without it, its lines cut at full size. Bédou,
+ *  2026-12-15: on a phone, a reel's four bars a line as its transcriber wrote
+ *  them, as TheSession shows them, rather than two.
  *
  *  abcjs measures the natural width of each bar only on its way to wrapping a
  *  tune, so a source seen for the first time is drawn once WITH `wrap`, kept
@@ -232,7 +264,7 @@ export interface ScoreMeasure {
  *  breaks worked out from them. `cache` holds the last measurement. */
 export function engraveScore(
   abcjs: typeof import('abcjs'), target: string | HTMLElement, source: string, options: Record<string, unknown>,
-  cache: { measure: ScoreMeasure | null },
+  cache: { measure: ScoreMeasure | null }, minScale = 1,
 ): ReturnType<typeof abcjs.renderAbc> {
   // The transposition is in the key: accidentals change how wide a bar is.
   const key = `${String(options.visualTranspose)}\n${source}`;
@@ -250,7 +282,15 @@ export function engraveScore(
       sections: (explanation as { widths: MeasuredSection }[]).map(e => ({ left: e.widths.left, measureWidths: e.widths.measureWidths })),
     };
   }
-  const staffwidth = options.staffwidth as number;
+  const box = options.staffwidth as number;
+  let staffwidth = box;
+  if (minScale < 1) {
+    const whole = wholeLinesWidth(measure.structure, measure.sections, MIN_BAR_SPACING);
+    // Shrunk only when that keeps every line whole. Cutting at the smallest
+    // size instead made notes smaller for no line gained (2026-12-17, the
+    // test page: Cooley's at 80 % went from 26 to 21,5 px, 10 lines to 9).
+    if (whole !== null && whole > box && whole * minScale <= box) staffwidth = Math.ceil(whole);
+  }
   const lineBreaks = scoreLineBreaks(measure.structure, measure.sections, staffwidth, MIN_BAR_SPACING);
   if (!lineBreaks) return abcjs.renderAbc(target, source, { ...options, wrap: FALLBACK_WRAP });
   // One array PER SECTION, which is what abcjs's code reads (wrap_lines.js,

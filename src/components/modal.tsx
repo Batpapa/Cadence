@@ -122,6 +122,15 @@ export interface ModalOptions {
    *  below, and the score taking whatever is left between them. Still
    *  scrolled as a whole if what it holds cannot fit at all. */
   fill?: boolean;
+  /** Default false. A viewer — a score, a document, a picture, an embed: its
+   *  own width (`maxWidth`) as long as the screen has it, then the screen's
+   *  less a minimal margin, 8 px a side, its body's sides narrowing with the
+   *  screen too (`.modal-viewer` in styles.css) — the room going to what is
+   *  shown, which is small on a phone already (the user, 2026-12-17: a score
+   *  there used 71 % of the width, ~55 px lost on each side). One rule at
+   *  every width, so nothing jumps as a window is resized (the user,
+   *  2026-12-18: a step at 640 px did). */
+  viewer?: boolean;
 }
 
 /** The widths a dialog may take (UI charter, 2026-11-11) — there were about
@@ -230,6 +239,7 @@ interface ModalEntry {
   guardDismiss?: ModalOptions['guardDismiss'];
   pinTop: boolean;
   fill: boolean;
+  viewer: boolean;
 }
 
 let nextId = 0;
@@ -377,6 +387,7 @@ export function showModal(title: string, body: HTMLElement, actions: ModalAction
     guardDismiss: opts.guardDismiss,
     pinTop: opts.pinTop ?? false,
     fill: opts.fill ?? false,
+    viewer: opts.viewer ?? false,
   }];
 }
 
@@ -517,7 +528,8 @@ function BodyMount({ el, fill }: { el: HTMLElement; fill: boolean }) {
   }, [el]);
   // `fill`: a column of the dialog's height for the body to fill — see
   // ModalOptions.fill. `min-h-0` lets it be squeezed rather than grow.
-  return <div ref={ref} class={`px-5 py-4 overflow-y-auto flex-1${fill ? ' min-h-0 flex flex-col' : ''}`} />;
+  // `modal-body`: a viewer's narrows its sides on a phone (styles.css).
+  return <div ref={ref} class={`modal-body px-5 py-4 overflow-y-auto flex-1${fill ? ' min-h-0 flex flex-col' : ''}`} />;
 }
 
 function IconMount({ el }: { el: Element }) {
@@ -621,10 +633,12 @@ function ModalDialog({ entry }: { entry: ModalEntry }) {
         ref={dialogRef}
         data-tour="modal"
         class={`bg-elevated shadow-2xl overflow-hidden flex flex-col ${
-          expanded ? 'w-full h-full safe-area-pad' : 'border border-border rounded-xl w-full mx-4'
-        }`}
+          expanded ? 'w-full h-full safe-area-pad' : `border border-border rounded-xl w-full ${entry.viewer ? 'mx-2' : 'mx-4'}`
+        }${entry.viewer ? ' modal-viewer' : ''}`}
         style={expanded ? undefined : {
-          maxWidth: `min(${modalMaxW(0.9)}, ${entry.maxWidth})`,
+          // A viewer: its own width, else the screen less its `mx-2` margins
+          // (ModalOptions.viewer); any other dialog: never past 90 % of it.
+          maxWidth: entry.viewer ? entry.maxWidth : `min(${modalMaxW(0.9)}, ${entry.maxWidth})`,
           maxHeight: modalMaxH(0.85),
           // As tall as it may be (ModalOptions.fill).
           ...(entry.fill ? { height: modalMaxH(0.85) } : {}),

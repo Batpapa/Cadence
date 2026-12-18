@@ -1,4 +1,4 @@
-import type { AppState, Card } from '../types';
+import type { AppState, Attachment, Card, DeckEntry } from '../types';
 import { toDateStr, generateId } from '../utils';
 import { arrayBufferToBase64, downloadTextFile, downloadCadenceFile } from './fileTransfer';
 import { SCHEMA_VERSION, stampTuneType, settleImportTags } from './migration';
@@ -8,6 +8,7 @@ import { migrateAudioMimeTypes } from './audioSniff';
 import { cardAliases } from './aliasService';
 import { resolveCardRef } from './cardRefService';
 import { externalAttachmentBlobs, type ExportGate } from './attachmentStore';
+import { cardLists, type AttachmentList } from './attachmentOwners';
 import { sanitizeAudioPresets } from './audioPresets';
 import { buildZipBlob, readZipBlob, isZipBlob, type ZipBlobEntry } from './zip';
 import { buildBackup } from './fullBackup';
@@ -92,6 +93,104 @@ export function cardDependencies(cards: Card[], all: Record<string, Card>): Card
   return found;
 }
 
+// ── Decks and folders in a package (2026-12-18) ───────────────────────────────
+// A deck, or a folder with everything under it, exported with its cards: the
+// cards as ever in `cards`, and beside them `decks` and `folders` — the
+// repertoire's own shape: names, the order of the cards and each one's
+// importance in the deck, the decks' and folders' « Pièces jointes ». Never
+// what is the user's alone: a deck's star, the reviews. A folder or a deck
+// names its parent among the package's folders, null for the top: the package
+// is a tree of its own, laid wherever it is imported.
+//
+// A reader from before this ignores both fields and imports the cards as it
+// always did. Imported, a deck or folder this library already has is found by
+// its id and left as it is, as a card is (placeDeckPackage): merging two
+// versions of one is for later (the fusion of the shared-decks work).
+
+// ── Three kinds, three extensions (2026-12-18, the user) ─────────────────────
+// Cards alone (.cdc), a deck (.cdd), a folder (.cdf): one format, the file's
+// extension saying which so that a person can tell them apart, and so that
+// each goes where it can be put — cards where cards go (the library, a deck),
+// a deck or a folder where decks and folders go (Home, a folder). The kind is
+// read from the CONTENT, never from the extension: a share key has none, a
+// file can be renamed. A package with folders is a folder's, one with decks a
+// deck's; every package written before is cards alone.
+
+export type PackageKind = 'cards' | 'deck' | 'folder';
+
+export function packageKindOf(shape: { decks: readonly unknown[]; folders: readonly unknown[] }): PackageKind {
+  return shape.folders.length > 0 ? 'folder' : shape.decks.length > 0 ? 'deck' : 'cards';
+}
+
+const PACKAGE_EXTENSION: Record<PackageKind, string> = { cards: '.cdc', deck: '.cdd', folder: '.cdf' };
+
+/** The file picker's filter for the kinds a place takes. */
+export function packageExtensions(kinds: readonly PackageKind[]): string {
+  return kinds.map(k => PACKAGE_EXTENSION[k]).join(',');
+}
+
+/** A deck as a package carries it. */
+export interface PackageDeck {
+  id: string;
+  name: string;
+  /** One of the package's folders, or null: the top. */
+  folderId: string | null;
+  entries: DeckEntry[];
+  attachments?: Attachment[];
+}
+
+/** A folder as a package carries it. */
+export interface PackageCardFolder {
+  id: string;
+  name: string;
+  /** One of the package's folders, or null: the top. */
+  parentId: string | null;
+  attachments?: Attachment[];
+}
+
+/** What exporting these decks and folders sends: every folder picked with
+ *  everything under it, every deck, and the cards they hold — each once, in
+ *  the order met. Copies: the package is cleaned before it is written. */
+export function deckScopeContent(
+  state: Pick<AppState, 'cards' | 'decks' | 'folders'>, scope: { deckIds: readonly string[]; folderIds: readonly string[] },
+): { cards: Card[]; decks: PackageDeck[]; folders: PackageCardFolder[] } {
+  const folders: PackageCardFolder[] = [];
+  const decks: PackageDeck[] = [];
+  const cardIds: string[] = [];
+  const seenFolders = new Set<string>();
+  const seenDecks = new Set<string>();
+  const seenCards = new Set<string>();
+  const addDeck = (id: string, folderId: string | null) => {
+    const deck = state.decks[id];
+    if (!deck || seenDecks.has(id)) return;
+    seenDecks.add(id);
+    // Only the cards there are: an entry left naming a deleted card goes.
+    const entries = deck.entries.filter(e => !!state.cards[e.cardId]).map(e => ({ ...e }));
+    decks.push({ id, name: deck.name, folderId, entries, ...(deck.attachments?.length ? { attachments: structuredClone(deck.attachments) } : {}) });
+    for (const e of entries) if (!seenCards.has(e.cardId)) { seenCards.add(e.cardId); cardIds.push(e.cardId); }
+  };
+  const addFolder = (id: string, parentId: string | null) => {
+    const folder = state.folders[id];
+    if (!folder || seenFolders.has(id)) return;
+    seenFolders.add(id);
+    folders.push({ id, name: folder.name, parentId, ...(folder.attachments?.length ? { attachments: structuredClone(folder.attachments) } : {}) });
+    for (const sub of folder.folderIds) addFolder(sub, id);
+    for (const deckId of folder.deckIds) addDeck(deckId, id);
+  };
+  for (const id of scope.folderIds) addFolder(id, null);
+  for (const id of scope.deckIds) addDeck(id, null);
+  return { cards: cardIds.map(id => state.cards[id]!), decks, folders };
+}
+
+/** The attachment lists of a package's decks and folders — what its files are
+ *  gathered from, and put back inline from, beside the cards'. */
+function deckFolderLists(decks: readonly PackageDeck[], folders: readonly PackageCardFolder[]): AttachmentList[] {
+  return [
+    ...decks.flatMap(d => (d.attachments ? [{ owner: { kind: 'deck' as const, id: d.id, name: d.name }, attachments: d.attachments }] : [])),
+    ...folders.flatMap(f => (f.attachments ? [{ owner: { kind: 'folder' as const, id: f.id, name: f.name }, attachments: f.attachments }] : [])),
+  ];
+}
+
 /** The card this library already has for an incoming one, if any: by id
  *  first, then by external id — resolveCardRef's order (2026-12-15, the
  *  user). Asking the external id first let a card whose id is here but whose
@@ -103,27 +202,49 @@ export function ownCopyOf(card: Card, cards: Record<string, Card>): Card | null 
 /** The package of `cards`, without downloading it — with the cards they refer
  *  to, when `all` is given to find them in. Null if the gate refused an export
  *  missing some of its attachments. */
-export async function cardPackageBlob(cards: Card[], gate: ExportGate, all?: Record<string, Card>): Promise<Blob | null> {
+export async function cardPackageBlob(
+  cards: Card[], gate: ExportGate, all?: Record<string, Card>,
+  shape?: { decks: PackageDeck[]; folders: PackageCardFolder[] },
+): Promise<Blob | null> {
   const copy = structuredClone(cards);
   const deps = all ? structuredClone(cardDependencies(cards, all)) : [];
-  const { blobs, missing } = await externalAttachmentBlobs([...copy, ...deps]);
+  const decks = structuredClone(shape?.decks ?? []);
+  const folders = structuredClone(shape?.folders ?? []);
+  const lists = [...cardLists([...copy, ...deps]), ...deckFolderLists(decks, folders)];
+  const { blobs, missing } = await externalAttachmentBlobs(lists);
   if (missing.length > 0 && !(await gate(missing))) return null;
-  for (const card of [...copy, ...deps]) {
-    for (const att of card.content?.attachments ?? []) {
+  for (const list of lists) {
+    for (const att of list.attachments) {
       if (att.type === 'file' && att.external && blobs.has(att.external.id)) delete att.external.driveFileId;
     }
   }
-  const data = { schemaVersion: SCHEMA_VERSION, cards: copy, ...(deps.length > 0 ? { dependencies: deps } : {}) };
+  const data = {
+    schemaVersion: SCHEMA_VERSION, cards: copy,
+    ...(deps.length > 0 ? { dependencies: deps } : {}),
+    ...(decks.length > 0 ? { decks } : {}),
+    ...(folders.length > 0 ? { folders } : {}),
+  };
   const entries: ZipBlobEntry[] = [{ name: CDC_DATA_ENTRY, data: JSON.stringify(data) }];
   for (const [extId, blob] of blobs) entries.push({ name: CDC_ATTACH_DIR + extId, data: blob });
   return buildZipBlob(entries);
 }
 
-/** Card-only export — no history, no decks, no personal data. With `all`, the
- *  cards they refer to go too (cardDependencies). */
-export async function exportCards(cards: Card[], gate: ExportGate, all?: Record<string, Card>): Promise<void> {
-  const zip = await cardPackageBlob(cards, gate, all);
-  if (zip) downloadCadenceFile(zip, `cadence-cards-${toDateStr(new Date())}.cdc`);
+/** Card export — no history, no personal data. With `all`, the cards they
+ *  refer to go too (cardDependencies); with `shape`, the decks and folders
+ *  they were exported from (deckScopeContent), and the file is named after
+ *  `shape.name` (a deck's, a folder's). One card's file is named after it
+ *  (2026-12-17, the user), anything else after the day. */
+export async function exportCards(
+  cards: Card[], gate: ExportGate, all?: Record<string, Card>,
+  shape?: { decks: PackageDeck[]; folders: PackageCardFolder[]; name?: string; kind?: PackageKind },
+): Promise<void> {
+  const zip = await cardPackageBlob(cards, gate, all, shape);
+  const own = shape ? (shape.name ?? '').trim() : cards.length === 1 ? cards[0]!.name.trim() : '';
+  // `kind` names the file only (Home's, always a .cdf — 2026-12-18, the user):
+  // a reader goes by the content whatever the extension.
+  const ext = PACKAGE_EXTENSION[shape ? shape.kind ?? packageKindOf(shape) : 'cards'];
+  // downloadCadenceFile makes it a valid file name.
+  if (zip) downloadCadenceFile(zip, `${own || `cadence-cards-${toDateStr(new Date())}`}${ext}`);
 }
 
 /** The cards of an archived package, as the JSON reader expects them: the
@@ -139,10 +260,15 @@ async function readCardPackageZip(file: Blob): Promise<unknown> {
   try { data = JSON.parse(await dataItem.text()); } catch { throw new Error('Invalid file'); }
   if (!isCardPackage(data)) throw new Error('File is not a valid card package');
   const bytes = new Map(items.filter(i => i.name.startsWith(CDC_ATTACH_DIR)).map(i => [i.name.slice(CDC_ATTACH_DIR.length), i]));
-  for (const raw of [...data.cards, ...(Array.isArray(data.dependencies) ? data.dependencies : [])]) {
-    const content = isRecord(raw) ? raw['content'] : null;
-    if (!isRecord(content) || !Array.isArray(content['attachments'])) continue;
-    for (const att of content['attachments']) {
+  // The cards' lists, and the decks' and folders' (2026-12-18).
+  const holders = [
+    ...[...data.cards, ...(Array.isArray(data.dependencies) ? data.dependencies : [])].map(raw => (isRecord(raw) ? raw['content'] : null)),
+    ...(Array.isArray(data.decks) ? data.decks : []),
+    ...(Array.isArray(data.folders) ? data.folders : []),
+  ];
+  for (const holder of holders) {
+    if (!isRecord(holder) || !Array.isArray(holder['attachments'])) continue;
+    for (const att of holder['attachments']) {
       if (!isRecord(att) || att['type'] !== 'file' || !isRecord(att['external'])) continue;
       const item = bytes.get(String(att['external']['id']));
       if (!item) continue;   // unresolved at export: travels as it is
@@ -153,7 +279,7 @@ async function readCardPackageZip(file: Blob): Promise<unknown> {
   return data;
 }
 
-function isCardPackage(data: unknown): data is { schemaVersion?: number; cards: unknown[]; dependencies?: unknown } {
+function isCardPackage(data: unknown): data is { schemaVersion?: number; cards: unknown[]; dependencies?: unknown; decks?: unknown; folders?: unknown } {
   return isRecord(data) && Array.isArray(data['cards']);
 }
 
@@ -219,7 +345,7 @@ function isPlaceholderId(v: unknown): boolean {
  *  for a genuine one (e.g. a card re-imported from an actual Cadence export).
  *  Replaces every placeholder card id with a real id, then rewrites any "card"
  *  attachment pointing at that placeholder to the real id. */
-function resolvePlaceholderIds(cards: unknown[]): void {
+function resolvePlaceholderIds(cards: unknown[]): Map<string, string> {
   const idMap = new Map<string, string>();
   for (const raw of cards) {
     if (!isRecord(raw) || !isPlaceholderId(raw['id'])) continue;
@@ -227,7 +353,7 @@ function resolvePlaceholderIds(cards: unknown[]): void {
     idMap.set(String(raw['id']), id);
     raw['id'] = id;
   }
-  if (idMap.size === 0) return;
+  if (idMap.size === 0) return idMap;
   const remap = (ref: unknown) => {
     if (!isRecord(ref)) return;
     const target = idMap.get(String(ref['id']));
@@ -246,6 +372,7 @@ function resolvePlaceholderIds(cards: unknown[]): void {
     // does — miss this and the set arrives with every tune unresolved.
     if (Array.isArray(raw['tunes'])) for (const ref of raw['tunes']) remap(ref);
   }
+  return idMap;
 }
 
 /** Accepts a plain-text "text" shorthand for file attachments (easier for a
@@ -390,8 +517,44 @@ function parseCardPackageText(text: string): Card[] {
 }
 
 /** A package read: its cards, and the cards they refer to that were sent
- *  along (cardDependencies) — none from a package written before, or by hand. */
-export interface CardPackageParts { cards: Card[]; dependencies: Card[] }
+ *  along (cardDependencies) — none from a package written before, or by hand;
+ *  and the decks and folders it carries (2026-12-18), none from a package of
+ *  cards alone. */
+export interface CardPackageParts { cards: Card[]; dependencies: Card[]; decks: PackageDeck[]; folders: PackageCardFolder[] }
+
+/** A package's deck or folder list, made safe as its cards are: a name, the
+ *  entries (cards named by id — a placeholder resolved like the cards'), the
+ *  importance a number, the attachments sanitized, a deck's single text taken
+ *  in as « Notes.md » (a hand-written package writes one). Ids kept as given:
+ *  they only tie the package together, every one is made anew at import. */
+function sanitizeShape(data: { decks?: unknown; folders?: unknown }, idMap: Map<string, string>): { decks: PackageDeck[]; folders: PackageCardFolder[] } {
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
+  // An id may be a number in a hand-written package (an AI's -1, -2…): it
+  // only ties the package together, so it is read as text, never dropped —
+  // dropped, every folder and deck would land at the top.
+  const idOf = (v: unknown) => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+  const parent = (v: unknown) => idOf(v) || null;
+  const attachmentsOf = (raw: Record<string, unknown>): Attachment[] | undefined => {
+    takeTextNotes(raw, false);
+    const list = Array.isArray(raw['attachments']) ? raw['attachments'].map(sanitizeAttachment) as Attachment[] : [];
+    return list.length > 0 ? list : undefined;
+  };
+  const folders = (Array.isArray(data.folders) ? data.folders : []).filter(isRecord).map(raw => {
+    const attachments = attachmentsOf(raw);
+    return { id: idOf(raw['id']) || generateId(), name: text(raw['name']), parentId: parent(raw['parentId']), ...(attachments ? { attachments } : {}) };
+  });
+  const decks = (Array.isArray(data.decks) ? data.decks : []).filter(isRecord).map(raw => {
+    const attachments = attachmentsOf(raw);
+    const entries = (Array.isArray(raw['entries']) ? raw['entries'] : []).filter(isRecord).flatMap(e => {
+      const given = String(e['cardId'] ?? '');
+      const cardId = idMap.get(given) ?? given;
+      if (!cardId) return [];
+      return [{ cardId, ...(typeof e['importance'] === 'number' && Number.isFinite(e['importance']) ? { importance: e['importance'] } : {}) }];
+    });
+    return { id: idOf(raw['id']) || generateId(), name: text(raw['name']), folderId: parent(raw['folderId']), entries, ...(attachments ? { attachments } : {}) };
+  });
+  return { decks, folders };
+}
 
 function parseCardPackageParts(data: unknown): CardPackageParts {
   if (!isCardPackage(data)) throw new Error('File is not a valid card package');
@@ -401,13 +564,13 @@ function parseCardPackageParts(data: unknown): CardPackageParts {
   const rawDeps = Array.isArray(data.dependencies) ? data.dependencies.filter(isRecord) : [];
   migrateRawCards(data.cards, from);
   migrateRawCards(rawDeps, from);
-  resolvePlaceholderIds(data.cards);
+  const idMap = resolvePlaceholderIds(data.cards);
   const cards = data.cards.map(sanitizeCard);
   const dependencies = rawDeps.map(sanitizeCard);
   resolveLocalCardRefs(cards);
   // Over both: a set's tunes sent as dependencies are tunes all the same.
   typeSetMembers([...cards, ...dependencies]);
-  return { cards, dependencies };
+  return { cards, dependencies, ...sanitizeShape(data, idMap) };
 }
 
 /** A set may only contain tunes, so a card listed in some set's `tunes` within
@@ -429,9 +592,141 @@ function typeSetMembers(cards: Card[]): void {
   }
 }
 
-/** A .cdc's cards and the cards sent along with them. */
+/** What placeDeckPackage did: the decks and folders it made (their ids too),
+ *  how many it found already here, the cards added and found, and the cards
+ *  no deck of the package names — `loose`, by their id here, for the caller
+ *  to file where the user says (2026-12-18, the user: asked, as for a package
+ *  of cards alone). */
+export interface PlacedDeckPackage {
+  /** `emptied`: folders made empty, their content found elsewhere. */
+  decks: number; folders: number; present: number; emptied: number; added: number; known: number;
+  deckIds: string[]; folderIds: string[]; loose: string[];
+}
+
+/** An id as Cadence writes them (generateId: crypto.randomUUID). Only such
+ *  an id is kept on import: a hand-written package's "1" or "deck-a" ties the
+ *  package together, and kept, would meet another such file's same "1" — an
+ *  unrelated deck taken for this one. */
+const CADENCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The id a package's deck or folder has here: its own when Cadence wrote it
+ *  and nothing of the other kind holds it, else a new one. */
+function localShapeId(id: string, otherKind: Record<string, unknown>): string {
+  return CADENCE_ID.test(id) && !otherKind[id] ? id : generateId();
+}
+
+/** Which of a package's decks and folders this library already has — the
+ *  ones placeDeckPackage leaves as they are. */
+export function shapeAlreadyHere(s: Pick<AppState, 'decks' | 'folders'>, parts: Pick<CardPackageParts, 'decks' | 'folders'>): { decks: Set<string>; folders: Set<string> } {
+  // localShapeId's rule, so what is said found here is what is found there.
+  return {
+    decks: new Set(parts.decks.filter(d => CADENCE_ID.test(d.id) && !s.folders[d.id] && s.decks[d.id]).map(d => d.id)),
+    folders: new Set(parts.folders.filter(f => CADENCE_ID.test(f.id) && !s.decks[f.id] && s.folders[f.id]).map(f => f.id)),
+  };
+}
+
+/** The package's cards that none of its decks names. */
+export function looseCardsOf(parts: Pick<CardPackageParts, 'cards' | 'decks'>): Card[] {
+  const named = new Set(parts.decks.flatMap(d => d.entries.map(e => e.cardId)));
+  return parts.cards.filter(c => !named.has(c.id));
+}
+
+/** A package's decks and folders placed in `s` (2026-12-18), its tree laid in
+ *  `into` (null: the top of the library), each deck's cards in its order with
+ *  their importance.
+ *
+ *  What this library already has is found and left as it is, the rule of the
+ *  cards (the user, same day): a card by ownCopyOf — by id, then by external
+ *  id; a deck or a folder by its id, which an import keeps (as a card's is
+ *  kept). A deck already here is not renamed, moved nor reordered: the cards
+ *  of the package it lacks are put at its end, as an import of cards puts them
+ *  in the deck chosen. A folder already here takes in what of the package is
+ *  new under it. Importing a file twice, or one's own deck back, so changes
+ *  nothing; merging two versions of a deck is for later (the fusion of the
+ *  shared-decks work).
+ *
+ *  Inside a mutate; the files are already where the receiver's rule puts
+ *  them (externaliseIncoming). */
+export function placeDeckPackage(
+  s: AppState, parts: Pick<CardPackageParts, 'cards' | 'decks' | 'folders'>, into: string | null = null,
+): PlacedDeckPackage {
+  let added = 0;
+  const local = new Map<string, string>();
+  for (const card of parts.cards) {
+    const existing = ownCopyOf(card, s.cards);
+    if (!existing) { s.cards[card.id] = card; added++; }
+    local.set(card.id, existing?.id ?? card.id);
+  }
+  // Where the package's top goes: the folder asked for while it exists.
+  const top = into !== null && s.folders[into] ? into : null;
+  const place = (parentId: string | null, list: 'folderIds' | 'deckIds', id: string) => {
+    const parent = parentId !== null ? s.folders[parentId] : undefined;
+    if (parent) parent[list].push(id);
+    else if (list === 'folderIds') s.rootFolderIds.push(id);
+    else s.rootDeckIds.push(id);
+  };
+  const folderIds = new Map<string, string>();
+  const madeFolders: string[] = [];
+  const madeDecks: string[] = [];
+  let present = 0;
+  // Parents before children whatever the package's order; a parent it does
+  // not describe, or itself, puts the folder at the package's top.
+  const make = (f: PackageCardFolder, seen: Set<string>) => {
+    if (folderIds.has(f.id) || seen.has(f.id)) return;
+    seen.add(f.id);
+    const parent = f.parentId !== null && f.parentId !== f.id ? parts.folders.find(p => p.id === f.parentId) : undefined;
+    if (parent) make(parent, seen);
+    const id = localShapeId(f.id, s.decks);
+    folderIds.set(f.id, id);
+    if (s.folders[id]) { present++; return; }
+    s.folders[id] = { id, name: f.name, folderIds: [], deckIds: [], ...(f.attachments ? { attachments: f.attachments } : {}) };
+    madeFolders.push(id);
+    place(parent ? folderIds.get(parent.id) ?? top : top, 'folderIds', id);
+  };
+  for (const f of parts.folders) make(f, new Set());
+  const madeDeckIds = new Set<string>();
+  const foundDeckIds = new Set<string>();
+  for (const d of parts.decks) {
+    const id = localShapeId(d.id, s.folders);
+    const existing = s.decks[id];
+    const seen = new Set(existing?.entries.map(e => e.cardId) ?? []);
+    const entries = d.entries.flatMap(e => {
+      const cardId = local.get(e.cardId) ?? (s.cards[e.cardId] ? e.cardId : undefined);
+      if (!cardId || seen.has(cardId)) return [];
+      seen.add(cardId);
+      return [{ cardId, ...(e.importance !== undefined ? { importance: e.importance } : {}) }];
+    });
+    if (existing) {
+      existing.entries.push(...entries);
+      // The same deck twice in one package is made once, not counted found;
+      // found, it is counted once.
+      if (!madeDeckIds.has(id) && !foundDeckIds.has(id)) { foundDeckIds.add(id); present++; }
+      continue;
+    }
+    s.decks[id] = { id, name: d.name, entries, ...(d.attachments ? { attachments: d.attachments } : {}) };
+    madeDecks.push(id);
+    madeDeckIds.add(id);
+    place((d.folderId !== null ? folderIds.get(d.folderId) : undefined) ?? top, 'deckIds', id);
+  }
+  // A folder made here that stays empty though the package had something in
+  // it: what it held was already here, elsewhere, and is not moved (the rule
+  // of what is here, the user — a deck in several folders, one day, would
+  // settle it). Said, or the empty folder reads as an import that failed.
+  const holders = new Set([...parts.decks.map(d => d.folderId), ...parts.folders.map(f => f.parentId)]);
+  // Each folder once, a hand-written package naming one twice.
+  const emptied = new Set(parts.folders.filter(f => holders.has(f.id)).map(f => folderIds.get(f.id)!)
+    .filter(id => madeFolders.includes(id) && s.folders[id]!.folderIds.length === 0 && s.folders[id]!.deckIds.length === 0)).size;
+  return {
+    decks: madeDecks.length, folders: madeFolders.length, present, emptied, added, known: parts.cards.length - added,
+    deckIds: madeDecks, folderIds: madeFolders,
+    loose: looseCardsOf(parts).map(c => local.get(c.id)!),
+  };
+}
+
+/** A package's cards and the cards sent along with them, its decks and
+ *  folders — a .cdc, .cdd or .cdf (the kind is in the content: packageKindOf). */
 export async function readCardPackage(file: File): Promise<CardPackageParts> {
-  if (!file.name.endsWith('.cdc')) throw new Error('Expected a .cdc file');
+  if (!Object.values(PACKAGE_EXTENSION).some(ext => file.name.endsWith(ext))) throw new Error('Expected a .cdc, .cdd or .cdf file');
   if (await isZipBlob(file)) return parseCardPackageParts(await readCardPackageZip(file));
   let data: unknown;
   try { data = JSON.parse(stripCodeFence(await file.text())); } catch { throw new Error('Invalid file'); }

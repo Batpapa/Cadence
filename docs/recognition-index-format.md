@@ -7,6 +7,17 @@ user has, the user's own tune cards, and any index added by its address in the a
 An index is **one JSON file**, in [FolkFriend](https://github.com/TomWyllie/folkfriend)'s index format
 (the one TheSession's index is built in), with a few fields of its own at the top.
 
+TheSession's index is not downloaded ready-made: Cadence **builds it on each device** from
+[TheSession-data](https://github.com/adactio/TheSession-data) (`json/tunes.json` and
+`json/aliases.json`), read from the copy Cadence's deploy publishes next to the app
+(`data/thesession/`, with a `meta.json` saying which commit of each file it is) rather than from
+that repository's Git LFS. Every setting of `tunes.json`, once each, with its contour made by the same
+reader of ABC as below, and each tune named as TheSession writes it ("Kesh, The", shown "The Kesh"),
+then its aliases. The device looks for a newer copy once a week, in the background when the app
+opens, and makes again only the contours of settings whose ABC changed. An import or a re-analysis
+waits for that update when one is under way or due; a live recording never waits, and keeps the
+index it started with to its end.
+
 ## Where to publish it
 
 At a stable address that returns **the file itself**, not a web page about it: on GitHub, the *Raw*
@@ -56,7 +67,7 @@ analyses — never reuse one for another version**. Any string; numbers are fine
 | `unit` | no | The `L:` ("1/8", "1/16"). `1/8` when absent. |
 | `mode` | no, recommended | The key as FolkFriend spells it: tonic then mode in full — "Dmajor", "Eminor", "Edorian", "Amixolydian". |
 | `dance` | no | The tune type ("reel", "bourrée", "mazurka"), shown beside the name. |
-| `contour` | no | The melody as FolkFriend's index builder writes it. **Leave it out**: Cadence makes it from the ABC when it downloads the index. |
+| `contour` | no | The melody, one symbol per quaver, as FolkFriend's index builder writes it. **Leave it out**: Cadence makes it from the ABC when it downloads the index, with its own reader of ABC (the one it uses for the tune cards; how it reads, in French: [abc-reading.md](abc-reading.md)) — the melody as it is played: repeats unfolded, the first voice, the highest note of a chord, without the ornaments (rolls `~`, grace notes `{…}`, decorations `!…!`), as the notes are heard. A contour given here is used as it is. |
 
 A field left out is read as empty. Settings without a `tune_id` are left out.
 

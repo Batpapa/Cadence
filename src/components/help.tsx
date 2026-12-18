@@ -104,7 +104,7 @@ function getInfoContent(ctx: AppContext): { title: string; sections: HelpSection
         sections: [
           { style: 'definition', heading: t('help.folder.what.heading'),   items: [t('help.folder.what.1'), t('help.folder.what.2')] },
           { style: 'logic',      heading: t('help.folder.study.heading'),  items: [t('help.folder.study.1')] },
-          { style: 'logic',      heading: t('help.folder.manage.heading'), items: [t('help.folder.manage.1'), t('help.folder.manage.2'), t('help.folder.manage.3'), t('help.folder.manage.4'), t('help.folder.manage.5')] },
+          { style: 'logic',      heading: t('help.folder.manage.heading'), items: [t('help.folder.manage.1'), t('help.folder.manage.2'), t('help.folder.manage.3'), t('help.folder.manage.4'), t('help.folder.manage.5'), t('help.folder.manage.6')] },
           { style: 'metrics',    heading: t('help.folder.list.heading'),   items: [t('help.folder.list.1')] },
         ],
       } : {
@@ -138,7 +138,7 @@ function getInfoContent(ctx: AppContext): { title: string; sections: HelpSection
         sections: [
           { style: 'definition', heading: t('help.deck.what.heading'),       items: [t('help.deck.what.1'), t('help.deck.what.2'), t('help.deck.what.3'), t('help.deck.what.4'), t('help.deck.what.5')] },
           { style: 'metrics',    heading: t('help.deck.metrics.heading'),    items: [t('help.deck.metrics.1'), t('help.deck.metrics.2'), t('help.deck.metrics.3'), t('help.deck.metrics.4'), t('help.deck.metrics.5')] },
-          { style: 'logic',      heading: t('help.deck.cards.heading'),      items: [t('help.deck.cards.1'), t('help.deck.cards.2'), t('help.deck.cards.3'), t('help.deck.cards.4')] },
+          { style: 'logic',      heading: t('help.deck.cards.heading'),      items: [t('help.deck.cards.1'), t('help.deck.cards.2'), t('help.deck.cards.3'), t('help.deck.cards.4'), t('help.deck.cards.5')] },
           { style: 'logic',      heading: t('help.deck.importance.heading'), items: [t('help.deck.importance.1'), t('help.deck.importance.2'), t('help.deck.importance.3')], extension: irish(theSessionOffered() && t('help.deck.importance.tunebooks')) },
         ],
       };
@@ -214,7 +214,7 @@ function getInfoContent(ctx: AppContext): { title: string; sections: HelpSection
         sections: [
           { style: 'definition', heading: t('help.sessions.what.heading'),     items: [t('help.sessions.what.1'), t('help.sessions.what.2'), t('help.sessions.what.3')] },
           { style: 'logic',      heading: t('help.sessions.start.heading'),    items: [t('help.sessions.start.1'), t('help.sessions.start.2'), t('help.sessions.start.3'), t('help.sessions.start.4'), t('help.sessions.start.5')] },
-          { style: 'logic',      heading: t('help.sessions.analyses.heading'), items: [t('help.sessions.analyses.1'), t('help.sessions.analyses.2'), t('help.sessions.analyses.3'), t('help.sessions.analyses.4'), t('help.sessions.analyses.5')] },
+          { style: 'logic',      heading: t('help.sessions.analyses.heading'), items: [t('help.sessions.analyses.1'), t('help.sessions.analyses.2'), t('help.sessions.analyses.3'), t('help.sessions.analyses.4'), t('help.sessions.analyses.5'), t('help.sessions.analyses.6')] },
           { style: 'logic',      heading: t('help.sessions.tunes.heading'),    items: [t('help.sessions.tunes.1'), t('help.sessions.tunes.2'), t('help.sessions.tunes.3'), t('help.sessions.tunes.4'), t('help.sessions.tunes.5'), ...(setDetectionOn(ctx.user) ? [t('help.sessions.tunes.6')] : [])] },
         ],
       };

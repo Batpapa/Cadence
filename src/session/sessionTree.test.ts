@@ -5,7 +5,7 @@ import {
   allFolderIds, childFolderIds, collectFolderSessionIds, createFolder, deleteFolderTree,
   editSessionTree, emptyTree, folderChain, folderDate, folderOrder, folderPathOf, forgetSession,
   isFolderDescendant, levelItems, moveFolder, parentFolderOf, placeSession, renameFolder, rootOrder, searchItems,
-  sessionTreeOf, siblingSessions, type SessionTree,
+  selectionContent, sessionTreeOf, siblingSessions, type SessionTree,
 } from './sessionTree';
 
 /** A tree with two folders and nothing arranged at the root. */
@@ -385,5 +385,36 @@ describe('searchItems', () => {
     const { t, sessions } = setup();
     placeSession(t, 'gone', 'f1');
     expect(ids(searchItems(t, 'f1', sessions, () => 0))).toEqual(['f2', 's2', 's1']);
+  });
+});
+
+describe('selectionContent', () => {
+  // Root: folder A (s1, sub-folder B (s2)), analysis s3.
+  const setup = () => {
+    const t = emptyTree();
+    createFolder(t, 'A', 'Alpha', null);
+    createFolder(t, 'B', 'Beta', 'A');
+    placeSession(t, 's1', 'A');
+    placeSession(t, 's2', 'B');
+    placeSession(t, 's3', null);
+    return t;
+  };
+  const all = () => true;
+
+  it('takes a picked folder with everything under it, the picked ones at the top', () => {
+    const c = selectionContent(setup(), [{ type: 'folder', id: 'A' }, { type: 'session', id: 's3' }], all);
+    expect(c.folders).toEqual([{ id: 'A', name: 'Alpha', parentId: null }, { id: 'B', name: 'Beta', parentId: 'A' }]);
+    expect(c.sessions).toEqual([{ id: 's1', folderId: 'A' }, { id: 's2', folderId: 'B' }, { id: 's3', folderId: null }]);
+  });
+
+  it('keeps a folder picked inside another picked one in its place (a search picks across levels)', () => {
+    const c = selectionContent(setup(), [{ type: 'folder', id: 'B' }, { type: 'folder', id: 'A' }, { type: 'session', id: 's2' }], all);
+    expect(c.folders).toEqual([{ id: 'A', name: 'Alpha', parentId: null }, { id: 'B', name: 'Beta', parentId: 'A' }]);
+    expect(c.sessions).toEqual([{ id: 's1', folderId: 'A' }, { id: 's2', folderId: 'B' }]);
+  });
+
+  it('leaves out an analysis the tree still names but that is gone', () => {
+    const c = selectionContent(setup(), [{ type: 'folder', id: 'A' }], id => id !== 's2');
+    expect(c.sessions).toEqual([{ id: 's1', folderId: 'A' }]);
   });
 });

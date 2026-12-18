@@ -58,6 +58,7 @@ form): one pitch class per quaver, with the tempo chosen per window.
 | `src/folkfriendView.ts` | FolkFriend's cleaned energies folded into a class view (`classView`, `CLEAN_VIEW`), for the benches |
 | `src/*.test.ts`, `src/golden.ts` | tests, run with Cadence's (`npm test`); `golden.test.ts` freezes what a reference signal is heard as |
 | `rust/` | `spectrum.ts`'s analysis in Rust, the index search (`rust/src/search/`) and the score's alignment (`rust/src/align.rs`, what Cadence's `followScore.ts` runs), built to WebAssembly (scalar and SIMD) |
+| `abccontour/` | Cadence's reader of ABC: a tune's contour in the index's form, for the user's cards and the settings an index file gives none for (a crate of its own, GPL-2.0-or-later as a port of abc2midi; built to `vendor/abccontour/`; its `README.md`, and how it reads: `docs/abc-reading.md`) |
 | `bench/` | measurement scripts (see below) |
 
 ## Using it from Cadence
@@ -91,8 +92,8 @@ every setting of the loaded indexes, in every key. It reads FolkFriend's index f
 
 It is derived from the query engine of [FolkFriend](https://github.com/TomWyllie/folkfriend) by
 Tom Wyllie (GPL-3.0), as Cadence's fork of it ([github.com/Batpapa/folkfriend](https://github.com/Batpapa/folkfriend))
-configured it, and gives that engine's answers byte for byte: the same candidates, order, scores,
-keys and names. `src/session/recognition/indexSearchGolden.test.ts` holds it to the answers
+configured it, and, the loop off (below), gives that engine's answers byte for byte: the same
+candidates, order, scores, keys and names. `src/session/recognition/indexSearchGolden.test.ts` holds it to the answers
 FolkFriend's last module gave (the slim build of the fork's commit `120f004` plus its uncommitted
 "slim build" change; `folkfriend_bg.wasm` MD5 `b0a4df9c4e5c129c7c7dbfbc8d3d2034`,
 `folkfriend_bg_simd.wasm` MD5 `e8954f445c51095c9c08df0bd5ecb111`), recorded before that module
@@ -128,6 +129,16 @@ memory never shrinks: never the whole index as one JSON text). `contour_to_abc` 
 as ABC for the screen) is FolkFriend's abc module, copied. `query_weighted` (one weight per query
 symbol, the same answer with every weight 1) is for research; the app does not call it.
 
+The LOOP (`set_circular(true)`, which the app sets: `INDEX_SEARCH_LOOPS` in
+`src/session/sessionConfig.ts`, with the measurements), not FolkFriend's: a setting is read again
+from its start after its end, as the tune is played round. FolkFriend read each setting once, so a
+window over the end of a tune and its repeat (the end of B, then A again) matched nowhere. Past a
+setting's end the alignment reads its beginning again for `LOOP_MIN` (96) symbols, more for a
+longer query (`nw::score_loop`, exactly FolkFriend's score against the contour followed by its
+beginning; the SIMD kernels read each lane's contour modulo its length), and the n-gram pass
+counts the grams of those same symbols (only the grams over the end gained the windows, not the
+detections). Nothing is stored for it: the index takes the same memory.
+
 History of the FolkFriend engine in Cadence (the fork's README and commits hold the details):
 - 2026-07-15: FolkFriend's module vendored as built from upstream (v1.3.0).
 - 2026-09-01: the fork's alignment rewritten (exact: the last column's accumulator is
@@ -144,6 +155,7 @@ History of the FolkFriend engine in Cadence (the fork's README and commits hold 
 - 2026-12-06: ids prefixed with their index (`thesession:123`), tunes without names.
 - 2026-12-08: the vendored module reduced to the search (the decoder unification).
 - 2026-12-09: replaced by this search; FolkFriend's module removed from the app.
+- 2026-12-16: settings read in a loop (`set_circular`), on in the app.
 
 ## Building the WebAssembly analysis
 

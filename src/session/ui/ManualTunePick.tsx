@@ -13,6 +13,7 @@ import { externalIndexOf } from '../recognition/externalIndex';
 import { indexTunes } from '../recognition/indexStore';
 import { recognitionIndexesOf, type RecognitionIndexId } from '../recognition/recognitionIndexes';
 import { tuneName } from './tuneNames';
+import { shownIndexName } from '../../services/tuneDisplayName';
 import type { Card } from '../../types';
 import { fetchTuneById, searchTunes, tuneTypeToMeter, type TuneResult } from '../../services/theSessionService';
 import { TuneUnavailableError } from '../../services/tuneFetchError';
@@ -117,7 +118,9 @@ async function indexSuggestions(id: RecognitionIndexId, query: string): Promise<
   if (!d) return [];
   return rankByRelevance(await indexTunes(d), query).slice(0, MAX_INDEX_SUGGESTIONS).map(({ item, via }) => {
     const name = tuneName({ tuneId: item.tuneId, title: item.name }).text;
-    const shownVia = via ?? (name === item.name ? undefined : item.name);
+    // Under it, the index's name only when the one shown is another's (a
+    // card's), not the same put in natural order.
+    const shownVia = via ?? (name === shownIndexName(item.name) ? undefined : item.name);
     return {
       tuneId: item.tuneId, name, type: item.dance, ...(item.mode ? { key: item.mode } : {}), source: id,
       ...(shownVia !== undefined ? { via: shownVia } : {}),

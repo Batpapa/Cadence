@@ -753,6 +753,17 @@
    Centred: on a wide box the staff is capped at a readable spacing
    (abcLineBreaks.ts, `cappedStaffWidth`) and comes out narrower than it. */
 .abc-score-paper svg { max-width: 100%; height: auto; display: block; margin-inline: auto; }
+/* A viewer's body (ModalOptions.viewer): its sides narrow with the screen,
+   from the dialogs' 20 px down to 8 px on a phone, continuously — no step as a
+   window is resized (the user, 2026-12-18). Measured on a 390 px phone before:
+   a score used 71 % of the width, 20 px of it lost to this padding on each
+   side. Outside the dialog, its `mx-2` (8 px) once the screen is narrower
+   than the viewer: enough of the backdrop and the rounded corners to show it
+   is a dialog (4 px read as a full screen; leaving it by a tap on the sides
+   need not be easy, the bands above and below are there for that). `dvw`
+   divided by the zoom, as in zoomService's modalMaxW; `!important` against
+   the body's `px-5`. */
+.modal-viewer > .modal-body { padding-inline: clamp(8px, calc(2dvw / var(--zoom-factor, 1)), 20px) !important; }
 .abc-score-paper .abcjs-tempo { display: none; }
 /* Score following (ScoreFollowView.tsx): a note pressed takes the recording
    to where it is played. */

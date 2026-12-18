@@ -2,8 +2,7 @@ import type { ComponentChild } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { formatBytes } from '../../utils';
-import { IconButton } from '../../components/ui';
-import { HelpIcon } from '../../components/icons';
+import { ExplainButton, ExplainText } from '../../components/ui';
 import { CustomSelect } from '../../components/customSelect';
 import { appState } from '../../store';
 import { knowsNetworkType } from '../network';
@@ -36,22 +35,13 @@ export function BlockTitle({ label, hint }: { label: string; hint: ComponentChil
   const [hintOpen, setHintOpen] = useState(false);
   return (
     <>
+      {/* The `?` right after the name, as in the general settings (it sat at
+          the far end of the line until 2026-12-18). */}
       <div class="flex items-center gap-1.5">
-        <span class="text-sm text-primary flex-1 min-w-0">{label}</span>
-        <IconButton
-          label={t('settings.explain')}
-          on={hintOpen}
-          aria-expanded={hintOpen}
-          onClick={() => setHintOpen(o => !o)}
-        >
-          <HelpIcon size={14} />
-        </IconButton>
+        <span class="text-sm text-primary min-w-0">{label}</span>
+        <ExplainButton open={hintOpen} onToggle={() => setHintOpen(o => !o)} />
       </div>
-      {/* A div, not a p: a hint may hold more than a sentence — the name
-          template's list of fields. */}
-      {hintOpen && (
-        <div class="text-xs text-dim leading-relaxed px-3 py-2 rounded-lg border border-border bg-bg">{hint}</div>
-      )}
+      {hintOpen && <ExplainText>{hint}</ExplainText>}
     </>
   );
 }

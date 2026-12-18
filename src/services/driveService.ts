@@ -121,6 +121,9 @@ const lsEditSeq   = (uid = _state.userId) => userKey('driveEditSeq', uid);
 const lsSyncedSeq = (uid = _state.userId) => userKey('driveSyncedSeq', uid);
 /** The upload sent and not yet acknowledged — see recogniseOwnLandedWrite. */
 const lsInflight  = (uid = _state.userId) => userKey('driveInflight', uid);
+/** Earlier uploads that never got their answer, the note of each overwritten
+ *  by the next upload's — see ownLateWrite. */
+const lsUnacked   = (uid = _state.userId) => userKey('driveUnacked', uid);
 
 function getSyncedVersion(): string | null { return localStorage.getItem(lsSyncedVersion()); }
 function getEditSeq(uid = _state.userId): number { return parseInt(localStorage.getItem(lsEditSeq(uid)) ?? '0'); }
@@ -187,6 +190,90 @@ function recogniseOwnLandedWrite(data: { _lastModified?: number; _deviceId?: str
   if (w.seq < getSyncedSeq()) return;   // a later sync point exists: not ours to rewind
   console.info('[drive] envoi arrivé sur Drive sans sa réponse — adopté comme point de synchro');
   recordSyncPoint(w.ts, version, w.seq);
+}
+
+// ── An upload that landed LATE, after a newer one (2026-12-17) ────────────────
+// Seen on a test Drive: a page sent its upload and was reloaded; the reloaded
+// page pushed its own, newer data; the first upload landed 13.6 s after it
+// was sent — after the newer one. Drive then held an OLDER state of this
+// device's data. The next read found Drive moved and nothing new here, and
+// applied it: the newer edits silently taken back (a question instead, when
+// something had been edited since). recogniseOwnLandedWrite could not help:
+// the note of that upload had been overwritten by the newer upload's.
+//
+// So a note overwritten before its answer came is kept, in a short list. Drive
+// found holding exactly one of them is that late landing, not news: an earlier
+// state of local, which is kept and pushed again. Only those uploads — never
+// "an older stamp of this device", which is also what a user's deliberate
+// revert of the file on Drive looks like, and must still be taken (the
+// 2026-08-31 incident).
+//
+// How long one is kept (the review of 2026-12-17): an upload lands within
+// minutes or never, but its landing is only SEEN at the next read of Drive —
+// days later, for an app closed meanwhile. So not a fixed time from the send:
+// until a read made well after it finds Drive where we left it (settleUnacked)
+// — then it can no longer land. That also keeps the list short, and with it
+// the one case it would get wrong: the user reverting the file, on Drive, to
+// exactly one of these uploads, in the minutes it is still listed. A ceiling
+// of 30 days all the same, and of 20 entries. Not proof against the device's
+// clock set back between two tabs' uploads (ownLateWrite's page test) —
+// two tabs, a clock change and a late landing at once.
+
+const UNACKED_KEEP = 20;
+const UNACKED_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
+/** Longer than any upload takes to land (the budget of one is 45 s plus its
+ *  size at 50 B/ms: a few minutes for the largest state). */
+const UNACKED_SETTLED_AFTER_MS = 10 * 60_000;
+
+function readUnacked(): InflightWrite[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(lsUnacked()) ?? '[]') as unknown;
+    if (!Array.isArray(list)) return [];
+    const since = Date.now() - UNACKED_MAX_AGE_MS;
+    return list.filter((w): w is InflightWrite => !!w && typeof w === 'object'
+      && typeof (w as InflightWrite).ts === 'number' && typeof (w as InflightWrite).seq === 'number'
+      && typeof (w as InflightWrite).page === 'string' && (w as InflightWrite).ts > since);
+  } catch {
+    return [];
+  }
+}
+
+function writeUnacked(list: InflightWrite[]): void {
+  try {
+    if (list.length) localStorage.setItem(lsUnacked(), JSON.stringify(list.slice(-UNACKED_KEEP)));
+    else localStorage.removeItem(lsUnacked());
+  } catch { /* a full storage loses the safety net, never the sync */ }
+}
+
+/** Drive holds an upload of this device that never got its answer and was
+ *  followed by another, prepared before this page read its data — saved on
+ *  the device before it was sent, so already part of local: an earlier state
+ *  of it. A tab open alongside, whose upload left after this page started, may
+ *  hold something else: not this case. */
+function ownLateWrite(data: { _lastModified?: number; _deviceId?: string }): boolean {
+  if (data._deviceId !== getDeviceId() || !data._lastModified) return false;
+  return readUnacked().some(w => w.ts === data._lastModified && (w.page === PAGE_ID || w.ts < PAGE_STARTED_AT));
+}
+
+/** Its late landing dealt with: out of the list. */
+function forgetUnacked(ts: number): void {
+  writeUnacked(readUnacked().filter(w => w.ts !== ts));
+}
+
+/** Drive was just found where we left it (its version is our base): an upload
+ *  sent long enough before can no longer land — out of the list. */
+function settleUnacked(): void {
+  const list = readUnacked();
+  const kept = list.filter(w => w.ts > Date.now() - UNACKED_SETTLED_AFTER_MS);
+  if (kept.length !== list.length) writeUnacked(kept);
+}
+
+/** A new upload is about to overwrite the note of the previous one, which never
+ *  got its answer (recordSyncPoint removes the note of one that did): it may
+ *  still land, late — kept. */
+function keepUnackedNote(): void {
+  const previous = readInflight();
+  if (previous) writeUnacked([...readUnacked().filter(w => w.ts !== previous.ts), previous]);
 }
 
 // ── Session-level state (shared across users in the same tab) ─────────────────
@@ -428,6 +515,7 @@ const RESUME_FLUSH_MS = 5_000;
 export function reconcileDriveData(read: DriveFileRead): ReconcileResult {
   // First, so the decision below reads the bookkeeping it should have found.
   if (read.status === 'ok') recogniseOwnLandedWrite(read.data, read.version);
+  if (read.version === getSyncedVersion()) settleUnacked();
   const driveTs = read.status === 'ok' ? (read.data._lastModified ?? 0) : 0;
   const decision = decideReconcile({
     hasData:       read.status === 'ok',
@@ -438,11 +526,22 @@ export function reconcileDriveData(read: DriveFileRead): ReconcileResult {
     localTs:       getLocalTimestamp(),
     editSeq:       getEditSeq(),
     syncedSeq:     getSyncedSeq(),
+    // One of this device's uploads that landed late, after a newer one: an
+    // earlier state of local (ownLateWrite, 2026-12-17).
+    ownEarlierWrite: read.status === 'ok' && ownLateWrite(read.data),
   });
   // Local and Drive proven the same content by its stamp (a phantom version
   // bump, or a base known by its stamp only): the current version becomes the
   // base on the spot.
   if (decision.adoptVersion) localStorage.setItem(lsSyncedVersion(), read.version);
+  // Drive behind local (ownEarlierWrite): local counted as unsent, so every
+  // path that keeps local pushes it — the boot and the return to the
+  // foreground through resumePendingSync, a flush with what it holds.
+  if (decision.repush) {
+    console.info('[drive] envoi ancien de cet appareil arrivé en retard sur Drive — version locale gardée et renvoyée');
+    forgetUnacked(driveTs);
+    bumpEditSeq();
+  }
   if (decision.action === 'none' || read.status !== 'ok') return { action: 'none' };
   const { _lastModified: _a, _deviceId: driveDeviceId, ...clean } = read.data;
   return { action: decision.action, state: clean as AppState, driveTs, version: read.version, driveDeviceId: driveDeviceId ?? null };
@@ -863,6 +962,7 @@ export async function connectDrive(chosen?: string, opts: { deferCreate?: boolea
   localStorage.removeItem(lsSyncedVersion());
   localStorage.removeItem(lsFailed());
   localStorage.removeItem(lsInflight());
+  localStorage.removeItem(lsUnacked());
   forgetLayout();
   // What this attempt records of the account, so that a failure before
   // anything is bound takes it back (see the catch).
@@ -1076,6 +1176,8 @@ async function flushSync(interactive = false): Promise<void> {
     // exactly how a user lost hours of work).
     const base = getSyncedVersion();
     const mustReconcile = base === null || (await getDriveVersion(interactive)) !== base;
+    // Drive where we left it: what was sent long ago will not land now.
+    if (!mustReconcile) settleUnacked();
     if (mustReconcile) {
       if (!reconcileHook) return;        // registered at boot; nothing sane to do without it
       const localWins = await reconcileHook(interactive);
@@ -1103,7 +1205,10 @@ async function flushSync(interactive = false): Promise<void> {
     // compares (phantom version bumps, a base with no version).
     const payload = JSON.stringify({ ...stateWithoutId, _lastModified: ts, _deviceId: getDeviceId() });
     // Noted before it leaves: if Drive commits it and the answer is lost, the
-    // next read can still tell it is ours (recogniseOwnLandedWrite).
+    // next read can still tell it is ours (recogniseOwnLandedWrite). The note
+    // of an earlier one still unanswered is kept: it may land after this one
+    // (ownLateWrite).
+    keepUnackedNote();
     localStorage.setItem(lsInflight(), JSON.stringify({ ts, seq, page: PAGE_ID } satisfies InflightWrite));
     const resp = await driveRequest(
       `https://www.googleapis.com/upload/drive/v3/files/${_state.fileId}?uploadType=media&fields=version`,
@@ -1414,7 +1519,7 @@ export function refreshFromDrive(): Promise<void> {
   refreshInFlight ??= (async () => {
     try {
       const base = getSyncedVersion();
-      if (base !== null && (await getDriveVersion(false)) === base) { void checkDriveLayout(false); return; }
+      if (base !== null && (await getDriveVersion(false)) === base) { settleUnacked(); void checkDriveLayout(false); return; }
       if (await reconcileHook!(false)) void checkDriveLayout(false);
     } catch {
       /* no token without a window, offline, Drive unreachable — see above */

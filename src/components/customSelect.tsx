@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
-import { render, type ComponentChild } from 'preact';
+import type { ComponentChild } from 'preact';
 import { getZoom } from '../services/zoomService';
 import { registerOverlay } from './overlayStack';
 import { ChevronDownIcon } from './icons';
@@ -145,28 +145,6 @@ export function CustomSelect({ value, options, onChange, triggerClass, renderTri
   );
 }
 
-/** The same select in a dialog built by hand, with no Preact around it (the
- *  ABC preferences): mounted into an element of its own, which the caller
- *  places — `flex: 1`, so it takes what its row leaves. Its value lives here,
- *  `onChange` hearing each pick. `dispose` takes it down with the dialog: an
- *  open list holds listeners and a place among the overlays. Until
- *  2026-11-26 this was a copy of the select in plain DOM, and the two had
- *  drifted apart. */
-export function mountCustomSelect(
-  options: Array<{ value: string; label: string }>,
-  initial: string,
-  onChange: (v: string) => void,
-  triggerClass: string,
-): { el: HTMLElement; getValue: () => string; dispose: () => void } {
-  const el = document.createElement('div');
-  el.style.position = 'relative';
-  el.style.flex = '1';
-  let value = initial;
-  const draw = () => render(
-    <CustomSelect value={value} options={options} triggerClass={triggerClass}
-      onChange={(v) => { value = v; draw(); onChange(v); }} />,
-    el,
-  );
-  draw();
-  return { el, getValue: () => value, dispose: () => render(null, el) };
-}
+// `mountCustomSelect`, this select mounted into a dialog built by hand, lived
+// here until 2026-12-18: its one caller, the score's playback preferences,
+// is in Preact now (abcPlaybackPrefs.tsx).

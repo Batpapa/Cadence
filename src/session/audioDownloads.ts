@@ -69,8 +69,9 @@ export interface AudioDownloadsHost {
 
 /** Whether `bytes` more would take the origin past the point where the
  *  storage warning turns red — where a recording in progress starts losing
- *  pieces. Unknown figures do not stop anything. */
-async function wouldFillStorage(bytes: number): Promise<boolean> {
+ *  pieces. Unknown figures do not stop anything. Also the selection's "keep
+ *  on this device" (ui/bulkAudio.tsx), which stops where "download all" does. */
+export async function wouldFillStorage(bytes: number): Promise<boolean> {
   await refreshStorageEstimate();
   const usage = storageUsage.value, quota = storageQuota.value;
   if (usage === null || quota === null || quota <= 0) return false;

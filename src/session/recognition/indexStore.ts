@@ -7,8 +7,9 @@ import { readableUrl } from '../../services/driveLink';
 import { HttpError, NetworkFailure, RequestTimeoutError } from '../../services/networkErrors';
 
 // ── A downloaded index: fetch + IndexedDB cache + ABC strip ──────────────────
-// Every index in FolkFriend's format (externalIndex.ts) — TheSession's and any
-// other — the way FolkFriend's own app keeps TheSession's: downloaded once,
+// Every index in FolkFriend's format (externalIndex.ts) but TheSession's, which
+// is built on the device (theSessionIndex.ts, since 2026-12-18) and kept the
+// same way, the way FolkFriend's own app keeps TheSession's: downloaded once,
 // kept in IndexedDB, used from there at once, and downloaded again in the
 // background when its version (if it says one) is far enough behind. ABC
 // strings are stripped before the index goes to WASM (loading large strings
@@ -20,12 +21,12 @@ interface IndexSetting extends IndexFileSetting {
   source?: string;
 }
 
-/** A setting's contour made from its ABC (abcContour.ts's builderAbc then
- *  abcContour), null when abc2midi makes nothing of it. */
+/** A setting's contour made from its ABC (abcContour.ts's settingContour),
+ *  null when nothing can be played of it. */
 export type ContourOf = (s: IndexFileSetting) => string | null;
 /** What makes them, got ready only when a file needs it — the recognition
- *  worker's, which fetches abc2midi then; without one, a setting the file gave
- *  no contour stays without. */
+ *  worker's, which fetches the reader's WebAssembly then; without one, a
+ *  setting the file gave no contour stays without. */
 export type ContourMaker = () => Promise<ContourOf>;
 
 export interface TuneIndexData {
@@ -37,12 +38,46 @@ export interface TuneIndexData {
 
 interface IndexMeta { v: number }
 
-/** Where an index's version is kept, beside it. */
-const metaKey = (d: ExternalIndexDescriptor) => `${indexStorageKey(d)}Meta`;
+/** What is kept beside an index built on the device (theSessionIndex.ts),
+ *  under its meta key. */
+export interface BuiltIndexMeta {
+  /** What the copy kept was built from — absent while none has been:
+   *  TheSession-data's commit of each file (empty when it could not be
+   *  told), the reader's version (abcContour.ts's ABC_READER_VERSION), and
+   *  when (ms), which tells one build from the next. */
+  built?: { tunes: string; aliases: string; reader: number; at: number };
+  /** The day (a day number, as `today`) from which a newer copy is looked
+   *  for again. */
+  nextCheck: number;
+  /** The reader version `nextCheck` was set under: another one looks again
+   *  at once (its contours are to be made again). */
+  checkedBy?: number;
+}
+
+/** Where an index's version is kept, beside it (BuiltIndexMeta for one built
+ *  on the device). */
+export const indexMetaKey = (d: ExternalIndexDescriptor) => `${indexStorageKey(d)}Meta`;
+const metaKey = indexMetaKey;
+
+/** This device's copy of an index: under its key, or, while none is there
+ *  yet, under the key one was kept under before (legacyStorageKey). */
+async function keptIndex(d: ExternalIndexDescriptor): Promise<TuneIndexData | undefined> {
+  return (await kvGet<TuneIndexData>(indexStorageKey(d)))
+    ?? (d.legacyStorageKey ? await kvGet<TuneIndexData>(d.legacyStorageKey) : undefined);
+}
+
 /** The cards' contours, by the hash of their ABC (cardIndex.ts): kept from one
  *  recognition to the next, so only versions added or edited since are
- *  converted again. */
-export const KV_CARD_CONTOURS = 'cardContours';
+ *  converted again. A new key whenever the reading changes, every version
+ *  converted again once: 'cardContours' (abc2midi, ornaments kept),
+ *  'cardContours2' (abc2midi, ornaments out, 2026-12-17), this one since
+ *  2026-12-18 (Cadence's reader, abcContour.ts). */
+export const KV_CARD_CONTOURS = 'cardContours3';
+/** The caches before, deleted when a recognition starts (ffWorker.ts).
+ *  LEGACY until 2027-06-17 — the cards' contours kept under 'cardContours', not written since 2026-12-17 (uncommitted): this key and its delete in ffWorker.ts. */
+export const KV_CARD_CONTOURS_ABC2MIDI_ORNAMENTS = 'cardContours';
+/** LEGACY until 2027-06-18 — the cards' contours made by abc2midi under 'cardContours2', not written since 2026-12-18 (uncommitted): this key and its delete in ffWorker.ts. */
+export const KV_CARD_CONTOURS_ABC2MIDI = 'cardContours2';
 
 /** What a recognition is doing before it can start, step by step — said rather
  *  than one "loading" line, which, once the cards came in (2026-11-16), could
@@ -63,7 +98,8 @@ export type IndexProgress =
   | { phase: 'cards'; done: number; total: number }
   /** Versions converted to contours: the cards' new since the last
    *  recognition (ffWorker.ts's mergeCardIndex), or, with `index`, those a
-   *  downloaded index gave without (indexFile.ts). */
+   *  downloaded index gave without (indexFile.ts) — for TheSession's, built
+   *  here, those new or changed since its last build (theSessionIndex.ts). */
   | { phase: 'contours'; index?: string; done: number; total: number };
 
 /** How long the index may go without a byte — the first one included —
@@ -176,8 +212,8 @@ async function readIndex(d: ExternalIndexDescriptor, guard: ReturnType<typeof st
 }
 
 /** The contours a file left out (indexFile.ts), made from the ABC once, when
- *  the index is downloaded, and kept with it. One left empty when abc2midi
- *  makes nothing of its ABC: the engine then never matches it. */
+ *  the index is downloaded, and kept with it. One left empty when nothing can
+ *  be played of its ABC: the engine then never matches it. */
 function makeContours(d: ExternalIndexDescriptor, settings: Record<string, IndexSetting>, contourOf: ContourOf, onProgress?: (p: IndexProgress) => void): void {
   const missing = Object.values(settings).filter(s => !s.contour && s.abc);
   let done = 0, saidAt = 0;
@@ -275,7 +311,7 @@ export function indexTunes(d: ExternalIndexDescriptor): Promise<IndexTune[]> {
   let list = tuneLists.get(d.id);
   if (!list) {
     list = (async () => {
-      const cached = await kvGet<TuneIndexData>(indexStorageKey(d)).catch(() => undefined);
+      const cached = await keptIndex(d).catch(() => undefined);
       if (!cached) return [];
       const first = new Map<string, string>();
       for (const id of Object.keys(cached.indexData.settings).sort(numberFirst)) {
@@ -359,7 +395,7 @@ export function getSettingAbcMeta(settingId: string): Promise<SettingAbcMeta | n
   if (!l.promise) {
     const look = ++l.looks;
     l.promise = (async () => {
-      const cached = await kvGet<TuneIndexData>(indexStorageKey(d));
+      const cached = await keptIndex(d);
       if (!cached) {
         // Unless a newer look has started meanwhile (noteTuneIndexCached).
         if (look === l.looks) l.promise = null;
@@ -418,24 +454,43 @@ export function onTuneIndexCached(listener: () => void): () => void {
  *  needs one at a time. Read from the copy kept the first time — TheSession's
  *  whole 34 MB has to come out of IndexedDB for it, most of a second, several
  *  on a phone — then kept under a key of its own, a few hundred bytes, so a
- *  tune followed again starts at once. A contour belongs to its setting for
- *  good: the index's refresh does not touch it. Null when the index is not
- *  kept here or does not hold the setting.
+ *  tune followed again starts at once. Of an index downloaded, a contour
+ *  belongs to its setting for good: the index's refresh does not touch it; of
+ *  TheSession's, built here, until its next build (BuiltContour). Null when
+ *  the index is not kept here or does not hold the setting.
  *
  *  Keyed by the merged index's setting id since 2026-12-07 ("thesession:…"):
  *  the few kept before under TheSession's bare number are left, unread. */
 const KV_CONTOUR = (settingId: string) => `tuneContour:${settingId}`;
+/** For an index built on the device (theSessionIndex.ts), a contour kept
+ *  with the build it was read off (BuiltIndexMeta's `at`): a build makes
+ *  contours again — a new reader, an ABC edited on TheSession — so one kept
+ *  from another build is read again. */
+interface BuiltContour { contour: string; of: string }
+/** The build a built index's contours are kept with now: its `at`, or, while
+ *  none has been built, the copy of before (keptIndex's legacy key), whose
+ *  contours were kept as bare strings. */
+const LEGACY_BUILD = 'legacy';
+async function currentBuild(d: ExternalIndexDescriptor): Promise<string> {
+  const built = (await kvGet<BuiltIndexMeta>(metaKey(d)))?.built;
+  return built ? String(built.at) : LEGACY_BUILD;
+}
 export async function getSettingContour(settingId: string): Promise<string | null> {
   // A card's version: its contour is in the cards' cache, under its ABC's hash.
   const hash = cardVersionHashOf(settingId);
   if (hash) return (await kvGet<Record<string, string>>(KV_CARD_CONTOURS))?.[hash] || null;
   const d = externalIndexOf(indexOfId(settingId));
   if (!d) return null;
-  const kept = await kvGet<string>(KV_CONTOUR(settingId));
-  if (kept) return kept;
-  const cached = await kvGet<TuneIndexData>(indexStorageKey(d));
+  const build = d.build ? await currentBuild(d) : null;
+  const kept = await kvGet<string | BuiltContour>(KV_CONTOUR(settingId));
+  // LEGACY until 2027-06-18 — TheSession's contours kept as bare strings (FolkFriend's, off its build of the index), not written since 2026-12-18 (uncommitted): their reading while that copy is the one kept (LEGACY_BUILD).
+  if (typeof kept === 'string' && kept && (build === null || build === LEGACY_BUILD)) return kept;
+  if (typeof kept === 'object' && kept.of === build && kept.contour) return kept.contour;
+  const cached = await keptIndex(d);
   const contour = cached?.indexData.settings[localIdOf(settingId)]?.contour || null;
-  if (contour) await kvSet(KV_CONTOUR(settingId), contour).catch(() => { /* a cache, nothing lost */ });
+  const value: string | BuiltContour | null = !contour ? null
+    : build === null || build === LEGACY_BUILD ? contour : { contour, of: build };
+  if (value) await kvSet(KV_CONTOUR(settingId), value).catch(() => { /* a cache, nothing lost */ });
   return contour;
 }
 

@@ -41,6 +41,14 @@ jobs:
       - run: node scripts/build-popularity.mjs --out dist/data/popularity.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # TheSession's tunes.json and aliases.json, copied next to the app: the
+      # devices build their recognition index (and the tune-name index) from
+      # this copy, which Pages serves compressed, instead of each one pulling
+      # ~25 MB from TheSession-data's Git LFS (see the script). Fetched from
+      # there only when the weekly export changed.
+      - run: node scripts/publish-thesession-data.mjs --out dist/data/thesession
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

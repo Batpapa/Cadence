@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import abcjs from 'abcjs';
-import { sourceMeasures, sourceQuavers, scoreLineBreaks, cappedStaffWidth, type MeasuredSection } from './abcLineBreaks';
+import { sourceMeasures, sourceQuavers, scoreLineBreaks, cappedStaffWidth, wholeLinesWidth, type MeasuredSection } from './abcLineBreaks';
 
 // Muireann's, setting 1902 on TheSession — the tune of the report (2026-10-23).
 const MUIREANNS = `X:1
@@ -129,5 +129,24 @@ describe('the widest staff worth drawing on', () => {
     const q = sourceQuavers(abcjs.parseOnly(MUIREANNS)[0]!);
     const breaks = scoreLineBreaks(structure, MEASURED, 500, 1.3)!;
     expect(cappedStaffWidth(MEASURED, q, breaks, 500, 26, 1.3)).toBe(500);
+  });
+});
+
+describe('the narrowest staff that keeps every line whole', () => {
+  // What a score is laid out on when it shrinks rather than cut (engraveScore's
+  // minScale): every line of the ABC must fit there, and no narrower staff.
+  const whole = wholeLinesWidth(structure, MEASURED, 1.3)!;
+  const asWritten = [[4, 8, 13, 17, 22, 27, 32]];
+
+  it('keeps Muireann\'s lines as written on that staff', () => {
+    expect(scoreLineBreaks(structure, MEASURED, Math.ceil(whole), 1.3)).toEqual(asWritten);
+  });
+
+  it('cuts one of them on a staff a pixel narrower', () => {
+    expect(scoreLineBreaks(structure, MEASURED, Math.floor(whole) - 1, 1.3)).not.toEqual(asWritten);
+  });
+
+  it('gives up when the widths do not match the structure', () => {
+    expect(wholeLinesWidth(structure, [], 1.3)).toBeNull();
   });
 });

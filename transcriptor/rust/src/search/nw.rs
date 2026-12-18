@@ -9,7 +9,9 @@
 // 8-bit cells with an offset, the substitution read from a per-row profile) when the query
 // is short enough (n <= 84: every window of the bench); and the weighted variant
 // (per-query-symbol weights, fixed point) that reduces to the same score when every weight
-// is one.
+// is one; and the LOOP (score_loop, `ext` of score_batch): a setting's contour read again from
+// its start after its end, so that a window over the end of a tune and its repeat aligns
+// (2026-12-16; the measurements where the index search sets it, src/session/sessionConfig.ts).
 
 pub const MATCH: i32 = 2;
 pub const MISMATCH: i32 = -2;
@@ -25,10 +27,29 @@ pub fn score(a: &[u8], b: &[u8]) -> f32 {
     }
     // b at least as long as a (equal lengths: as given)
     let (a, b) = if a.len() > b.len() { (b, a) } else { (a, b) };
+    lattice(a, b.iter().copied())
+}
+
+/// The score of the query `a` against the setting `b` read in a LOOP: its contour starts again
+/// after its last symbol, for `ext` more symbols — a window that runs over the end of a tune
+/// into its repeat aligns as a whole. Exactly `score(a, b')`, b' the contour followed by its own
+/// beginning (cycled) up to `b.len() + ext` symbols, which is at least as long as `a`: the
+/// query is the lattice's columns, the score is over its length.
+pub fn score_loop(a: &[u8], b: &[u8], ext: usize) -> f32 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    debug_assert!(b.len() + ext >= a.len());
+    let l = b.len();
+    lattice(a, (0..l + ext).map(|r| b[r % l]))
+}
+
+/// The lattice of FolkFriend's score, `a` its columns, `rows` the other sequence.
+fn lattice(a: &[u8], rows: impl Iterator<Item = u8>) -> f32 {
     let n = a.len();
     let mut row: Vec<i32> = vec![0; n + 1];
     let mut acc: i32 = 0;
-    for &bc in b {
+    for bc in rows {
         let mut prev_diag: i32 = 0;
         let mut left: i32 = 0;
         for (&ac, cell) in a[..n - 1].iter().zip(row[1..n].iter_mut()) {
@@ -117,9 +138,10 @@ pub const MAX_N_I8: usize = 84;
 /// FolkFriend's bound for its 16-bit kernel.
 pub const MAX_N_I16: usize = 10_000;
 
-/// Scores `a` (the query, n symbols) against `bs`, every one at least n long, `lanes` at a
-/// time as lanes_for says; out[k] = score(a, bs[k]).
-pub fn score_batch(a: &[u8], bs: &[&[u8]], out: &mut [f32]) {
+/// Scores `a` (the query, n symbols) against `bs`, `lanes` at a time as lanes_for says:
+/// `ext` 0, every one at least n long, out[k] = score(a, bs[k]); `ext` > 0, every one read in a
+/// loop (score_loop), none empty and each at least n long once `ext` is added.
+pub fn score_batch(a: &[u8], bs: &[&[u8]], ext: usize, out: &mut [f32]) {
     let lanes = lanes_for(a.len());
     let mut k = 0;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -136,14 +158,14 @@ pub fn score_batch(a: &[u8], bs: &[&[u8]], out: &mut [f32]) {
             }
         };
         match lanes {
-            16 => run(&mut k, out, &|c| simd::i8_profile(a, c)),
-            8 => run(&mut k, out, &|c| simd::x8(a, std::array::from_fn(|i| c[i])).to_vec()),
+            16 => run(&mut k, out, &|c| simd::i8_profile(a, c, ext)),
+            8 => run(&mut k, out, &|c| simd::x8(a, std::array::from_fn(|i| c[i]), ext).to_vec()),
             _ => {}
         }
     }
     let _ = lanes;
     while k < bs.len() {
-        out[k] = score(a, bs[k]);
+        out[k] = if ext == 0 { score(a, bs[k]) } else { score_loop(a, bs[k], ext) };
         k += 1;
     }
 }
@@ -155,11 +177,13 @@ mod simd {
     // (a finished lane keeps its cells and its accumulator, as the scalar version stops).
     macro_rules! lattice {
         ($name:ident, $lanes:expr, $splat:ident, $add:ident, $max:ident, $eq:ident, $mk:ident, $lane_t:ty, $extract:ident) => {
-            pub fn $name(a: &[u8], bs: [&[u8]; $lanes]) -> [f32; $lanes] {
+            pub fn $name(a: &[u8], bs: [&[u8]; $lanes], ext: usize) -> [f32; $lanes] {
                 let n = a.len();
-                debug_assert!(n > 0 && bs.iter().all(|b| b.len() >= n));
-                let m_min = bs.iter().map(|b| b.len()).min().unwrap();
-                let m_max = bs.iter().map(|b| b.len()).max().unwrap();
+                // a lane's rows: its contour, then (ext > 0) its beginning again, read in a loop
+                let lens: [usize; $lanes] = std::array::from_fn(|k| bs[k].len() + if bs[k].is_empty() { 0 } else { ext });
+                debug_assert!(n > 0 && lens.iter().all(|&m| m >= n));
+                let m_min = *lens.iter().min().unwrap();
+                let m_max = *lens.iter().max().unwrap();
                 let vmatch = $splat(super::MATCH as $lane_t);
                 let vmiss = $splat(super::MISMATCH as $lane_t);
                 let vgap = $splat(super::GAP as $lane_t);
@@ -169,8 +193,8 @@ mod simd {
                 let mut row = 0usize;
                 while row < m_max {
                     let masked = row >= m_min;
-                    let bc = $mk(std::array::from_fn(|k| *bs[k].get(row).unwrap_or(&0) as $lane_t));
-                    let active = if masked { $mk(std::array::from_fn(|k| if row < bs[k].len() { -1 } else { 0 })) } else { $splat(-1) };
+                    let bc = $mk(std::array::from_fn(|k| if row < lens[k] { bs[k][row % bs[k].len()] as $lane_t } else { 0 }));
+                    let active = if masked { $mk(std::array::from_fn(|k| if row < lens[k] { -1 } else { 0 })) } else { $splat(-1) };
                     let mut prev_diag = $splat(0);
                     let mut left = $splat(0);
                     if !masked {
@@ -234,11 +258,12 @@ mod simd {
     /// [-(n-1), 2n] -> [-128, 127] for n <= 85), the substitution read from a per-row profile
     /// (for each of the 12 pitch classes, +2 where the lane's symbol is it, -2 elsewhere):
     /// five vector operations a cell. A substitution clamped at -128 is under the gap term,
-    /// which is at least -(n-1) - o: it cannot win. Every `bs` at least n long, n <= MAX_N_I8,
-    /// `a` pitch classes 0..11.
-    pub fn i8_profile(a: &[u8], bs: &[&[u8]]) -> Vec<f32> {
+    /// which is at least -(n-1) - o: it cannot win. Every `bs` at least n long once `ext` is
+    /// added (ext > 0: read in a loop, as score_loop), n <= MAX_N_I8, `a` pitch classes 0..11.
+    pub fn i8_profile(a: &[u8], bs: &[&[u8]], ext: usize) -> Vec<f32> {
         let n = a.len();
-        assert!(n > 0 && n <= super::MAX_N_I8 && bs.len() == 16 && bs.iter().all(|b| b.len() >= n) && a.iter().all(|&c| c < 12));
+        let lens: Vec<usize> = bs.iter().map(|b| b.len() + if b.is_empty() { 0 } else { ext }).collect();
+        assert!(n > 0 && n <= super::MAX_N_I8 && bs.len() == 16 && lens.iter().all(|&m| m >= n) && a.iter().all(|&c| c < 12));
         let o = (2 * n as i32 - 127).max(0);
         let zero = i8x16_splat(-o as i8);
         let gap = i8x16_splat(-1);
@@ -246,7 +271,6 @@ mod simd {
         let vmiss = i8x16_splat(super::MISMATCH as i8);
         let mut rows: Vec<v128> = vec![zero; n + 1];
         let mut acc = zero;
-        let lens: Vec<usize> = bs.iter().map(|b| b.len()).collect();
         let m_min = *lens.iter().min().unwrap();
         let m_max = *lens.iter().max().unwrap();
         let mut bytes = [0u8; 16];
@@ -255,7 +279,7 @@ mod simd {
         for row in 0..m_max {
             let masked = row >= m_min;
             for k in 0..16 {
-                bytes[k] = *bs[k].get(row).unwrap_or(&0xff);
+                bytes[k] = if row < lens[k] { bs[k][row % bs[k].len()] } else { 0xff };
             }
             let bc = unsafe { v128_load(bytes.as_ptr() as *const v128) };
             for (v, p) in prof.iter_mut().enumerate() {
@@ -349,6 +373,25 @@ mod tests {
             assert_eq!(score(&b, &a).to_bits(), reference(&b, &a).to_bits());
             let w = vec![WEIGHT_ONE; a.len()];
             assert_eq!(score_weighted(&a, &w, &b).to_bits(), r.to_bits(), "{:?} {:?}", a, b);
+        }
+    }
+
+    /// The loop is exactly FolkFriend's score against the contour followed by its beginning.
+    #[test]
+    fn loop_is_the_score_against_the_cycled_contour() {
+        let mut seed = 11u64;
+        for _ in 0..3000 {
+            let la = 1 + (lcg(&mut seed) % 90) as usize;
+            let lb = 1 + (lcg(&mut seed) % 300) as usize;
+            let ext = la.max(96) + (lcg(&mut seed) % 4) as usize;
+            let k = 1 + lcg(&mut seed) % 12;
+            let a: Vec<u8> = (0..la).map(|_| (lcg(&mut seed) % k) as u8).collect();
+            let b: Vec<u8> = (0..lb).map(|_| (lcg(&mut seed) % k) as u8).collect();
+            let cycled: Vec<u8> = (0..lb + ext).map(|r| b[r % lb]).collect();
+            assert_eq!(score_loop(&a, &b, ext).to_bits(), reference(&a, &cycled).to_bits(), "{:?} {:?} {}", a, b, ext);
+            let mut out = [0f32; 1];
+            score_batch(&a, &[&b], ext, &mut out);
+            assert_eq!(out[0].to_bits(), score_loop(&a, &b, ext).to_bits());
         }
     }
 }

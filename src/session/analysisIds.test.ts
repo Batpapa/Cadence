@@ -101,7 +101,10 @@ describe('a tune nothing names', () => {
     expect(unnamedTuneLabel('bede:42')).toBe('bede n° 42');
     setLanguage('en');
     expect(unnamedTuneLabel('thesession:55')).toBe('TheSession no. 55');
-    expect(titleOrUnnamed({ tuneId: 'thesession:55', title: 'kesh, the' })).toBe('kesh, the');
+    // shown as screens show it: a title of FolkFriend's index (lower case), one
+    // of the index built since (as TheSession writes it)
+    expect(titleOrUnnamed({ tuneId: 'thesession:55', title: 'kesh, the' })).toBe('The Kesh');
+    expect(titleOrUnnamed({ tuneId: 'thesession:55', title: 'Kesh, The' })).toBe('The Kesh');
     expect(titleOrUnnamed({ tuneId: 'thesession:55' })).toBe('TheSession no. 55');
   });
 });

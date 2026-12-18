@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import abcjs from 'abcjs';
 
-/** Guards patches/abcjs+6.7.0.patch. abcjs 6 took the 1st and 2nd endings of
+/** Guards patches/abcjs+6.7.3.patch. abcjs 6 took the 1st and 2nd endings of
  *  a part that never opens with `|:` as more endings of the PREVIOUS part's
  *  repeat, and the part itself was never played: TheSession's tune 217,
  *  setting 12899, went silent from its tenth bar on while the cursor carried

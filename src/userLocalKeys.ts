@@ -24,6 +24,7 @@ const KEYS = {
   driveEditSeq:       { prefix: 'cadence_edit_seq_',             group: 'drive' },
   driveSyncedSeq:     { prefix: 'cadence_synced_seq_',           group: 'drive' },
   driveInflight:      { prefix: 'cadence_drive_inflight_',       group: 'drive' },
+  driveUnacked:       { prefix: 'cadence_drive_unacked_',        group: 'drive' },
   driveFolderId:      { prefix: 'cadence_drive_folder_id_',      group: 'drive' },
   lastRoute:             { prefix: 'cadence_last_route:',               group: 'app' },
   librarySort:           { prefix: 'cadence_library_sort:',             group: 'app' },

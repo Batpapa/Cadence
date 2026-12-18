@@ -122,19 +122,6 @@ const fmtDelta = (d: number): string => `${d > 0 ? '+' : '−'}${Math.abs(d).toF
 const cssVar = (name: string): string =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
 
-/** What `class="capitalize"` does, for text going into a canvas.
- *
- *  A detection's stored title is LOWERCASE — that is how the recognition index
- *  holds TheSession's names (see Detection.title) — and a snap mark is named
- *  by it (boundEditorModel.ts). A canvas cannot `capitalize`, so the same rule is applied by hand: first
- *  letter of each word, nothing else. Deliberately no cleverer than CSS, for
- *  the reason the model states — re-casing is guesswork the moment a name
- *  contains "McGuire", and failing identically everywhere beats failing
- *  differently here. */
-// After a space or a hyphen only: `\b` also sits after an apostrophe, and made
-// "Morrison'S Jig" (2026-10-27).
-export const capitalizeWords = (s: string): string => s.replace(/(^|[\s-])(\p{L})/gu, (_, before: string, ch: string) => before + ch.toUpperCase());
-
 /** Sizes a canvas to its box in real device pixels and hands back a context
  *  whose coordinates are plain layout pixels.
  *
@@ -756,7 +743,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
     if (m.detected) return t('sessions.bounds.snapDetected');
     if (m.pause) return t('sessions.bounds.snapPause');
     if (!m.name) return t(m.edge === 'start' ? 'sessions.bounds.snapOwnStart' : 'sessions.bounds.snapOwnEnd');
-    return t(m.edge === 'start' ? 'sessions.bounds.snapStart' : 'sessions.bounds.snapEnd', { name: capitalizeWords(m.name) });
+    return t(m.edge === 'start' ? 'sessions.bounds.snapStart' : 'sessions.bounds.snapEnd', { name: m.name });
   };
 
   // Repaint on anything that changes what either strip shows. Cheap: a few
@@ -1018,7 +1005,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
           <span class="shrink-0 flex items-center"><LinkIcon size={14} /></span>
           <span class="flex-1 min-w-0 truncate">
             {t(linked[bound] ? 'sessions.bounds.linkOn' : 'sessions.bounds.linkOff', {
-              name: capitalizeWords(offered[bound]!.name),
+              name: offered[bound]!.name,
             })}
           </span>
         </button>
@@ -1039,7 +1026,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
           <span class="shrink-0 flex items-center" dangerouslySetInnerHTML={{ __html: boundIcon(bound === 'start' ? 'in' : 'out', 14) }} />
           <span class="flex-1 min-w-0 truncate">
             {t(bound === 'start' ? 'sessions.bounds.snapToPrev' : 'sessions.bounds.snapToNext', {
-              name: capitalizeWords(closing.name),
+              name: closing.name,
             })}
           </span>
         </button>

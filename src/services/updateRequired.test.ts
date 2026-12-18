@@ -148,8 +148,12 @@ describe('files from a newer Cadence: refused, with their reason', () => {
     const { buildZipBlob } = await import('./zip');
     const pkg = async (data: object) => new File([await buildZipBlob([{ name: 'analysis.json', data: JSON.stringify(data) }])], 'a.cds');
     const session = { name: 'x', annotations: [] };
-    await expect(importSessionFile(await pkg({ schemaVersion: 2, stateSchemaVersion: SCHEMA_VERSION + 1, session, audioMimeType: null }), false)).rejects.toThrow(m.NewerVersionError);
-    await expect(importSessionFile(await pkg({ schemaVersion: 3, session, audioMimeType: null }), false)).rejects.toThrow(m.NewerVersionError);
+    await expect(importSessionFile(await pkg({ schemaVersion: 2, stateSchemaVersion: SCHEMA_VERSION + 1, session, audioMimeType: null }), false, null)).rejects.toThrow(m.NewerVersionError);
+    await expect(importSessionFile(await pkg({ schemaVersion: 4, session, audioMimeType: null }), false, null)).rejects.toThrow(m.NewerVersionError);
+    // The format of several (2026-12-16): the same two reasons.
+    const set = async (data: object) => new File([await buildZipBlob([{ name: 'analyses.json', data: JSON.stringify(data) }])], 's.cds');
+    await expect(importSessionFile(await set({ schemaVersion: 3, stateSchemaVersion: SCHEMA_VERSION + 1, folders: [], analyses: [] }), false, null)).rejects.toThrow(m.NewerVersionError);
+    await expect(importSessionFile(await set({ schemaVersion: 4, folders: [], analyses: [] }), false, null)).rejects.toThrow(m.NewerVersionError);
   });
 
   it('says so in words, for a file and for a share', async () => {

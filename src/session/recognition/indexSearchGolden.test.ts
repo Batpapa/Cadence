@@ -39,6 +39,8 @@ describe.each([['SIMD', 'cadence_transcriptor_bg_simd.wasm'], ['scalar', 'cadenc
 
     const search = new glue.TuneSearch();
     configureForQuery(search);
+    // FolkFriend read each setting once: the loop (INDEX_SEARCH_LOOPS) off, its answers to the byte
+    search.set_circular(false);
     addSettings(search, golden.index.settings);
     addAliases(search, golden.index.aliases);
     search.set_source_order(golden.sourceOrder);

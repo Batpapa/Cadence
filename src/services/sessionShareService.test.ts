@@ -1,19 +1,36 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Analysis } from '../session/model';
+import type { SessionTree } from '../session/sessionTree';
 
-// The .cds package (a zip since 2026-11-15): written as a Blob of Blobs, read
-// back from a file, audio byte for byte — and the older JSON files, audio in
-// base64, still read (with no deadline).
+// The .cds package (a zip since 2026-11-15, one format for one analysis or
+// many since 2026-12-16): written as a Blob of Blobs, read back from a file,
+// audio byte for byte, folders made again where it is imported — and the older
+// files, the JSON one (audio in base64) and the zip of one analysis, still read
+// (with no deadline).
 
-const { saved, downloads } = vi.hoisted(() => ({
-  saved: { meta: [] as Analysis[], audio: [] as Array<{ id: string; blob: Blob }> },
+const { saved, downloads, tree, failAudio } = vi.hoisted(() => ({
+  saved: { meta: [] as Analysis[], audio: [] as Array<{ id: string; blob: Blob }>, undone: [] as Array<{ sessions: string[]; folders: string[] }> },
   downloads: [] as Array<{ content: BlobPart; name: string }>,
+  tree: { current: null as SessionTree | null },
+  failAudio: { at: -1 },
 }));
 
-vi.mock('../session/db', () => ({
-  saveSessionMeta: async (s: Analysis) => { saved.meta.push(s); },
-  saveSessionAudio: async (id: string, blob: Blob) => { saved.audio.push({ id, blob }); },
-}));
+vi.mock('../session/db', async () => {
+  const { emptyTree } = await import('../session/sessionTree');
+  return {
+    saveSessionMeta: async (s: Analysis) => { saved.meta.push(s); },
+    saveSessionAudio: async (id: string, blob: Blob) => {
+      if (saved.audio.length === failAudio.at) throw new Error('disk full');
+      saved.audio.push({ id, blob });
+    },
+    saveImportedAnalyses: async (sessions: Analysis[], arrange: (t: SessionTree) => void) => {
+      saved.meta.push(...sessions);
+      tree.current ??= emptyTree();
+      arrange(tree.current);
+    },
+    undoImportedAnalyses: async (sessions: string[], folders: string[]) => { saved.undone.push({ sessions, folders }); },
+  };
+});
 vi.mock('./shareService', () => ({ uploadShare: async () => ({ key: 'X', secondsRemaining: 600 }), downloadShareBlob: async () => new Blob() }));
 vi.mock('../session/keepRecordings', () => ({ keepRecordings: { peek: () => true } }));
 // One card version the sender can read (cardIndex.ts ids); anything else, none.
@@ -25,7 +42,8 @@ vi.mock('./fileTransfer', async (importOriginal) => ({
   downloadCadenceFile: (content: BlobPart, name: string) => { downloads.push({ content, name }); },
 }));
 
-const { exportSessionFile, importSessionFile, packageSize } = await import('./sessionShareService');
+const { exportAnalysesFile, importSessionFile, packageSize, singleContent } = await import('./sessionShareService');
+type Content = Parameters<typeof exportAnalysesFile>[0];
 
 const session = {
   id: 'original-id',
@@ -38,17 +56,21 @@ const session = {
 } as unknown as Analysis;
 
 /** The exported file, as the user would pick it again. */
-async function exported(audio: Blob | null): Promise<File> {
+async function exportedContent(content: Content): Promise<File> {
   downloads.length = 0;
-  await exportSessionFile(session, audio);
-  const { content, name } = downloads[0]!;
-  return new File([content], name);
+  await exportAnalysesFile(content, 'x');
+  const { content: bytes, name } = downloads[0]!;
+  return new File([bytes], name);
 }
+const exported = (audio: Blob | null) => exportedContent(singleContent(session, audio));
 
 describe('session package', () => {
   beforeEach(() => {
     saved.meta.length = 0;
     saved.audio.length = 0;
+    saved.undone.length = 0;
+    tree.current = null;
+    failAudio.at = -1;
   });
 
   it('carries the audio raw, and gives it back byte for byte', async () => {
@@ -60,11 +82,11 @@ describe('session package', () => {
     expect(file.size).toBeLessThan(bytes.length + 2_000);
     // Announced from the session's mime type, made with the audio's own: the
     // two differ by the type's length in the JSON, and nothing else.
-    expect(file.size).toBe(packageSize(session, bytes.length) - session.mimeType.length + 'audio/webm'.length);
+    expect(file.size).toBe(packageSize(singleContent(session, null), [bytes.length]) - session.mimeType.length + 'audio/webm'.length);
 
-    const imported = await importSessionFile(file, true);
-    expect(imported.id).not.toBe('original-id');
-    expect(imported.name).toBe('Mardi au pub');
+    const [imported] = await importSessionFile(file, true, null);
+    expect(imported!.id).not.toBe('original-id');
+    expect(imported!.name).toBe('Mardi au pub');
     expect(saved.audio).toHaveLength(1);
     const back = saved.audio[0]!.blob;
     expect(back.type).toBe('audio/webm');
@@ -76,26 +98,42 @@ describe('session package', () => {
 
   it('leaves the audio out when the box is unticked', async () => {
     const file = await exported(new Blob([new Uint8Array(1000)], { type: 'audio/webm' }));
-    await importSessionFile(file, false);
+    await importSessionFile(file, false, null);
     expect(saved.meta).toHaveLength(1);
     expect(saved.audio).toHaveLength(0);
   });
 
   it('works without audio', async () => {
     const file = await exported(null);
-    expect(file.size).toBe(packageSize(session, null));
-    const imported = await importSessionFile(file, true);
-    expect(imported.duration).toBe(12_600);
+    expect(file.size).toBe(packageSize(singleContent(session, null), [null]));
+    const [imported] = await importSessionFile(file, true, null);
+    expect(imported!.duration).toBe(12_600);
     expect(saved.audio).toHaveLength(0);
   });
 
   it('still reads a JSON file, audio in base64 (LEGACY READ, kept)', async () => {
     const { id: _id, ...rest } = session;
     const legacy = JSON.stringify({ schemaVersion: 1, session: rest, audioBase64: btoa('\x01\x02\x03'), audioMimeType: 'audio/mp4' });
-    await importSessionFile(new File([legacy], 'old.cds'), true);
+    await importSessionFile(new File([legacy], 'old.cds'), true, null);
     expect(saved.meta[0]!.name).toBe('Mardi au pub');
     expect(Array.from(new Uint8Array(await saved.audio[0]!.blob.arrayBuffer()))).toEqual([1, 2, 3]);
     expect(saved.audio[0]!.blob.type).toBe('audio/mp4');
+  });
+
+  it('still reads the zip of one analysis (schema 2, LEGACY READ, kept), into the folder asked', async () => {
+    const { buildZipBlob } = await import('./zip');
+    const { id: _id, ...rest } = session;
+    const zip = await buildZipBlob([
+      { name: 'analysis.json', data: JSON.stringify({ schemaVersion: 2, stateSchemaVersion: 12, session: rest, audioMimeType: 'audio/webm' }) },
+      { name: 'audio.webm', data: new Uint8Array([4, 5, 6]) },
+    ]);
+    const { createFolder, emptyTree } = await import('../session/sessionTree');
+    tree.current = emptyTree();
+    createFolder(tree.current, 'here', 'Here', null);
+    const [imported] = await importSessionFile(new File([zip], 'two.cds'), true, 'here');
+    expect(imported!.name).toBe('Mardi au pub');
+    expect(Array.from(new Uint8Array(await saved.audio[0]!.blob.arrayBuffer()))).toEqual([4, 5, 6]);
+    expect(tree.current.folders.here!.sessionIds).toEqual([imported!.id]);
   });
 
   // The receiver has not got the sender's cards: the versions recognised from
@@ -106,17 +144,88 @@ describe('session package', () => {
       ...session,
       annotations: [{ ...pick, id: 'd', viterbiPick: pick, alternates: [{ ...pick, tuneId: '7', settingId: '77' }], evidence: [] }],
     } as unknown as Analysis;
-    downloads.length = 0;
-    await exportSessionFile(withCard, null);
-    const { content, name } = downloads[0]!;
-    const imported = await importSessionFile(new File([content], name), false);
-    expect(imported.cardVersions).toEqual({ 'card:g:h': 'X:1\nT:Mine\nK:D\nDEFG|' });
+    const file = await exportedContent(singleContent(withCard, null));
+    const [imported] = await importSessionFile(file, false, null);
+    expect(imported!.cardVersions).toEqual({ 'card:g:h': 'X:1\nT:Mine\nK:D\nDEFG|' });
     expect(withCard.cardVersions).toBeUndefined();
   });
 
-  it('is a zip any tool can open: analysis.json and the audio beside it', async () => {
+  it('is a zip any tool can open: analyses.json and the recordings in audio/', async () => {
     const file = await exported(new Blob([new Uint8Array(1000)], { type: 'audio/webm' }));
     const { readZipBlob } = await import('./zip');
-    expect((await readZipBlob(file)).map(i => i.name)).toEqual(['analysis.json', 'audio.webm']);
+    expect((await readZipBlob(file)).map(i => i.name)).toEqual(['analyses.json', 'audio/0.webm']);
+  });
+
+  // ── Several, with their folders (2026-12-16) ──
+
+  const other = { ...session, id: 'b', name: 'Jeudi' } as Analysis;
+  const third = { ...session, id: 'c', name: 'Samedi' } as Analysis;
+  /** A folder "Pubs" holding "Jeudi" and a sub-folder "Été" holding
+   *  "Samedi"; "Mardi au pub" picked on its own beside them. */
+  const set: Content = {
+    // The child before its parent, on purpose: the import must not care.
+    folders: [{ id: 'f2', name: 'Été', parentId: 'f1' }, { id: 'f1', name: 'Pubs', parentId: null }],
+    analyses: [
+      { session, folderId: null, audio: new Blob([new Uint8Array([1])], { type: 'audio/webm' }) },
+      { session: other, folderId: 'f1', audio: null },
+      { session: third, folderId: 'f2', audio: new Blob([new Uint8Array([3])], { type: 'audio/mp4' }) },
+    ],
+  };
+
+  it('carries several analyses and their folders, made again inside the folder imported into', async () => {
+    const { createFolder, emptyTree } = await import('../session/sessionTree');
+    tree.current = emptyTree();
+    createFolder(tree.current, 'here', 'Here', null);
+    const file = await exportedContent(set);
+    // Weighed from the analyses' own mime types, made with the recordings':
+    // a few bytes apart, no more (packageSize).
+    expect(Math.abs(file.size - packageSize(set, [1, null, 1]))).toBeLessThan(64);
+    const imported = await importSessionFile(file, true, 'here');
+    expect(imported.map(s => s.name)).toEqual(['Mardi au pub', 'Jeudi', 'Samedi']);
+    expect(new Set(imported.map(s => s.id)).size).toBe(3);
+    expect(imported.some(s => ['original-id', 'b', 'c'].includes(s.id))).toBe(false);
+
+    const t = tree.current;
+    const here = t.folders.here!;
+    expect(here.sessionIds).toEqual([imported[0]!.id]);
+    expect(here.folderIds).toHaveLength(1);
+    const pubs = t.folders[here.folderIds[0]!]!;
+    expect(pubs.name).toBe('Pubs');
+    expect(pubs.id).not.toBe('f1');
+    expect(pubs.sessionIds).toEqual([imported[1]!.id]);
+    const ete = t.folders[pubs.folderIds[0]!]!;
+    expect(ete.name).toBe('Été');
+    expect(ete.sessionIds).toEqual([imported[2]!.id]);
+
+    expect(saved.audio.map(a => a.id)).toEqual([imported[0]!.id, imported[2]!.id]);
+    expect(saved.audio[1]!.blob.type).toBe('audio/mp4');
+  });
+
+  it('takes the whole import back out when a recording cannot be kept', async () => {
+    failAudio.at = 1;
+    const file = await exportedContent(set);
+    await expect(importSessionFile(file, true, null)).rejects.toThrow('disk full');
+    expect(saved.undone).toHaveLength(1);
+    expect(saved.undone[0]!.sessions).toEqual(saved.meta.map(s => s.id));
+    expect(saved.undone[0]!.folders).toHaveLength(2);
+  });
+
+  it('puts a folder naming itself as its parent at the top, never inside itself', async () => {
+    const { emptyTree } = await import('../session/sessionTree');
+    tree.current = emptyTree();
+    const file = await exportedContent({ folders: [{ id: 'f', name: 'Loop', parentId: 'f' }], analyses: [{ session, folderId: 'f', audio: null }] });
+    await importSessionFile(file, false, null);
+    const t = tree.current;
+    expect(t.rootFolderIds).toHaveLength(1);
+    const made = t.folders[t.rootFolderIds[0]!]!;
+    expect(made.folderIds).toEqual([]);
+    expect(made.sessionIds).toHaveLength(1);
+  });
+
+  it('refuses a package from a newer Cadence', async () => {
+    const { buildZipBlob } = await import('./zip');
+    const { NewerVersionError } = await import('./updateRequired');
+    const zip = await buildZipBlob([{ name: 'analyses.json', data: JSON.stringify({ schemaVersion: 4, stateSchemaVersion: 13, folders: [], analyses: [] }) }]);
+    await expect(importSessionFile(new File([zip], 'n.cds'), true, null)).rejects.toThrow(NewerVersionError);
   });
 });

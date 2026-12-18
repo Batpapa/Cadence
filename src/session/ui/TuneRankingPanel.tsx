@@ -593,7 +593,9 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
     setSelected(prev => {
       const next = new Set(prev);
       const from = lastClickRef.current;
-      if (treatAsShift && from) {
+      // Nothing selected: a hold selects this row alone (the user, 2026-12-16)
+      // — never a range from a row touched before the selection was emptied.
+      if (treatAsShift && from && prev.size > 0) {
         const a = rows.findIndex(r => r.row.tuneId === from);
         const b = rows.findIndex(r => r.row.tuneId === tuneId);
         if (a !== -1 && b !== -1) {

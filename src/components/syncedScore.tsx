@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { CharRange, ScoreEditor } from './scoreEditor';
 import type { AudioEngine } from './audioEngine';
 import { positionAt, passStarts, slotNotes, alignContour, quaverToMs, msToQuaver, type FollowResult } from '../session/scoreFollow';
-import { abcPaper, ABC_PAPERS, stripForRender } from '../services/abcService';
+import { abcPaper, ABC_PAPERS, stripForRender, abcMinNotePercent } from '../services/abcService';
 import { engraveScore, type ScoreMeasure } from '../services/abcLineBreaks';
 import { ENGRAVE_HYSTERESIS, engraveOptions, engraveWidthOf, cropToInk } from './scoreEngraving';
 import { getZoom } from '../services/zoomService';
@@ -291,6 +291,8 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
   /** Forces the next frame to redraw everything. */
   const dirty = useRef(true);
   const colours = ABC_PAPERS[abcPaper(appState.value)];
+  // Drawn like the viewer's score: smaller rather than cut, down to this.
+  const minNotePercent = abcMinNotePercent(appState.value);
   const shift = Math.round(transpose);
 
   useEffect(() => { dirty.current = true; }, [follow, region?.start, region?.end, face, clock]);
@@ -390,13 +392,13 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
         // Notes are pressed to seek (onPaperClick); abcjs's own selection
         // would paint the pressed note red and leave it so.
         selectTypes: false,
-      }, measure.current)[0];
+      }, measure.current, minNotePercent / 100)[0];
       cropToInk(drawing);
       // The alignment's quavers are matched to these drawn notes by pitch.
       timeline.current = timelineOf(abcjs, visual, meter);      dirty.current = true;
     });
     return () => { cancelled = true; };
-  }, [abc, meter, width, colours.ink, shift]);
+  }, [abc, meter, width, colours.ink, shift, minNotePercent]);
 
   /** A note pressed: the recording jumps to where that note is played — the
    *  occurrence nearest to what is being heard. A note inside a repeat is

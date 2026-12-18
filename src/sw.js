@@ -78,6 +78,10 @@ self.addEventListener('fetch', e => {
 
   // Straight to the network, as if there were no worker.
   if (url.href.split('?')[0] === VERSION_FILE) return;
+  // TheSession-data's copy (2026-12-18): ~25 MB the device turns into its own
+  // indexes (theSessionIndex.ts, tuneNameIndexService.ts) and never reads
+  // again as it is — not to be kept a second time in this cache.
+  if (url.pathname.includes('/data/thesession/')) return;
 
   // Network-first for HTML and the manifest so updates are picked up immediately,
   // but keep a copy so there is something to boot from when the network is gone.

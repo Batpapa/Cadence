@@ -224,6 +224,8 @@ export function showPreviewModal(
     // A score lays itself out in the dialog's whole height: its tools, the
     // score taking what is left, its controls (2026-11-20, the user).
     fill: isScore,
+    // Narrow sides on a phone, the room to what is shown (2026-12-17).
+    viewer: true,
     onDismiss,
     guardDismiss: (dismiss) => hooks.guardClose?.(dismiss) ?? false,
     expandable: isScore || isNoteText || m.startsWith('audio/') || m === 'application/pdf',

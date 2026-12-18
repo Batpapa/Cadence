@@ -1,0 +1,68 @@
+{
+ "1": {
+  "meter": "4/4",
+  "mode": "Edorian",
+  "abc": "|:D2|EBBA B2 EB|B2 AB dBAG|FDAD BDAD|FDAD dAFD|\r\nEBBA B2 EB|B2 AB defg|afec dBAF|DEFD E2:|\r\n|:gf|eB B2 efge|eB B2 gedB|A2 FA DAFA|A2 FA defg|\r\neB B2 eBgB|eB B2 defg|afec dBAF|DEFD E2:|",
+  "contour": "ooqxxvxxqxxxvxAxvtsovoxovosovoAvsoqxxvxxqxxxvxACEFHECzAxvsoqsoqqooqxxvxxqxxxvxAxvtsovoxovosovoAvsoqxxvxxqxxxvxACEFHECzAxvsoqsoqqFECxxxCEFCCxxxFCAxvvsvovsvvvsvACEFCxxxCxFxCxxxACEFHECzAxvsoqsoqqFECxxxCEFCCxxxFCAxvvsvovsvvvsvACEFCxxxCxFxCxxxACEFHECzAxvsoqsoqq"
+ },
+ "5": {
+  "meter": "6/8",
+  "mode": "Dmixolydian",
+  "abc": "|:DED DEG|A2A ABc|BAG AGE|GEA GED|\r\nDED DEG|A2A ABc|BAG AGE|GED D3:|\r\nded dBG|AGA BGE|ded dBG|AGA GAB|\r\ng2e dBG|AGA BGE|B2G AGE|GED D3:|\r\nA2D B2D|A2D ABc|BAG AGE|GEA GED|\r\nADD BDD|ADD ABc|BAG AGE|GED D3:|",
+  "contour": "oqooqtvvvvxyxvtvtqtqvtqooqooqtvvvvxyxvtvtqtqoooooqooqtvvvvxyxvtvtqtqvtqooqooqtvvvvxyxvtvtqtqooooACAAxtvtvxtqACAAxtvtvtvxFFCAxtvtvxtqxxtvtqtqooooACAAxtvtvxtqACAAxtvtvtvxFFCAxtvtvxtqxxtvtqtqoooovvoxxovvovxyxvtvtqtqvtqovooxoovoovxyxvtvtqtqoooovvoxxovvovxyxvtvtqtqvtqvooxoovoovxyxvtvtqtqoooo"
+ },
+ "313": {
+  "meter": "4/4",
+  "mode": "Amajor",
+  "abc": "A2-|:AGEC D2 CD|EA,A,B, CD EC|DECE D2 CD|EAAc B2 cB|\r\nAGEC D2 CD|EA,A,B, CD EC|DECE D2 CD|EA-AG A2 AB:|\r\n|:c2 ec Acec|=Gcec F2 FE|DEFA dAFA|GBef edcB|\r\nc2 ec Acec|=Gcec F2 FE|DEFA dAFA|GBAG A2 AB:|",
+  "contour": "vvvuqnoonoqjjlnoqnoqnqoonoqvvzxxzxvuqnoonoqjjlnoqnoqnqoonoqvvuvvvxvuqnoonoqjjlnoqnoqnqoonoqvvzxxzxvuqnoonoqjjlnoqnoqnqoonoqvvuvvvxzzCzvzCztzCzsssqoqsvAvsvuxCECAzxzzCzvzCztzCzsssqoqsvAvsvuxvuvvvxzzCzvzCztzCzsssqoqsvAvsvuxCECAzxzzCzvzCztzCzsssqoqsvAvsvuxvuvvvx"
+ },
+ "2184": {
+  "meter": "2/4",
+  "mode": "Gmajor",
+  "abc": "de/f/|:gG BA|GB dg|fe ce|d2 de/f/|\r\ngG BA|GB dg|e2 fe/f/||1 g2 de/f/:|2 g3 f/g/||\r\n|:ag fd|ed Bg|fe ce|d3 f/g/|\r\nag fd|ed Bd|e2 f2||1 g3 f/g/:|2 g4||",
+  "contour": "ACFtxvtxAFECyCAAACFtxvtxAFCCECFFACFtxvtxAFECyCAAACFtxvtxAFCCECFFFEHFEACAxFECyCAAAEHFEACAxACCEEFFFEHFEACAxFECyCAAAEHFEACAxACCEEFFFF"
+ },
+ "10006": {
+  "meter": "4/4",
+  "mode": "Adorian",
+  "abc": "|:e2ae g2ag|e2ae d2dd|e2ae g2ag|edc2 A2AA:|\r\n|:A2A2 [c4e4]|A2A2 [G4B4]|A2AA cAcd|edc2 A2AA:|",
+  "contour": "CCHCFFHFCCHCAAAACCHCFFHFCAyyvvvvCCHCFFHFCCHCAAAACCHCFFHFCAyyvvvvvvvvCCCCvvvvxxxxvvvvyvyACAyyvvvvvvvvCCCCvvvvxxxxvvvvyvyACAyyvvvv"
+ },
+ "14639": {
+  "meter": "4/4",
+  "mode": "Adorian",
+  "abc": "|:EA A/B/c/d/ e>d cA|BG G/F/G/A/ B/G/A/G/ ED|~\r\nE2 A2 AB cd|e3 d c2 A2|B2 G2 GF G>A|BG AG E/F/E D2|\r\nE2 Az zB c>d|e2 a>b a2 g2|e2 d2 Be dB|A2 A>^G A2:|\r\na2 e2 e2 g/f/e|za zg e2 fg|a>b af g>a ge|d2 c/B/A G2 fg|\r\nza ze e2 fg|ab ag e3 d|B2 e/f/e d2 B/c/B|A3 B A2:|",
+  "contour": "qvvyCCyvxtttxvqoqqvvvxyACCCAyyvvxxtttsttxtvtqqooqqvxyyCCHHHHFFCCAAxCAxvvvvvvqvvyCCyvxtttxvqoqqvvvxyACCCAyyvvxxtttsttxtvtqqooqqvxyyCCHHHHFFCCAAxCAxvvvvvvHHCCCCECHFCCEFHHHEFFFCAAxvttEFHCCCEFHJHFCCCAxxECAAyxvvvxvvHHCCCCECHFCCEFHHHEFFFCAAxvttEFHCCCEFHJHFCCCAxxECAAyxvvvxvv"
+ },
+ "19860": {
+  "meter": "4/4",
+  "mode": "Amajor",
+  "abc": "|:e/|A/3c/4e/ c/4A/3c/|e/3f/4e/ c A/|c/4e/3e/ e/3c/4A/|B/4d/3c/ B G/|\r\nA/3c/4e/ c/4A/3c/|e/3f/4e/ c A/|c/4e/3e/ e/3d/4B/|A2 A:|\r\n|:g/|a a/ A/3c/4e/|e/3c/4a/ c A/|a/3e/4d/ c/4A/3c/|B/4d/3c/ B G/|\r\nA/3c/4e/ c/4A/3c/|e/3f/re/ c A/|c/4e/3e/ e/3d/4B/|A2 A:|\r\n|:e/|A A/ c d/|e/3f/4e/ c A/|e A/ c e/|B/4d/3c/ B G/|\r\nA A/ c d/|e/3f/4e/ c A/|c/4e/3e/ e/3d/4B/|A2 A:|\r\n|:g/|a A/ e A/|e/3c/4a/ c A|c/4e/3a/ e/3c/4A/|B/4d/3g/ B G/|\r\nA/3B/4c/ B/3c/4d/|c/4e/3a/ c A/|c/4e/3e/ e/3d/4B/|A2 A:|",
+  "contour": "CzvEzvCvzxvzzCzCCvvvCCzCzzCvzxzvCzvCxvvvHHzzzvAzzxvzCCzzCvvvGHvCHzCvAxuCzEzvCxvvvvvzCzvCzCzxvvzCzvCAvvvCvzACzCvzAxuvzACzCCvvvGHCvHzvHzAxuzAHzzCvvvGHCvHzvCzAxuzAHzzCxvvv"
+ },
+ "28808": {
+  "meter": "4/4",
+  "mode": "Dmajor",
+  "abc": "|:dBAF ~A3 f|gfed eB~B2|dBAF ~A3 F|1 BAAB ~d3 e:|2 BAAB ~d3 A||\r\nd2 ef ~d3 e|dB~B2 dBAB|1 d2 ef ~d3 e|dBAB d2 (3A/B/c:|2 defd ed B2|BAAB ~d3 e||",
+  "contour": "AxvsvvvEFECACxxxAxvsvvvsxvvxAAACAxvsvvvEFECACxxxAxvsvvvsxvvxAAAvAACEAAACAxxxAxvxAACEAAACAxvxAAvzAACEAAAAxxxAxvxACEACAxxxvvxAAAC"
+ },
+ "31057": {
+  "meter": "4/4",
+  "mode": "Dmajor",
+  "abc": "FG|:A2 fA dA FA|B2gAfA ed|cdef gece|defd A2 FG|\r\nA2 fA dA FA|B2gAfA ed|cdef gece|dfec de fd||\r\n|:a3f defd|efge B2 ed|cdef gece|defd A2 fg|\r\na3f defd|efge B2 ed|cdef gece|1 dfec defg:|2 dfec d4||",
+  "contour": "stvvEvAvsvxxFvEvCAzACEFCzCACEAvvstvvEvAvsvxxFvEvCAzACEFCzCAECzACEAvvEvAvsvxxFvEvCAzACEFCzCACEAvvstvvEvAvsvxxFvEvCAzACEFCzCAECzACEAHHHEACEACEFCxxCAzACEFCzCACEAvvEFHHHEACEACEFCxxCAzACEFCzCAECzACEFHHHEACEACEFCxxCAzACEFCzCACEAvvEFHHHEACEACEFCxxCAzACEFCzCAECzAAAA"
+ },
+ "41422": {
+  "meter": "6/8",
+  "mode": "Gmajor",
+  "abc": "\r\n|:G2A B2e|dBA ABB|d^cd gdB|ABA AGF|\r\nG2A B2e|dBA Bde|fAB fAB|1 efe dBA:|2 efe def||\r\n|:fge Bee|gee Bee|fdd Add|gfe dBA|\r\nG2A B2e|dBA Bde|fAB fAB|1 efe def:|2 efe dBA||",
+  "contour": "ttvxxCAxvvxxAzAFAxvxvvtsttvxxCAxvxACEvxEvxCECAxvttvxxCAxvvxxAzAFAxvxvvtsttvxxCAxvxACEvxEvxCECACEEFCxCCFCCxCCEAAvAAFECAxvttvxxCAxvxACEvxEvxCECACEEFCxCCFCCxCCEAAvAAFECAxvttvxxCAxvxACEvxEvxCECAxv"
+ },
+ "44068": {
+  "meter": "6/8",
+  "mode": "Cmajor",
+  "abc": "V:1\r\nA|c>Bc d>cd|e3c>de|f2e d>cd|e3c2:|\r\n|:e|c>de c>de|d3d2d|1 e>dc dc2|B3B2:|2 e>dc dB2|A3A2||\r\n|:a|a>gf e2a|a>gf e2e|e>dc B>AB|A3A2:|\r\nV:2\r\n|:z|A3G3|A3-A>Bc|d3A2B|c3A2:|\r\n|:z|e>fg e>fg|f>eff2d|1 c3B2A|G3G2:|2 c>BA A2G|A3A2||\r\n|:z|E3 A>GF|E3 A>GF|A>GE D2B|E3-E2:|",
+  "contour": "vyyyAAACCCyyCDDCAAACCCyyvyyyAAACCCyyCDDCAAACCCyyCyyCyyCAAAAAACCyAyyxxxxxCyyCyyCAAAAAACCyAxxvvvvvHHHDCCHHHDCCCCCyxxxvvvvvHHHDCCHHHDCCCCCyxxxvvvvv"
+ }
+}

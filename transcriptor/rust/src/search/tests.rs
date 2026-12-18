@@ -83,3 +83,59 @@ fn a_repeated_setting_id_keeps_the_last() {
     assert_eq!(r[0].score, 1.0);
     assert_eq!(i.meter(r[0].setting), "x");
 }
+
+/// A setting read in a loop: a window over its end and its start aligns whole; the grams over
+/// the end are in the n-gram pass; off, nothing moves.
+#[test]
+fn the_loop_aligns_a_window_over_the_end() {
+    // a 32-symbol tune, AB, each part 16 symbols with no 4-gram in common with the other
+    let part_a = "abcdefghabcdefgh";
+    let part_b = "lkjihgfelkjihgfe";
+    let tune = format!("{part_a}{part_b}");
+    let text = format!(r#"{{"settings":{{"s1":{{"tune_id":"t1","meter":"","mode":"","abc":"","dance":"","contour":"{tune}"}}}}}}"#);
+    // the window: the last 12 symbols of B, then the first 12 of A (its repeat)
+    let window = format!("{}{}", &part_b[4..], &part_a[..12]);
+    let p = Params::default();
+    let mut plain = idx(&text, &[]);
+    let lin = plain.query(window.as_bytes(), None, &p, None, false, 20);
+    assert_eq!(lin.len(), 1);
+    assert!(lin[0].score < 1.0);
+    plain.set_circular(true);
+    // asked again only once finished again
+    assert!(plain.query(window.as_bytes(), None, &p, None, false, 20).is_empty());
+    plain.finish(&[]);
+    let lp = plain.query(window.as_bytes(), None, &p, None, false, 20);
+    assert_eq!(lp[0].score, 1.0);
+    // the same through the shortlist
+    let sub = plain.subset_of(&["t1".to_string()]);
+    assert_eq!(plain.query(window.as_bytes(), None, &p, Some(&sub), false, 20)[0].score, 1.0);
+    // and off again: FolkFriend's answer
+    plain.set_circular(false);
+    plain.finish(&[]);
+    assert_eq!(plain.query(window.as_bytes(), None, &p, None, false, 20), lin);
+}
+
+#[test]
+fn the_loop_puts_the_grams_over_the_end_in_the_first_pass() {
+    // one setting re-aligned: the n-gram pass decides. The query's grams (bcde, cdef, defg) are
+    // all over the end of z1 ("...abcd" then "efgh..."); a2 holds none. Read once, z1 holds none
+    // either: a tie at zero, which a2 wins by its id; read in a loop, z1 has all three.
+    let text = r#"{"settings":{
+      "z1":{"tune_id":"t1","meter":"","mode":"","abc":"","dance":"","contour":"efghijklabcd"},
+      "a2":{"tune_id":"t2","meter":"","mode":"","abc":"","dance":"","contour":"ijijijijijijijijijijijij"}}}"#;
+    let mut p = Params::default();
+    p.num_repass = 1;
+    p.extra = 0;
+    p.min_query_length = 0;
+    let q = b"bcdefg";
+    let mut i = idx(text, &[]);
+    let r = i.query(q, None, &p, None, false, 20);
+    assert_eq!(r.len(), 1);
+    assert_eq!(i.setting_id(r[0].setting), "a2");
+    i.set_circular(true);
+    i.finish(&[]);
+    let r = i.query(q, None, &p, None, false, 20);
+    assert_eq!(r.len(), 1);
+    assert_eq!(i.setting_id(r[0].setting), "z1");
+    assert_eq!(r[0].score, 1.0);
+}

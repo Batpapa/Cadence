@@ -11,7 +11,7 @@ import type { ContextMenuEntry } from '../../components/contextMenu';
 import { mountScoreViewer, type ScoreViewer } from '../../components/scoreViewer';
 import type { AudioSyncBinding } from '../../components/viewerShared';
 import { mountScoreFollow } from '../../session/ui/ScoreFollowView';
-import { fmtTime, TitleRow, NotOnDriveBtn, driveAudioStateOf } from '../../session/ui/sessionUiShared';
+import { fmtTime, TitleRow, NotOnDriveBtn, driveAudioStateOf, confirmForgetHere } from '../../session/ui/sessionUiShared';
 import { confirmDownload } from '../../session/ui/PassRow';
 import { followFrom, followTo, type FollowAudio } from '../../session/scoreFollowClient';
 import { fetchRemotePassage } from '../../session/audio/remotePassage';
@@ -327,7 +327,9 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
     setSyncFailed(false);
     confirmModal(
       t('sessions.syncAudio.remove.title'),
-      t(audio ? 'sessions.syncAudio.remove.message' : 'transcription.syncAudio.remove.messageOnly', { size: formatBytes(synced.bytes) }),
+      // A smaller copy here is an older one: Drive's is the last of it.
+      t(!audio ? 'transcription.syncAudio.remove.messageOnly'
+        : audio.size < synced.bytes ? 'transcription.syncAudio.remove.messageNewer' : 'sessions.syncAudio.remove.message', { size: formatBytes(synced.bytes) }),
       t('sessions.syncAudio.remove.ok'),
       () => {
         setBusySync(true);
@@ -338,12 +340,13 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
 
   /** This device's copy, freed: undone by a download with a copy on Drive,
    *  the end of the recording without one — two messages. */
-  const forgetHere = () => confirmModal(
-    t('sessions.forgetAudio.title'),
-    t(synced ? 'sessions.forgetAudio.messageSynced' : 'transcription.forgetAudio.message'),
-    t('sessions.forgetAudio'),
-    () => { void transcriptionAudio.forget(id).then(() => setAudio(null)); },
-  );
+  const forgetHere = () => confirmForgetHere({
+    synced: !!synced,
+    // Drive asked first: the record may outlive the file (2026-12-18).
+    verify: () => transcriptionAudio.verifyCopies([id], true),
+    noCopy: t('transcription.forgetAudio.message'),
+    onConfirm: () => { void transcriptionAudio.forget(id).then(() => setAudio(null)); },
+  });
 
   /** Keeps a recording only on Drive on this device: the one brought down for
    *  this visit, else a download. Never on its own from here — that is the
@@ -436,10 +439,10 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
       label: t('sessions.menu.upload'), icon: <CloudUpIcon size={14} />, onClick: uploadToDrive,
     }] : []),
     ...(audio ? [{
-      label: t('sessions.menu.forgetHere'), icon: <TrashIcon size={14} />, danger: true, onClick: forgetHere,
+      label: t('sessions.menu.forgetHere', { size: formatBytes(audio.size) }), icon: <TrashIcon size={14} />, danger: true, onClick: forgetHere,
     }] : []),
     ...(reachable && !transferring ? [{
-      label: t('sessions.menu.removeDrive'), icon: <TrashIcon size={14} />, danger: true, onClick: removeFromDrive,
+      label: t('sessions.menu.removeDrive', { size: formatBytes(synced!.bytes) }), icon: <TrashIcon size={14} />, danger: true, onClick: removeFromDrive,
     }] : []),
   ];
 
