@@ -4,15 +4,18 @@ import { indexMetaKey, type BuiltIndexMeta, type ContourMaker, type IndexProgres
 import { indexStorageKey, type ExternalIndexDescriptor } from './externalIndex';
 import { aliasesFileData, type IndexFileSetting } from './indexFile';
 import { poolContours, poolSize } from './contourPool';
-import { parsedJson, readPublishedData, readPublishedFile, readRepositoryFile, repositoryCommit, type PublishedData } from '../../services/theSessionData';
+import { parsedJson, readPublishedData, readPublishedFile, type PublishedData } from '../../services/theSessionData';
+import { readDatabase, databaseTuneRows, databaseAliasRows } from '../../services/theSessionDatabase';
 
 // ── TheSession's index, built on the device (2026-12-18) ─────────────────────
 // Until 2026-12-18 Cadence downloaded FolkFriend's build of TheSession's tunes
 // (Tom Wyllie's folkfriend-non-user-data.json, ~34 MB): its contours made by
 // abc2midi with the ornaments, each setting's contour kept from its first ABC
 // for good, its names in lower case. It is now built on the device, from
-// TheSession-data's json/tunes.json and json/aliases.json, read
-// from the copy the deploy publishes beside the app (theSessionData.ts):
+// TheSession-data's json/tunes.json and json/aliases.json — since 2026-12-21
+// their rows as database.json gives them back (theSessionDatabase.ts), the one
+// file the deploy publishes beside the app (theSessionData.ts) for all a
+// device keeps of TheSession:
 //   - settings: every row of tunes.json — the same fields as FolkFriend's
 //     index (tune_id, meter, mode, abc, composer, dance = the row's type) —
 //     once each: tunes.json repeats a few rows word for word (17 on
@@ -50,10 +53,10 @@ import { parsedJson, readPublishedData, readPublishedFile, readRepositoryFile, r
 // Failure. Nothing is stored before a build is whole: a build that fails (the
 // network, a file that is no JSON) leaves the copy kept as it was, and is
 // tried again the next day; one cut short (the page closed) at the next
-// recognition. FolkFriend's build is deleted once ours is stored. Only a
-// device with no copy reads TheSession-data's own repository (raw, then LFS
-// media), the last resort: every download from it counts against its owner's
-// LFS bandwidth, and it is ~25 MB uncompressed.
+// recognition. FolkFriend's build is deleted once ours is stored. No last
+// resort in TheSession-data's own repository any more (the user, 2026-12-21):
+// every download from it counted against its owner's LFS bandwidth, and the
+// published copy has been there since 2026-12-18.
 
 /** How long the published copy may go without a byte before it is given up:
  *  its meta.json, a few hundred bytes; and each file. */
@@ -150,32 +153,12 @@ export async function buildTheSessionIndex(
   return finish();
 }
 
-/** Where a build reads its two files, and what it is built from then. */
-interface Source {
-  tunes: (onBytes: (loaded: number) => void) => Promise<Uint8Array>;
-  aliases: (onBytes: (loaded: number) => void) => Promise<Uint8Array>;
-  /** TheSession-data's commits of the two files; empty when not known. */
-  shas: () => Promise<{ tunes: string; aliases: string }>;
-}
-
-const publishedSource = (data: PublishedData): Source => ({
-  tunes: onBytes => readPublishedFile(data, 'tunes', FILE_STALL_MS, onBytes),
-  aliases: onBytes => readPublishedFile(data, 'aliases', FILE_STALL_MS, onBytes),
-  shas: () => Promise.resolve({ tunes: data.tunes.sha, aliases: data.aliases.sha }),
-});
-
-const TUNES_PATH = 'json/tunes.json';
-const ALIASES_PATH = 'json/aliases.json';
-
-/** The last resort (see above). */
-const repositorySource: Source = {
-  tunes: onBytes => readRepositoryFile(TUNES_PATH, FILE_STALL_MS, onBytes),
-  aliases: onBytes => readRepositoryFile(ALIASES_PATH, FILE_STALL_MS, onBytes),
-  shas: async () => ({
-    tunes: (await repositoryCommit(TUNES_PATH, META_STALL_MS)) ?? '',
-    aliases: (await repositoryCommit(ALIASES_PATH, META_STALL_MS)) ?? '',
-  }),
-};
+/** What a build is said to be built from: the commits of tunes.json and
+ *  aliases.json database.json was made of — what the meta kept when it was
+ *  built from those two files (BuiltIndexMeta), so that a copy built before
+ *  database.json is not built again for the change of file, nor for a commit
+ *  of the popularity files alone. */
+const builtFrom = (data: PublishedData): { tunes: string; aliases: string } => ({ ...data.database.sources });
 
 /** The copy of before, gone once one is built here, or whenever one is — a
  *  tab still on an older bundle may have downloaded it again. Resolves once
@@ -189,21 +172,17 @@ async function dropLegacyCopy(d: ExternalIndexDescriptor): Promise<void> {
     .map(key => kvDelete(key).catch(() => { /* gone next time */ })));
 }
 
-/** A build from `source`, stored as a whole (the index, then what it was built
- *  from), the copy of before deleted. */
-async function buildAndKeep(d: ExternalIndexDescriptor, source: Source, prev: TuneIndexData | undefined, nextCheck: number,
+/** A build from the published copy's database.json, stored as a whole (the
+ *  index, then what it was built from), the copy of before deleted. */
+async function buildAndKeep(d: ExternalIndexDescriptor, published: PublishedData, prev: TuneIndexData | undefined, nextCheck: number,
   contours: ContourMaker, onProgress?: (p: IndexProgress) => void, pool = false): Promise<TuneIndexData> {
-  let tunesBytes = 0;
-  let tunesFile: Uint8Array | null = await source.tunes(n => { tunesBytes = n; onProgress?.({ phase: 'downloading', index: d.name, loadedBytes: n }); });
-  let aliasesFile: Uint8Array | null = await source.aliases(n => onProgress?.({ phase: 'downloading', index: d.name, loadedBytes: tunesBytes + n }));
-  const built = await source.shas();
+  let file: Uint8Array | null = await readPublishedFile(published, 'database', FILE_STALL_MS, n => onProgress?.({ phase: 'downloading', index: d.name, loadedBytes: n }));
+  const built = builtFrom(published);
   onProgress?.({ phase: 'processing', index: d.name });
-  // Each file's bytes let go once read: ~25 MB, on a phone.
-  const tunes = parsedJson(tunesFile);
-  tunesFile = null;
-  const aliases = parsedJson(aliasesFile);
-  aliasesFile = null;
-  const { data } = await buildTheSessionIndex(tunes, aliases, prev, contours,
+  // The bytes let go once read: ~20 MB, on a phone.
+  const db = readDatabase(parsedJson(file));
+  file = null;
+  const { data } = await buildTheSessionIndex(databaseTuneRows(db), databaseAliasRows(db), prev, contours,
     (done, total) => onProgress?.({ phase: 'contours', index: d.name, done, total }), pool);
   try {
     await kvSet(indexStorageKey(d), data);
@@ -266,24 +245,12 @@ export async function loadTheSessionIndex(d: ExternalIndexDescriptor, onProgress
   const legacy = d.legacyStorageKey ? await kvGet<TuneIndexData>(d.legacyStorageKey) : undefined;
   if (legacy) return legacy;
 
-  // Nothing on this device: built now, the published copy first.
+  // Nothing on this device: built now, from the published copy — or not at
+  // all, the recognition failing as it would have on the repository's.
   if (!contours) throw new Error('No TheSession index on this device, and nothing to build one with');
-  let published: PublishedData | null = null;
-  try {
-    published = await readPublishedData(META_STALL_MS);
-  } catch {
-    // the network, or the server: the repository then
-  }
-  if (published) {
-    try {
-      return await buildAndKeep(d, publishedSource(published), undefined, day + (d.maxAgeDays ?? 1), contours, onProgress, true);
-    } catch (e) {
-      console.warn('[recognition] TheSession index not built from the published copy', e);
-    }
-  }
-  // The repository itself, the last resort; the published copy looked at
-  // again tomorrow, in the background, which may then be there.
-  return buildAndKeep(d, repositorySource, undefined, day + 1, contours, onProgress, true);
+  const published = await readPublishedData(META_STALL_MS);
+  if (!published) throw new Error('No TheSession index on this device, and no published copy to build one from');
+  return buildAndKeep(d, published, undefined, day + (d.maxAgeDays ?? 1), contours, onProgress, true);
 }
 
 /** What a build in the background came to. */
@@ -323,13 +290,14 @@ export async function rebuildTheSessionIndex(d: ExternalIndexDescriptor, contour
     await lookAgain(d, built, day + 1);
     return 'failed';
   }
-  if (built && sameReader && built.tunes === published.tunes.sha && built.aliases === published.aliases.sha) {
+  const from = builtFrom(published);
+  if (built && sameReader && built.tunes === from.tunes && built.aliases === from.aliases) {
     await lookAgain(d, built, day + (d.maxAgeDays ?? 1));
     await dropLegacyCopy(d);
     return 'unchanged';
   }
   try {
-    await buildAndKeep(d, publishedSource(published), sameReader ? stored : undefined, day + (d.maxAgeDays ?? 1), contours, onProgress);
+    await buildAndKeep(d, published, sameReader ? stored : undefined, day + (d.maxAgeDays ?? 1), contours, onProgress);
     return 'built';
   } catch (e) {
     console.warn('[recognition] TheSession index not built in the background', e);

@@ -1,7 +1,8 @@
 import type { Card, FileEntry, Attachment } from '../types';
 import { generateId } from '../utils';
 import { TuneUnavailableError, withTuneIdentity, skippableTune, type SkippedTune } from './tuneFetchError';
-import { HttpError, fetchWithin, readJson } from './networkRequest';
+import { HttpError, fetchWithin, readJson, isNetworkError } from './networkRequest';
+import { readOfflineTune } from './theSessionOffline';
 import { CARD_TYPE_TUNE, CARD_TYPE_TUNESET } from './cardTypeService';
 import { tunesetAbcPlaceholder, isAbcFile, decodeAbc, splitAbcTunes } from './abcService';
 import { sourceAliases, refreshedAliases, setCardAliases } from './aliasService';
@@ -32,7 +33,9 @@ export interface TuneSetting {
   url: string;
   key: string;
   abc: string;
-  member: { id: number; name: string; url: string };
+  /** Its name only, from the offline copy (theSessionOffline.ts): the dump
+   *  has no member id. Only the name is read (the `Z:` line). */
+  member: { id?: number; name: string; url?: string };
   date: string;
 }
 
@@ -81,10 +84,58 @@ export async function searchTunes(query: string): Promise<TuneSearchResult[]> {
   return data.tunes ?? [];
 }
 
+/** A tune from TheSession, to make a card of: the API's answer, or — only when
+ *  TheSession cannot be reached (offline, no answer, a server down or refusing
+ *  for now) — the copy kept on the device (theSessionOffline.ts), which answers
+ *  the same. Neither found: the API's own failure, as before.
+ *
+ *  And for a tune the API withholds for legal reasons (451): the copy too, when
+ *  it has it — what TheSession itself publishes in its data is to be had (the
+ *  user, 2026-12-21). TheSession answered, so that one is no reason to go on
+ *  reading the copy for the next tunes.
+ *
+ *  For making NEW cards only. What rewrites a card already there — refreshing
+ *  its fields, migrating it to TheSession — asks fetchLiveTuneById: the copy
+ *  is up to a week old, and would take back a setting added online since. */
 export async function fetchTuneById(id: number): Promise<TuneResult> {
+  if (Date.now() < _copyUntil) {
+    const copy = await readOfflineTune(id);
+    if (copy) return tuneResultOf(copy);
+  }
+  try {
+    return await fetchLiveTuneById(id);
+  } catch (e) {
+    const withheld = e instanceof TuneUnavailableError;
+    if (!withheld && !theSessionUnreachable(e)) throw e;
+    const copy = await readOfflineTune(id);
+    if (!copy) throw e;
+    if (!withheld) _copyUntil = Date.now() + COPY_AFTER_FAILURE_MS;
+    return tuneResultOf(copy);
+  }
+}
+
+/** Once the copy stood in for TheSession, it goes on doing so this long
+ *  without asking TheSession first. A TheSession that takes connections and
+ *  never answers costs THESESSION_TIMEOUT_MS a request: a batch of a hundred
+ *  tunes would take fifty minutes, one wait per tune, where it used to stop at
+ *  the first. A tune the copy does not have is still asked of TheSession.
+ *  Ours to change: a minute covers a batch read from the copy (a few ms a
+ *  tune) many times over, and brings TheSession back within a minute of its
+ *  return. */
+const COPY_AFTER_FAILURE_MS = 60_000;
+let _copyUntil = 0;
+
+/** TheSession out of reach, as opposed to an answer about the tune (a 404, a
+ *  451). */
+function theSessionUnreachable(e: unknown): boolean {
+  return isNetworkError(e) || (e instanceof HttpError && (e.status >= 500 || e.status === 429));
+}
+
+/** The API's answer for tune `id`, nothing else. */
+export async function fetchLiveTuneById(id: number): Promise<TuneResult> {
   // `orderby` (not `order`) is TheSession API's actual parameter name for
   // this — the previous `order=popular` was silently ignored (unrecognized
-  // param), so settings always came back in default (id-ascending) order
+  // param), so settings always came back in default order (by date, 2026-12-21)
   // despite the request looking like it asked for popularity order. Verified
   // directly against the live API (2026-08-24): `order=popular` produces the
   // exact same ordering as no param at all; `orderby=popular` produces a
@@ -92,7 +143,11 @@ export async function fetchTuneById(id: number): Promise<TuneResult> {
   const res = await fetchWithin(`${BASE}/tunes/${id}?format=json&orderby=popular`, THESESSION_TIMEOUT_MS);
   if (res.status === 451) throw new TuneUnavailableError(`thesession:${id}`);
   if (!res.ok) throw new HttpError(res.status, `TheSession fetch failed: ${res.status}`);
-  const data = (await readJson(res)) as RawTuneResponse;
+  return tuneResultOf((await readJson(res)) as RawTuneResponse);
+}
+
+/** The API's answer — or the offline copy's, the same — as a tune. */
+function tuneResultOf(data: RawTuneResponse): TuneResult {
   return {
     id: data.id,
     name: data.name,

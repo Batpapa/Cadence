@@ -43,8 +43,9 @@ interface IndexMeta { v: number }
 export interface BuiltIndexMeta {
   /** What the copy kept was built from — absent while none has been:
    *  TheSession-data's commit of each file (empty when it could not be
-   *  told), the reader's version (abcContour.ts's ABC_READER_VERSION), and
-   *  when (ms), which tells one build from the next. */
+   *  told; since 2026-12-21, those database.json was made of), the reader's
+   *  version (abcContour.ts's ABC_READER_VERSION), and when (ms), which tells
+   *  one build from the next. */
   built?: { tunes: string; aliases: string; reader: number; at: number };
   /** The day (a day number, as `today`) from which a newer copy is looked
    *  for again. */

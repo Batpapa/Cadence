@@ -1,200 +1,85 @@
-import { loadTuneNameIndexDb, saveTuneNameIndexDb, loadTuneAliasIndexDb, saveTuneAliasIndexDb, type LocalTune } from './tuneIndexDb';
+import { loadTuneNameIndexDb, loadTuneAliasIndexDb, type LocalTune } from './tuneIndexDb';
 import { rankByRelevance } from './nameSearch';
 import { normalizeDisplayName } from './tuneDisplayName';
-import { fetchWithin, watchdog, isOffline, readJson, effectiveStatus, HttpError, NetworkFailure, RequestTimeoutError } from './networkRequest';
-import { DATA_OWNER as OWNER, DATA_REPO as REPO, rawDataUrl, lfsDataUrl, isLfsPointer, readPublishedData, type PublishedData, type PublishedName } from './theSessionData';
+import { ensureTheSessionData, theSessionNamesReady } from './theSessionOfflineSync';
 
 // ── Local TheSession tune-name search ─────────────────────────────────────────
-// Same adactio/TheSession-data repo as trendingSyncService.ts, but a DIFFERENT
-// sync shape: json/tune_popularity.json gets a weekly commit and
-// trendingSyncService replays the whole commit history to build a time
-// series. json/tunes.json (~24 MB) has no history we need — only ever the
-// LATEST snapshot matters for name search — so this only ever fetches once
-// per actual change upstream.
+// TheSession's names, searched on the device rather than with TheSession's own
+// /tunes/search, whose matching the user found unreliable. Kept since
+// 2026-12-21 by the sync of TheSession's data (theSessionOffline.ts), in a
+// worker, from database.json — one file the deploy publishes beside the app,
+// for this index, the aliases', the offline copy and the recognition index.
+// Read here from IndexedDB (tuneIndexDb.ts), where it was downloaded by this
+// module itself before, from tunes.json, and from TheSession-data's
+// repository when the published copy could not be read: no more (the user,
+// 2026-12-21).
 //
-// Read since 2026-12-18 from the copy the deploy publishes beside the app
-// (theSessionData.ts), the one the recognition index is built from: its
-// meta.json says which commit each file is — the sha the commits API gave
-// before, so a copy stored under it is not downloaded again — and GitHub Pages
-// sends the file compressed. When that copy cannot be read, the copy stored
-// here stands; with none, the repository itself, as before (the commits API
-// for the sha, raw then LFS media for the file). The recognition index (in its
-// worker) and this one may both want tunes.json in one visit: not shared by
-// hand — both ask with `no-cache`, so the second is the HTTP cache's,
-// revalidated (a 304), unless the copy changed in between.
-//
-// tunes.json is a per-SETTING dump (one row per setting, many settings share
-// a tune_id) and carries full ABC/date/username/composer per row — far more
-// than a name-search index needs. Deduped down to one row per tune_id
-// (name/type/meter/mode only) before it ever reaches IndexedDB, so the
-// stored index stays a fraction of the 24 MB source despite covering every
-// tune.
-
-const FILE_PATH = 'json/tunes.json';
-const API_BASE = 'https://api.github.com';
-
-interface RawSettingEntry {
-  tune_id: string;
-  name: string;
-  type: string;
-  meter: string;
-  mode: string;
-}
-
-/** How long GitHub may stay silent — on the commit check, or between two parts
- *  of a download — before it is given up (the tester, 2026-12-06: a GitHub
- *  that never answered left « Recherche… » turning for good). */
-const GITHUB_STALL_MS = 30_000;
-
-async function fetchLatestCommitSha(path: string = FILE_PATH): Promise<string | null> {
-  const url = `${API_BASE}/repos/${OWNER}/${REPO}/commits?path=${encodeURIComponent(path)}&per_page=1`;
-  const res = await fetchWithin(url, GITHUB_STALL_MS);
-  if (!res.ok) throw new HttpError(effectiveStatus(res), `GitHub commit check failed: ${res.status}`);
-  const data = (await readJson(res)) as Array<{ sha: string }>;
-  return data[0]?.sha ?? null;
-}
-
-export interface IndexSyncProgress {
-  phase: 'checking' | 'downloading' | 'processing';
-  loadedBytes?: number;
-  totalBytes?: number;
-}
-
-/** The published copy, read once a tab — the names and the aliases ask for it
- *  together. Not kept when it could not be read: the next sync tries again. */
-let _published: Promise<PublishedData | null> | null = null;
-function publishedData(): Promise<PublishedData | null> {
-  _published ??= readPublishedData(GITHUB_STALL_MS).catch(() => null)
-    .then(data => { if (!data) _published = null; return data; });
-  return _published;
-}
-
-/** `path` from the published copy when there is one (`name` its file
- *  there), else from the repository. */
-async function downloadJson<T>(path: string, published: PublishedData | null, name: PublishedName, onProgress?: (p: IndexSyncProgress) => void): Promise<T> {
-  let merged: Uint8Array;
-  if (published) {
-    // Revalidated: the meta just read may be newer than a copy in the HTTP cache.
-    merged = await download(`${published.base}${name}.json`, path, onProgress, { cache: 'no-cache' });
-  } else {
-    merged = await download(rawDataUrl('main', path), path, onProgress);
-    // the repository keeps its JSON in Git LFS since 2026-12-13 (theSessionData.ts)
-    if (isLfsPointer(merged)) merged = await download(lfsDataUrl('main', path), path, onProgress);
-  }
-
-  onProgress?.({ phase: 'processing' });
-  // No JSON: a Wi-Fi login page answered in GitHub's place — the network.
-  try { return JSON.parse(new TextDecoder().decode(merged)) as T; } catch { throw new NetworkFailure('not_json'); }
-}
-
-/** `url`'s bytes, streamed: progress as they come, given up when GitHub stays
- *  silent too long. */
-async function download(url: string, path: string, onProgress?: (p: IndexSyncProgress) => void, init?: RequestInit): Promise<Uint8Array> {
-  if (isOffline()) throw new NetworkFailure('offline');
-  const ctrl = new AbortController();
-  const dog = watchdog(GITHUB_STALL_MS, () => ctrl.abort());
-  const chunks: Uint8Array[] = [];
-  let loadedBytes = 0;
-  let totalBytes: number | undefined;
-  try {
-    const res = await fetch(url, { ...init, signal: ctrl.signal });
-    if (!res.ok || !res.body) throw new HttpError(effectiveStatus(res), `${path} fetch failed: ${res.status}`);
-    totalBytes = parseInt(res.headers.get('content-length') ?? '', 10) || undefined;
-    const reader = res.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      dog.touch();
-      chunks.push(value);
-      loadedBytes += value.length;
-      onProgress?.({ phase: 'downloading', loadedBytes, totalBytes });
-    }
-  } catch (e) {
-    if (dog.fired) throw new RequestTimeoutError();
-    throw e;
-  } finally {
-    dog.stop();
-  }
-  const merged = new Uint8Array(loadedBytes);
-  let off = 0;
-  for (const c of chunks) { merged.set(c, off); off += c.length; }
-  return merged;
-}
-
-/** One row per tune_id — first setting encountered wins (name/type/meter
- *  virtually never disagree between settings of the same tune; `mode`/key
- *  can differ, but this index isn't used for key-accurate lookups). */
-function dedupeToTunes(entries: RawSettingEntry[]): LocalTune[] {
-  const byId = new Map<number, LocalTune>();
-  for (const e of entries) {
-    const id = parseInt(e.tune_id, 10);
-    if (Number.isNaN(id) || byId.has(id)) continue;
-    byId.set(id, { id, name: e.name, type: e.type, meter: e.meter, mode: e.mode });
-  }
-  return [...byId.values()];
-}
+// Stored as tunes.json writes the names ("Kesh, The"), one row per tune (the
+// first setting's name, type, meter and mode), under the export it was made
+// from. Kept as it is for a tab once read; brought up to date in the
+// background, and read again once it is (refreshFromStore).
 
 let _memoryIndex: LocalTune[] | null = null;
 let _inFlight: Promise<LocalTune[]> | null = null;
 
 /** TheSession-data's tunes.json carries raw library-catalog names ("Kesh,
  *  The") like tune_popularity.json does (see trendingService.ts) — normalized
- *  here, once, right before the index is memoized, rather than in
- *  dedupeToTunes: `stored.tunes` below is a straight IndexedDB cache keyed
- *  off the upstream commit SHA (this file's own doc: normally only ONE
- *  commit ever touches this file, so a device's cached copy can go a long
- *  time without a reason to re-download) — normalizing only at construction
- *  time would leave an already-cached device's names stuck in catalog order
- *  indefinitely. Doing it here instead covers both the fresh-download and
- *  the load-from-cache path, and only once per tab lifetime (`_memoryIndex`
- *  is memoized), not once per keystroke in searchLocalTuneIndex. */
+ *  here, once, right before the index is memoized: `stored.tunes` is a
+ *  straight mirror of upstream, keyed off the export it came from, and
+ *  normalizing only at construction time would leave an already-stored
+ *  device's names stuck in catalog order indefinitely. Once per tab lifetime
+ *  (`_memoryIndex` is memoized), not once per keystroke in
+ *  searchLocalTuneIndex. */
 function normalizeTunes(tunes: LocalTune[]): LocalTune[] {
   return tunes.map(t => ({ ...t, name: normalizeDisplayName(t.name) }));
 }
 
-async function syncTuneNameIndex(onProgress?: (p: IndexSyncProgress) => void): Promise<LocalTune[]> {
-  onProgress?.({ phase: 'checking' });
-  const stored = await loadTuneNameIndexDb();
-  // Offline, or the copy not there — whatever is stored will do.
-  const published = await publishedData();
-
-  if (stored.tunes.length > 0 && (published === null || published.tunes.sha === stored.commitSha)) {
-    _memoryIndex = normalizeTunes(stored.tunes);
-    return _memoryIndex;
-  }
-
-  let latestSha: string | null = published?.tunes.sha ?? null;
-  if (!published) {
+/** Once the sync stored the names, what it stored read again, when it is of
+ *  another export than what this tab holds. */
+function refreshFromStore(namesSha: string | null): void {
+  void theSessionNamesReady().then(async () => {
     try {
-      latestSha = await fetchLatestCommitSha();
+      const names = await loadTuneNameIndexDb();
+      if (names.tunes.length > 0 && names.commitSha !== namesSha) {
+        _memoryIndex = normalizeTunes(names.tunes);
+        buildLookup(_memoryIndex);
+      }
+      const aliases = await loadTuneAliasIndexDb();
+      if (_aliasMemory && Object.keys(aliases.aliases).length > 0 && aliases.commitSha !== _aliasSha) {
+        _aliasMemory = aliasMap(aliases.aliases);
+        _aliasSha = aliases.commitSha;
+      }
     } catch {
-      // A GitHub API hiccup: stored without a sha, downloaded again next time.
+      // Storage refused: the names read before stand.
     }
-  }
-  const raw = await downloadJson<RawSettingEntry[]>(FILE_PATH, published, 'tunes', onProgress);
-  const tunes = dedupeToTunes(raw);
-  // Stored as fetched (raw catalog-order names) — a faithful mirror of
-  // upstream, normalized only at the in-memory presentation boundary above.
-  await saveTuneNameIndexDb({ commitSha: latestSha, tunes });
-  _memoryIndex = normalizeTunes(tunes);
-  return _memoryIndex;
+  });
 }
 
-/** Loads the local tune-name index, refreshing from adactio/TheSession-data's
- *  json/tunes.json (its published copy) only if a newer commit exists
- *  upstream. First-ever call on a device downloads the whole file (~6 MB
- *  compressed); every later call (including on every subsequent
- *  app/import-modal open) is just the published copy's small meta.json unless
- *  TheSession's upstream dump actually changed since. Safe to
- *  call repeatedly/concurrently — in-flight and completed results are both
- *  cached in memory for the life of the tab. */
-export function ensureTuneNameIndex(onProgress?: (p: IndexSyncProgress) => void): Promise<LocalTune[]> {
+/** The names: those kept on the device, at once — the sync brings them up to
+ *  date behind; waited for only when there are none (a first visit), and
+ *  then a failure when it could not bring any. */
+async function loadNames(): Promise<LocalTune[]> {
+  let stored = await loadTuneNameIndexDb();
+  if (stored.tunes.length === 0) {
+    await theSessionNamesReady();
+    stored = await loadTuneNameIndexDb();
+    if (stored.tunes.length === 0) throw new Error('No TheSession tune names on this device, and none could be had');
+  }
+  refreshFromStore(stored.commitSha);
+  return normalizeTunes(stored.tunes);
+}
+
+/** The local tune-name index, for where TheSession is a source of cards (the
+ *  sync it may start brings TheSession's data up to date, the offline copy
+ *  with it). Safe to call repeatedly/concurrently — in-flight and completed
+ *  results are both cached in memory for the life of the tab. */
+export function ensureTuneNameIndex(): Promise<LocalTune[]> {
   if (_memoryIndex) return Promise.resolve(_memoryIndex);
   if (!_inFlight) {
     // The by-id lookup is rebuilt on the way out, so a screen that asked for
     // the index because it had none gets the real names as soon as it lands.
-    _inFlight = syncTuneNameIndex(onProgress)
-      .then(tunes => { buildLookup(tunes); return tunes; })
+    _inFlight = loadNames()
+      .then(tunes => { _memoryIndex = tunes; buildLookup(tunes); return tunes; })
       .finally(() => { _inFlight = null; });
   }
   return _inFlight;
@@ -217,11 +102,12 @@ export function ensureTuneNameIndex(onProgress?: (p: IndexSyncProgress) => void)
 // "McGoldrick's" right are the rules that get someone else's name wrong, and
 // they would need revisiting forever.
 //
-// Deliberately never triggers the 24 MB download: this is a nicety on a screen
-// nobody opened to search for a tune. It reads what is already cached, and
-// where nothing is cached the recogniser's own lower-case name stands — which
-// is what shipped for a year. `ensureTuneNameIndex`, called from the import
-// screen, is still the only thing that fetches.
+// The lookup itself never downloads anything: this is a nicety on a screen
+// nobody opened to search for a tune. It reads what is already stored, and
+// where nothing is the recogniser's own name stands. The names are brought by
+// the sync of TheSession's data (theSessionOfflineSync.ts) — when the app
+// opens, from the search, and from the analyser when the device has none
+// (tuneNames.ts) — only for a user who has TheSession as a source of cards.
 
 let _nameById: Map<number, string> | null = null;
 let _cacheLoad: Promise<boolean> | null = null;
@@ -263,19 +149,15 @@ export function cachedTuneName(tuneId: number): string | undefined {
 // (2026-09-16): 94 % of the aliases of the 500 most popular tunes do not
 // contain the tune's name, so no name search can reach them.
 //
-// json/aliases.json (~2 MB, one row per alias) is synced exactly like
-// tunes.json, under its own SHA. It is kept apart from ensureTuneNameIndex,
-// which the session analyser also calls just to show names: that screen has
-// no use for aliases, and should not download them.
+// Kept with the names by the sync (theSessionOffline.ts), from the same
+// database.json; read apart from them, since the analyser, which only shows
+// names, has no use for them.
 //
-// An alias sync that fails is not an error the search reports: names alone
-// still search, and the next call tries again.
-
-const ALIAS_FILE_PATH = 'json/aliases.json';
-
-interface RawAliasEntry { tune_id: string; alias: string }
+// Aliases that cannot be had are not an error the search reports: names alone
+// still search.
 
 let _aliasMemory: Map<number, string[]> | null = null;
+let _aliasSha: string | null = null;
 let _aliasInFlight: Promise<Map<number, string[]>> | null = null;
 
 function aliasMap(raw: Record<string, string[]>): Map<number, string[]> {
@@ -284,37 +166,23 @@ function aliasMap(raw: Record<string, string[]>): Map<number, string[]> {
   return map;
 }
 
-async function syncTuneAliasIndex(): Promise<Map<number, string[]>> {
-  const stored = await loadTuneAliasIndexDb();
-  // Offline, or the copy not there — whatever is stored will do.
-  const published = await publishedData();
-  const hasStored = Object.keys(stored.aliases).length > 0;
-  if (hasStored && (published === null || published.aliases.sha === stored.commitSha)) return aliasMap(stored.aliases);
-
-  let latestSha: string | null = published?.aliases.sha ?? null;
-  if (!published) {
-    try {
-      latestSha = await fetchLatestCommitSha(ALIAS_FILE_PATH);
-    } catch {
-      // A GitHub API hiccup: stored without a sha, downloaded again next time.
-    }
+/** The aliases kept on the device (the sync keeps them with the names); when
+ *  there are none, once the sync is over. */
+async function loadAliases(): Promise<Map<number, string[]>> {
+  let stored = await loadTuneAliasIndexDb();
+  if (Object.keys(stored.aliases).length === 0) {
+    await theSessionNamesReady();
+    stored = await loadTuneAliasIndexDb();
+    if (Object.keys(stored.aliases).length === 0) throw new Error('No TheSession aliases on this device');
   }
-  const rows = await downloadJson<RawAliasEntry[]>(ALIAS_FILE_PATH, published, 'aliases');
-  // Every row kept, in upstream order: duplicates and spelling variants are
-  // what a misspelled query lands on.
-  const aliases: Record<string, string[]> = {};
-  for (const r of rows) {
-    if (!r.tune_id || !r.alias) continue;
-    (aliases[r.tune_id] ??= []).push(r.alias);
-  }
-  await saveTuneAliasIndexDb({ commitSha: latestSha, aliases });
-  return aliasMap(aliases);
+  _aliasSha = stored.commitSha;
+  return aliasMap(stored.aliases);
 }
 
 function ensureTuneAliasIndex(): Promise<Map<number, string[]>> {
   if (_aliasMemory) return Promise.resolve(_aliasMemory);
   if (!_aliasInFlight) {
-    _aliasInFlight = syncTuneAliasIndex()
+    _aliasInFlight = loadAliases()
       .then(map => { _aliasMemory = map; return map; })
       .finally(() => { _aliasInFlight = null; });
   }
@@ -342,10 +210,13 @@ export async function ensureTuneSearchIndex(): Promise<SearchableTune[]> {
   // Reset first: when the names themselves fail, the caller searches TheSession
   // instead, and an earlier search's answer must not speak for that one.
   _aliasesUnavailable = false;
+  // Where TheSession is searched, its tunes are imported: a sync started here
+  // brings the offline copy up to date with the names.
   const [tunes, aliases] = await Promise.all([
     ensureTuneNameIndex(),
     ensureTuneAliasIndex().catch(() => null),
   ]);
+  void ensureTheSessionData();
   _aliasesUnavailable = !aliases;
   if (!aliases) return tunes;
   if (_searchable?.tunes !== tunes || _searchable.aliases !== aliases) {

@@ -2,6 +2,7 @@ import { initAbcContour, settingContour } from './abcContour';
 import { rebuildTheSessionIndex, type RebuildOutcome } from './theSessionIndex';
 import type { ContourMaker, IndexProgress } from './indexStore';
 import type { ExternalIndexDescriptor } from './externalIndex';
+import { THESESSION_DATA_LOCK } from '../../services/theSessionData';
 
 // ── TheSession's index, built in the background (2026-12-18) ─────────────────
 // A worker of its own (started by theSessionRebuild.ts), never the recognition
@@ -25,7 +26,8 @@ export type BuildWorkerResponse =
   | { type: 'progress'; progress: IndexProgress }
   | { type: 'done'; outcome: RebuildOutcome };
 
-const LOCK = 'cadence-thesession-index-build';
+/** Shared with the sync of the offline copy, which reads the same file. */
+const LOCK = THESESSION_DATA_LOCK;
 
 const contours: ContourMaker = async () => {
   await initAbcContour();
@@ -42,6 +44,10 @@ ctx.onmessage = e => {
     rebuildTheSessionIndex(e.data.index, contours, progress => ctx.postMessage({ type: 'progress', progress }))
       .catch(() => 'failed' as const);
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  // Said at once: the lock may be held by the sync of the offline copy, which
+  // reads the same file (2026-12-21), and an analysis waiting for this build
+  // would otherwise show no step meanwhile.
+  ctx.postMessage({ type: 'progress', progress: { phase: 'loading', index: e.data.index.name } });
   // (request's type wraps the callback's promise once more than it resolves to)
   const done = (locks ? locks.request(LOCK, () => run()) : run()) as Promise<RebuildOutcome>;
   void done.then(

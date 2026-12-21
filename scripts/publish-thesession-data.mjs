@@ -1,31 +1,54 @@
-// ── TheSession's tunes and aliases, republished next to the app (2026-12-18) ──
-// The app builds its TheSession recognition index ON THE DEVICE (contours by
-// Cadence's own ABC reader) from adactio/TheSession-data's json/tunes.json and
-// json/aliases.json; the tune-name index reads the same tunes.json. Since
-// 2026-12-13 those files are in Git LFS: media.githubusercontent.com serves
-// them uncompressed (tunes.json ~24.6 MB) and every download counts against the
-// data repository's own LFS bandwidth. So the weekly deploy copies them once
-// into data/thesession/ (GitHub Pages sends them compressed: ~6 MB and
-// ~0.35 MB, measured 2026-12-18) and devices read that copy, never the
-// repository itself.
+// ── TheSession's tunes, republished next to the app (2026-12-18) ─────────────
+// Devices keep a good deal of TheSession on themselves: the recognition index
+// (contours made by Cadence's own ABC reader), the tune-name and alias indexes
+// the search reads, the copy that imports a tune when TheSession cannot be
+// reached. All of it comes from adactio/TheSession-data's weekly export, which
+// has been in Git LFS since 2026-12-13: media.githubusercontent.com serves it
+// uncompressed (tunes.json ~24.6 MB) and every download counts against the
+// data repository's own LFS bandwidth. So the weekly deploy reads it once, and
+// devices read what the deploy publishes in data/thesession/, never the
+// repository.
 //
-// A file is fetched from TheSession-data only when its latest commit differs
-// from the one the published copy says (meta.json): an unchanged week copies
-// our own published file back. If GitHub cannot be reached, the published copy
-// is kept as it is (a week late beats no index); with neither, the step fails.
+// Since 2026-12-21 that is ONE file, database.json, made here from four of the
+// export's (scripts/thesession-database.mjs says what is in it): json/tunes.json,
+// json/aliases.json, json/setting_popularity.json, json/tune_popularity.json.
+// meta.json says which export it is: its `sha`, the four files' commit when
+// they share one, as every week — the sha the devices' indexes were stored
+// under when built from tunes.json, so that they are not built again for the
+// change of file.
+//
+// The export is read from TheSession-data only when one of the four files'
+// latest commit differs from what the published database.json was made from:
+// an unchanged week copies our own published file back. If GitHub cannot be
+// reached, the published one is kept as it is (a week late beats no index);
+// with neither, the step fails.
+//
+// tunes.json and aliases.json are published as well, as they are, for the
+// bundles of before database.json, until 2027-06-21 (the LEGACY marker in
+// src/services/theSessionData.ts): then LEGACY_FILES goes, and with it the
+// copies below.
 //
 //   node scripts/publish-thesession-data.mjs [--out dist/data/thesession] [--from <url|none>]
 //
 // GITHUB_TOKEN, when set (the deploy workflow), lifts the API's anonymous rate
-// limit. Same raw-then-media rule as src/services/theSessionData.ts and
-// scripts/build-popularity.mjs: keep the three in step.
+// limit. Same raw-then-media rule as scripts/build-popularity.mjs: keep the two
+// in step.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { buildDatabase, DATABASE_FORMAT } from './thesession-database.mjs';
 
 const OWNER = 'adactio';
 const REPO = 'TheSession-data';
-const FILES = { tunes: 'json/tunes.json', aliases: 'json/aliases.json' };
+/** The export's files database.json is made from, in buildDatabase's order. */
+const SOURCES = {
+  tunes: 'json/tunes.json',
+  aliases: 'json/aliases.json',
+  setting_popularity: 'json/setting_popularity.json',
+  tune_popularity: 'json/tune_popularity.json',
+};
+/** Published as they are for the bundles of before database.json, until 2027-06-21. */
+const LEGACY_FILES = ['tunes', 'aliases'];
 const PUBLISHED = 'https://batpapa.github.io/Cadence/data/thesession';
 
 const args = process.argv.slice(2);
@@ -65,40 +88,96 @@ async function fromRepository(path, sha) {
 }
 
 /** A dump worth publishing: a JSON array of rows, not empty. */
-function checked(name, t) {
+function checkedRows(name, t) {
   const rows = JSON.parse(t);
   if (!Array.isArray(rows) || rows.length === 0) throw new Error(`${name}: not a non-empty array`);
-  return rows.length;
+  return rows;
 }
 
+/** A database.json worth publishing: this format, tunes in it. */
+function checkedDatabase(t) {
+  const db = JSON.parse(t);
+  if (db?.format !== DATABASE_FORMAT || !Array.isArray(db.tunes) || db.tunes.length === 0) throw new Error('database.json: not one of this format, or empty');
+  return t;
+}
+
+/** The legacy files of the published copy, checked, copied as they are. */
+async function keepLegacy() {
+  for (const name of LEGACY_FILES) {
+    const kept = published?.files?.[name];
+    if (!kept) continue;
+    const body = await text(`${from}/${name}.json`);
+    checkedRows(name, body);
+    writeFileSync(join(out, `${name}.json`), body);
+    meta.files[name] = kept;
+  }
+}
+
+/** One name for an export: its files' commit, the one they share every week —
+ *  all of them when they do not. */
+const exportSha = commits => [...new Set(commits.map(c => c.sha))].join('+');
+
 const published = from === 'none' ? null : await text(`${from}/meta.json`).then(JSON.parse).catch(() => null);
+const old = published?.files?.database;
 const meta = { files: {} };
 mkdirSync(out, { recursive: true });
 
-for (const [name, path] of Object.entries(FILES)) {
-  const old = published?.files?.[name];
-  let latest = null;
+const latest = {};
+for (const [name, path] of Object.entries(SOURCES)) {
   try {
-    latest = await latestCommit(path);
+    latest[name] = await latestCommit(path);
   } catch (e) {
     console.warn(`[thesession-data] ${e.message}`);
   }
-  let body, version;
-  if (old && (!latest || latest.sha === old.sha)) {
-    // unchanged upstream (or GitHub unreachable): our own published copy
-    body = await text(`${from}/${name}.json`);
-    version = old;
-    console.log(`[thesession-data] ${name}: published copy kept (${old.sha.slice(0, 7)}, ${old.date})${latest ? '' : ' — GitHub unreachable'}`);
-  } else if (latest) {
-    body = await fromRepository(path, latest.sha);
-    version = latest;
-    console.log(`[thesession-data] ${name}: fetched ${latest.sha.slice(0, 7)} (${latest.date})`);
-  } else {
-    throw new Error(`[thesession-data] ${name}: neither TheSession-data nor a published copy`);
+}
+const known = Object.keys(SOURCES).every(name => latest[name]);
+const sha = known ? exportSha(Object.values(latest)) : null;
+
+// Unchanged upstream (or GitHub unreachable): our own published copy — when it
+// reads as one of this format: one of another (DATABASE_FORMAT raised since)
+// is made again.
+let kept = null;
+if (old && (!known || old.sha === sha)) {
+  try {
+    kept = checkedDatabase(await text(`${from}/database.json`));
+  } catch (e) {
+    console.warn(`[thesession-data] database: published copy not kept (${e.message})`);
   }
-  const rows = checked(name, body);
-  writeFileSync(join(out, `${name}.json`), body);
-  meta.files[name] = { ...version, rows };
+}
+
+if (kept) {
+  console.log(`[thesession-data] database: published copy kept (${old.sha.slice(0, 7)}, ${old.date})${known ? '' : ' — GitHub unreachable'}`);
+  writeFileSync(join(out, 'database.json'), kept);
+  meta.files.database = old;
+  await keepLegacy();
+} else if (known) {
+  const bodies = {};
+  for (const [name, path] of Object.entries(SOURCES)) {
+    bodies[name] = await fromRepository(path, latest[name].sha);
+    console.log(`[thesession-data] ${name}: fetched ${latest[name].sha.slice(0, 7)} (${latest[name].date})`);
+  }
+  const rows = Object.fromEntries(Object.entries(bodies).map(([name, body]) => [name, checkedRows(name, body)]));
+  const database = buildDatabase(rows.tunes, rows.aliases, rows.setting_popularity, rows.tune_popularity);
+  writeFileSync(join(out, 'database.json'), JSON.stringify(database));
+  meta.files.database = {
+    sha,
+    date: latest.tunes.date,
+    rows: database.tunes.length,
+    sources: Object.fromEntries(Object.entries(latest).map(([name, c]) => [name, c.sha])),
+  };
+  for (const name of LEGACY_FILES) {
+    writeFileSync(join(out, `${name}.json`), bodies[name]);
+    meta.files[name] = { ...latest[name], rows: rows[name].length };
+  }
+} else if (published?.files?.tunes && published?.files?.aliases) {
+  // GitHub unreachable, and no database.json of this format to keep (the
+  // first run since it, or one of another format): the legacy files kept,
+  // without it — devices keep what they have, and the next run makes it. A
+  // deploy is not failed for that week.
+  console.warn('[thesession-data] database: GitHub unreachable and none to keep — left out this run');
+  await keepLegacy();
+} else {
+  throw new Error('[thesession-data] database: neither TheSession-data nor a published copy');
 }
 
 writeFileSync(join(out, 'meta.json'), JSON.stringify(meta));

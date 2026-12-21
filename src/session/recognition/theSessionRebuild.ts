@@ -4,7 +4,7 @@ import { theSessionBuildDue, type RebuildOutcome } from './theSessionIndex';
 import { noteTuneIndexCached, type IndexProgress } from './indexStore';
 import { recognitionIndexesOf } from './recognitionIndexes';
 import { THESESSION_INDEX } from './indexedId';
-import { afterBootIdle } from '../../bootSettled';
+import { afterBootIdle, whenVisible } from '../../bootSettled';
 
 // ── TheSession's index kept up to date, in the background (page side) ───────
 // The copy kept is checked against the published one weekly and built again
@@ -102,20 +102,8 @@ export async function freshTheSessionIndex(d: ExternalIndexDescriptor, onProgres
  *  is drawn and idle, and visible — a tab opened in the background waits to be
  *  looked at. `state`: the user's, for the analyser's choice of indexes. */
 export function initTheSessionRefresh(state: () => { modules?: Record<string, unknown> }): void {
-  void afterBootIdle().then(visible).then(() => {
+  void afterBootIdle().then(whenVisible).then(() => {
     if (!recognitionIndexesOf(state()).some(c => c.id === THESESSION_INDEX && c.on)) return;
     void freshTheSessionIndex(THESESSION_INDEX_DESCRIPTOR);
-  });
-}
-
-function visible(): Promise<void> {
-  if (typeof document === 'undefined' || document.visibilityState === 'visible') return Promise.resolve();
-  return new Promise(resolve => {
-    const on = () => {
-      if (document.visibilityState !== 'visible') return;
-      document.removeEventListener('visibilitychange', on);
-      resolve();
-    };
-    document.addEventListener('visibilitychange', on);
   });
 }

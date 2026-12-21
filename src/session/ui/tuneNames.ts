@@ -6,6 +6,7 @@ import { shownIndexName } from '../../services/tuneDisplayName';
 import { getContext } from '../../store';
 import { theSessionNumberOf } from '../recognition/indexedId';
 import { unnamedTuneLabel } from '../unnamedTune';
+import { theSessionOffered } from '../../services/extensions';
 
 // Out of sessionUiShared.tsx since 2026-11-26.
 
@@ -26,10 +27,12 @@ import { unnamedTuneLabel } from '../unnamedTune';
 //      it is the only name the user recognises as theirs.
 //   2. TheSession's name index, if this device has it — the authoritative
 //      spelling, offline, free.
-//   3. Otherwise: start fetching that index, and show the stored title in
-//      the meantime (shownIndexName: re-cased when in lower case, the article
-//      put back in front). Rules are tolerable here because nothing is stored
-//      from them and they are corrected the moment the index lands.
+//   3. Otherwise: start fetching that index — only for a user who has
+//      TheSession as a source of cards (2026-12-21: without it, nothing of
+//      TheSession is downloaded) — and show the stored title in the meantime
+//      (shownIndexName: re-cased when in lower case, the article put back in
+//      front). Rules are tolerable here because nothing is stored from them
+//      and they are corrected the moment the index lands.
 //   4. No title either (an index without a name for the tune, 2026-12-06):
 //      the index and the tune's id in it, made here and never stored — the
 //      name only exists where it is shown (the user).
@@ -45,10 +48,11 @@ export function useTuneNames(): void {
     let alive = true;
     void primeCachedTuneNames().then(async (hasIndex) => {
       if (alive) bump(n => n + 1);
-      if (hasIndex) return;
-      // ~24 MB, once per device, and only for someone who has actually opened
-      // a screen full of recognised tunes. Failure is silent on purpose: this
-      // improves a label, it is not a feature anybody is waiting on.
+      if (hasIndex || !theSessionOffered()) return;
+      // Once per device, and only for someone who has actually opened a screen
+      // full of recognised tunes — the sync of TheSession's data the app also
+      // starts when it opens. Failure is silent on purpose: this improves a
+      // label, it is not a feature anybody is waiting on.
       try { await ensureTuneNameIndex(); } catch { return; }
       if (alive) bump(n => n + 1);
     });

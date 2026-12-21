@@ -5,7 +5,7 @@ import { emptyState } from './services/migration';
 import { isTouchPrimaryDevice, isAppleTouchDevice } from './services/device';
 import { appState, commitState, applyFromDrive, routeSignal, loadSavedRoute, initRoutePersistence } from './store';
 import { ensureCurrentUser, ensureCurrentProfile, welcomeLanguage } from './services/userService';
-import { newUserExtensions } from './services/extensions';
+import { newUserExtensions, theSessionOffered } from './services/extensions';
 import { registerCommandPalette } from './components/commandPalette';
 import { setLanguage, lastShownLanguage, t } from './services/i18nService';
 import { connectFailureMessage } from './components/driveFailure';
@@ -25,6 +25,7 @@ import { initAudioDownloads } from './session/audioDownloads';
 import { installCardRecognition } from './session/recognition/cardIndexSource';
 import { installUserIndexes } from './session/recognition/externalIndex';
 import { initTheSessionRefresh } from './session/recognition/theSessionRebuild';
+import { initTheSessionData } from './services/theSessionOfflineSync';
 import { initAttachmentDbForUser } from './services/attachmentDb';
 import { initTranscriptionDbForUser } from './transcription/audioDb';
 import { transcriptionAudio, transcriptionDownloads } from './transcription/audioSync';
@@ -542,6 +543,10 @@ function finishBoot(root: HTMLElement): void {
   // the page is drawn and idle: weekly, ready before the next analysis
   // (theSessionRebuild.ts).
   initTheSessionRefresh(() => appState.value);
+  // …and the copy of TheSession's tunes that imports one when TheSession
+  // cannot be reached: made while there is a network, for the day there is
+  // none, with the names its search reads (theSessionOfflineSync.ts).
+  initTheSessionData(() => theSessionOffered());
   markNativeBundleReady();
   registerCommandPalette(getContext);
   // Recordings whose automatic copy to Drive did not go through, sent again.

@@ -11,8 +11,9 @@
 // scripts/build-popularity.mjs does the same in plain Node: keep the two in
 // step.
 //
-// Nothing here but fetch: the recognition worker reads these files too
-// (theSessionIndex.ts).
+// Nothing here but fetch: read in workers (theSessionIndex.ts,
+// theSessionOffline.ts). The repository's addresses below serve Trending
+// alone since 2026-12-21 (trendingSyncService.ts).
 
 import { HttpError, NetworkFailure, RequestTimeoutError } from './networkErrors';
 
@@ -40,16 +41,18 @@ export function isLfsPointer(content: string | Uint8Array): boolean {
 }
 
 // ── The copy published beside the app (2026-12-18) ──────────────────────────
-// The deploy (scripts/publish-thesession-data.mjs) copies json/tunes.json and
-// json/aliases.json into the site's data/thesession/, with a meta.json saying
-// which commit of TheSession-data each one is:
-//   { "files": { "tunes": { "sha", "date", "rows" }, "aliases": { … } } }
-// Devices read that copy — GitHub Pages sends it compressed, ~6 MB and
-// ~0.35 MB — and not the repository, whose Git LFS bandwidth is adactio's own,
-// spent by every device that pulls ~25 MB uncompressed from it. The
-// repository is read only as a last resort (theSessionIndex.ts,
-// tuneNameIndexService.ts): when the copy cannot be read and the device keeps
-// nothing of its own.
+// The deploy (scripts/publish-thesession-data.mjs) makes database.json from
+// TheSession-data's weekly export (scripts/thesession-database.mjs) and puts it
+// in the site's data/thesession/, with a meta.json saying which export it is:
+//   { "files": { "database": { "sha", "date", "rows", "sources" }, … } }
+// Devices read that file alone (theSessionDatabase.ts) — GitHub Pages sends it
+// compressed, ~6.2 MB — and make all they keep of TheSession from it. Never
+// the repository any more (the user, 2026-12-21: no last resort there): its
+// Git LFS bandwidth is adactio's own, and the copy has been published since
+// 2026-12-18. Only Trending still reads the repository, for the history of
+// tune_popularity.json (trendingSyncService.ts), which no copy has.
+//
+// LEGACY until 2027-06-21 — tunes.json and aliases.json in the published copy, not read since 2026-12-21 (database.json): bundles of before still read them, and their meta.json entries; scripts/publish-thesession-data.mjs stops publishing them.
 //
 // Tried where the code is served from first — the deployed site, or the dev
 // server once the script has made a copy there — then on the deployed site,
@@ -60,22 +63,35 @@ export function isLfsPointer(content: string | Uint8Array): boolean {
 export const PUBLISHED_DATA = 'https://batpapa.github.io/Cadence/data/thesession/';
 
 interface PublishedFile {
-  /** TheSession-data's last commit of the file: the same sha its commits API
-   *  gives, which the tune-name index was stored under before. */
+  /** Which export of TheSession-data it was made from: the commit of its
+   *  four files when, as every week, they share one (all of them, joined by
+   *  "+", when they do not). What the offline copy is kept under. */
   sha: string;
+  /** Each of the four files' own commit. What each index made of database.json
+   *  is kept under — the file it would have been built from before, whose
+   *  commit it was stored under then: a commit of the popularity files alone
+   *  builds no name or recognition index again (one came on 2026-12-19), and a
+   *  device up to date is not built again for the change of file. */
+  sources: { tunes: string; aliases: string };
   date: string;
-  rows: number;
 }
 
 /** What a copy's meta.json says, and where that copy is. */
 export interface PublishedData {
   /** The folder it was read from: its files are read from the same copy. */
   base: string;
-  tunes: PublishedFile;
-  aliases: PublishedFile;
+  database: PublishedFile;
 }
 
-export type PublishedName = 'tunes' | 'aliases';
+/** One Web Lock for every worker that reads database.json — the recognition
+ *  index's build (theSessionBuildWorker.ts, which had it first, under this
+ *  name) and the sync of the offline copy and the names
+ *  (theSessionOfflineWorker.ts): both start as the app opens, and one after
+ *  the other the second finds the file in the HTTP cache (a 304) rather than
+ *  download and hold ~20 MB of JSON beside the first. */
+export const THESESSION_DATA_LOCK = 'cadence-thesession-index-build';
+
+export type PublishedName = 'database';
 
 /** The copy beside this code, null when there is no telling where that is:
  *  against the page, or, in a worker (which has no document), against the
@@ -133,8 +149,11 @@ export function parsedJson(bytes: Uint8Array): unknown {
 function publishedFile(v: unknown): PublishedFile | null {
   if (typeof v !== 'object' || v === null) return null;
   const f = v as Record<string, unknown>;
-  if (typeof f['sha'] !== 'string' || !f['sha']) return null;
-  return { sha: f['sha'], date: typeof f['date'] === 'string' ? f['date'] : '', rows: typeof f['rows'] === 'number' ? f['rows'] : 0 };
+  const sha = f['sha'];
+  if (typeof sha !== 'string' || !sha) return null;
+  const sources = (typeof f['sources'] === 'object' && f['sources'] !== null ? f['sources'] : {}) as Record<string, unknown>;
+  const source = (name: string) => (typeof sources[name] === 'string' && sources[name] ? sources[name] as string : sha);
+  return { sha, sources: { tunes: source('tunes'), aliases: source('aliases') }, date: typeof f['date'] === 'string' ? f['date'] : '' };
 }
 
 /** The meta.json at `base`; null when it is not there or not one — a 404, a
@@ -153,8 +172,10 @@ async function metaAt(base: string, stallMs: number): Promise<PublishedData | nu
   let json: unknown;
   try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch { return null; }
   const files = (json as { files?: Record<string, unknown> } | null)?.files;
-  const tunes = publishedFile(files?.['tunes']), aliases = publishedFile(files?.['aliases']);
-  return tunes && aliases ? { base, tunes, aliases } : null;
+  // A copy published before database.json reads as none: there is nothing in
+  // it this code reads.
+  const database = publishedFile(files?.['database']);
+  return database ? { base, database } : null;
 }
 
 /** The published copy: the one beside this code, else the deployed site's.
@@ -178,23 +199,4 @@ export async function readPublishedData(stallMs: number): Promise<PublishedData 
  *  one. */
 export function readPublishedFile(data: PublishedData, name: PublishedName, stallMs: number, onBytes?: (loaded: number) => void): Promise<Uint8Array> {
   return downloadBytes(`${data.base}${name}.json`, stallMs, onBytes, { cache: 'no-cache' });
-}
-
-/** The repository's own file at `main` (raw, then media for an LFS pointer):
- *  the last resort, see above. */
-export async function readRepositoryFile(path: string, stallMs: number, onBytes?: (loaded: number) => void): Promise<Uint8Array> {
-  let bytes = await downloadBytes(rawDataUrl('main', path), stallMs, onBytes);
-  if (isLfsPointer(bytes)) bytes = await downloadBytes(lfsDataUrl('main', path), stallMs, onBytes);
-  return bytes;
-}
-
-/** The repository's last commit of `path`, null when GitHub cannot say. */
-export async function repositoryCommit(path: string, stallMs: number): Promise<string | null> {
-  try {
-    const url = `https://api.github.com/repos/${DATA_OWNER}/${DATA_REPO}/commits?path=${encodeURIComponent(path)}&per_page=1`;
-    const list = parsedJson(await downloadBytes(url, stallMs)) as Array<{ sha?: unknown }>;
-    return typeof list[0]?.sha === 'string' ? list[0].sha : null;
-  } catch {
-    return null;
-  }
 }

@@ -24,7 +24,7 @@ import { showDuplicateCardsModal } from '../components/duplicateCardModal';
 import { removeCards } from '../services/cardService';
 import { localDayRange, hasReviewInRange } from '../services/reviewRange';
 import { showDeckPickerModal, showAddTagModal, showRemoveTagModal, showImportanceModal, showCardTypeModal, showRefreshModal } from '../components/batchEdit';
-import { fetchTuneById, applyTheSessionName, applyTheSessionAliases, applyTheSessionAbc, applyTheSessionImportance, applyTheSessionMigration, fetchSet, buildSetCards, parseSetExternalId, findByExternalId } from '../services/theSessionService';
+import { fetchLiveTuneById, applyTheSessionName, applyTheSessionAliases, applyTheSessionAbc, applyTheSessionImportance, applyTheSessionMigration, fetchSet, buildSetCards, parseSetExternalId, findByExternalId } from '../services/theSessionService';
 import { ensureItiMapping } from '../services/itiMappingService';
 import { defaultTuneRepeat, addTunesetAbcOnConvert, tunesetAbcPlaceholder } from '../services/abcService';
 import type { ItiMappingDb, ItiMappingEntry } from '../services/itiMappingDb';
@@ -824,7 +824,7 @@ export function LibraryView() {
         cardIds: theSessionIds,
         title: t('library.batch.refresh.title', { n: theSessionIds.length }),
         confirmKey: 'library.batch.refresh.confirm',
-        fetch: (card) => fetchTuneById(sourceIdOf(card, 'thesession:')),
+        fetch: (card) => fetchLiveTuneById(sourceIdOf(card, 'thesession:')),
         // Ticked together, written from a single fetch per card — the whole
         // reason this is one entry rather than several. Applied in this order:
         // aliases after the name, which they read (applyTheSessionAliases).
@@ -924,7 +924,7 @@ export function LibraryView() {
           fetch: async (card) => {
             const entry = await equivalentOf(card);
             if (!entry) throw new Error(`no TheSession equivalent for ${card.externalId ?? ''}`);
-            const tune = await fetchTuneById(entry.sessionId);
+            const tune = await fetchLiveTuneById(entry.sessionId);
             claimedInRun.add(entry.sessionId);
             return tune;
           },

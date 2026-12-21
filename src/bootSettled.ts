@@ -31,3 +31,17 @@ export function afterBootIdle(): Promise<void> {
     else setTimeout(resolve, 0);
   }));
 }
+
+/** Once the page is visible — at once when it already is: a tab opened in the
+ *  background waits to be looked at before it downloads anything for itself. */
+export function whenVisible(): Promise<void> {
+  if (typeof document === 'undefined' || document.visibilityState === 'visible') return Promise.resolve();
+  return new Promise(resolve => {
+    const on = () => {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', on);
+      resolve();
+    };
+    document.addEventListener('visibilitychange', on);
+  });
+}

@@ -5,7 +5,8 @@ import { THESESSION_INDEX_DESCRIPTOR } from './externalIndex';
 import { ABC_READER_VERSION } from './abcContour';
 import type { BuiltIndexMeta, ContourMaker, TuneIndexData } from './indexStore';
 import { kvDelete, kvGet, kvSet } from '../db';
-import { PUBLISHED_DATA, rawDataUrl, lfsDataUrl } from '../../services/theSessionData';
+import { PUBLISHED_DATA } from '../../services/theSessionData';
+import { buildDatabase } from '../../../scripts/thesession-database.mjs';
 
 /** The keys whose deletion is over, as it ends: a read would not tell, as
  *  IndexedDB holds a read back behind a deletion started before it. */
@@ -102,7 +103,12 @@ const META_KEY = 'theSessionIndexMeta';
 const TOM = 'tuneIndex';
 const today = () => Math.floor(Date.now() / 86_400_000);
 
-const meta = (tunes: string, aliases: string) => ({ files: { tunes: { sha: tunes, date: '2026-12-14', rows: 4 }, aliases: { sha: aliases, date: '2026-12-14', rows: 5 } } });
+const meta = (sha: string) => ({ files: { database: { sha, date: '2026-12-14', rows: 2 } } });
+
+/** database.json as the deploy makes it from these rows (the popularity files
+ *  play no part in this index). */
+const database = (tunes: unknown, aliases: unknown = ALIASES) => buildDatabase(tunes, aliases,
+  [{ tune_id: '1', setting_id: '1', popularity: '1' }], [{ tune_id: '1', tunebooks: '10' }]);
 
 type Answer = unknown | number | 'network';
 /** fetch answering each URL from `answers` (a body as JSON, a status, or a
@@ -120,10 +126,9 @@ function serve(answers: Record<string, Answer>): string[] {
   return asked;
 }
 
-const published = (tunesSha = 't1', aliasesSha = 'a1', tunes: unknown = TUNES): Record<string, Answer> => ({
-  [`${PUBLISHED_DATA}meta.json`]: meta(tunesSha, aliasesSha),
-  [`${PUBLISHED_DATA}tunes.json`]: tunes,
-  [`${PUBLISHED_DATA}aliases.json`]: ALIASES,
+const published = (sha = 't1', tunes: unknown = TUNES): Record<string, Answer> => ({
+  [`${PUBLISHED_DATA}meta.json`]: meta(sha),
+  [`${PUBLISHED_DATA}database.json`]: database(tunes),
 });
 
 /** FolkFriend's build, as a device downloaded it before. */
@@ -151,10 +156,12 @@ describe('a recognition starting', () => {
     const steps: string[] = [];
     const loaded = await loadTheSessionIndex(d, p => steps.push(p.phase), reader().contours);
     expect(Object.keys(loaded.indexData.settings)).toEqual(['1', '2', '5']);
-    expect(asked).toEqual([`${PUBLISHED_DATA}meta.json`, `${PUBLISHED_DATA}tunes.json`, `${PUBLISHED_DATA}aliases.json`]);
+    expect(asked).toEqual([`${PUBLISHED_DATA}meta.json`, `${PUBLISHED_DATA}database.json`]);
     expect((await kvGet<TuneIndexData>(KEY))?.abcStrings['5']).toBe('gag gab');
     const kept = await kvGet<BuiltIndexMeta>(META_KEY);
-    expect(kept).toMatchObject({ built: { tunes: 't1', aliases: 'a1', reader: ABC_READER_VERSION }, checkedBy: ABC_READER_VERSION });
+    // built from the export database.json was made of — under both names the
+    // meta kept when it was built from two files
+    expect(kept).toMatchObject({ built: { tunes: 't1', aliases: 't1', reader: ABC_READER_VERSION }, checkedBy: ABC_READER_VERSION });
     // looked at again in a week: TheSession-data exports weekly
     expect(d.maxAgeDays).toBe(7);
     expect(kept?.nextCheck).toBe(today() + 7);
@@ -179,19 +186,42 @@ describe('a recognition starting', () => {
     expect(asked).toEqual([]);
   });
 
-  it('reads TheSession-data itself only when there is no published copy and nothing kept', async () => {
-    const pointer = 'version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 10\n';
+  // No last resort in TheSession-data's repository any more (the user,
+  // 2026-12-21): its LFS bandwidth is adactio's own.
+  it('never reads TheSession-data itself, even with no published copy and nothing kept', async () => {
+    const asked = serve({});
+    await expect(loadTheSessionIndex(d, undefined, reader().contours)).rejects.toThrow();
+    expect(asked.some(u => /githubusercontent|api\.github\.com/.test(u))).toBe(false);
+  });
+
+  // A device that built its copy from tunes.json and aliases.json is not built
+  // again for the change of file: database.json is of the same export.
+  it('takes a copy built from tunes.json and aliases.json as built from the same export', async () => {
+    serve(published());
+    await loadTheSessionIndex(d, undefined, reader().contours);
+    const before = (await kvGet<BuiltIndexMeta>(META_KEY))!;
+    await kvSet(META_KEY, { ...before, built: { ...before.built!, tunes: 't1', aliases: 't1' }, nextCheck: 0 });
+    const asked = serve(published('t1'));
+    expect(await rebuildTheSessionIndex(d, reader().contours)).toBe('unchanged');
+    expect(asked).toEqual([`${PUBLISHED_DATA}meta.json`]);
+  });
+
+  it('is not built again for a commit of the popularity files alone', async () => {
+    serve(published());
+    await loadTheSessionIndex(d, undefined, reader().contours);
+    await makeDue();
     const asked = serve({
-      [rawDataUrl('main', 'json/tunes.json')]: pointer,
-      [lfsDataUrl('main', 'json/tunes.json')]: TUNES,
-      [rawDataUrl('main', 'json/aliases.json')]: ALIASES,
-      'https://api.github.com/repos/adactio/TheSession-data/commits?path=json%2Ftunes.json&per_page=1': [{ sha: 'r1' }],
+      [`${PUBLISHED_DATA}meta.json`]: { files: { database: { sha: 't1+p2', date: '', sources: { tunes: 't1', aliases: 't1' } } } },
+      [`${PUBLISHED_DATA}database.json`]: database(TUNES),
     });
-    const loaded = await loadTheSessionIndex(d, undefined, reader().contours);
-    expect(Object.keys(loaded.indexData.settings)).toEqual(['1', '2', '5']);
-    expect(asked).toContain(lfsDataUrl('main', 'json/tunes.json'));
-    // the commits API could not say for the aliases: built from an unknown commit, the published copy looked at tomorrow
-    expect(await kvGet<BuiltIndexMeta>(META_KEY)).toMatchObject({ built: { tunes: 'r1', aliases: '' }, nextCheck: today() + 1 });
+    expect(await rebuildTheSessionIndex(d, reader().contours)).toBe('unchanged');
+    expect(asked).toEqual([`${PUBLISHED_DATA}meta.json`]);
+  });
+
+  it('refuses a database.json of another format, keeping nothing of it', async () => {
+    serve({ [`${PUBLISHED_DATA}meta.json`]: meta('t1'), [`${PUBLISHED_DATA}database.json`]: { ...database(TUNES), format: 2 } });
+    await expect(loadTheSessionIndex(d, undefined, reader().contours)).rejects.toThrow(/format 2/);
+    expect(await kvGet(KEY)).toBeUndefined();
   });
 
   it('fails only when nothing can be read and nothing is kept', async () => {
@@ -235,7 +265,7 @@ describe('a build in the background', () => {
     serve(published());
     await loadTheSessionIndex(d, undefined, reader().contours);
     await makeDue();
-    serve(published('t2', 'a1', [...TUNES, row('8', '2', "Cooley's", 'added')]));
+    serve(published('t2', [...TUNES, row('8', '2', "Cooley's", 'added')]));
     const { made, contours } = reader();
     expect(await rebuildTheSessionIndex(d, contours)).toBe('built');
     expect(made).toEqual(['added']);
@@ -263,7 +293,7 @@ describe('a build in the background', () => {
     const first = await loadTheSessionIndex(d, undefined, reader().contours);
     await makeDue();
     const built = (await kvGet<BuiltIndexMeta>(META_KEY))!.built;
-    serve({ ...published('t2'), [`${PUBLISHED_DATA}tunes.json`]: 500 });
+    serve({ ...published('t2'), [`${PUBLISHED_DATA}database.json`]: 500 });
     expect(await rebuildTheSessionIndex(d, reader().contours)).toBe('failed');
     expect(await kvGet(KEY)).toEqual(first);
     expect(await kvGet<BuiltIndexMeta>(META_KEY)).toEqual({ built, nextCheck: today() + 1, checkedBy: ABC_READER_VERSION });
@@ -284,7 +314,7 @@ describe('a build in the background', () => {
     expect(await kvGet(KEY)).toEqual(first);
     expect(await kvGet<BuiltIndexMeta>(META_KEY)).toEqual(before);
     // …and when it throws
-    serve(published('t2', 'a1', [...TUNES, row('8', '2', "Cooley's", 'added')]));
+    serve(published('t2', [...TUNES, row('8', '2', "Cooley's", 'added')]));
     expect(await rebuildTheSessionIndex(d, async () => () => { throw new Error('a bug'); })).toBe('failed');
     expect(await kvGet(KEY)).toEqual(first);
   });
@@ -342,11 +372,11 @@ describe('where it is read from', () => {
     vi.stubGlobal('location', { href: 'https://example.org/app/worker.js' });
     const own = 'https://example.org/app/data/thesession/';
     const asked = serve({
-      [`${own}meta.json`]: meta('t1', 'a1'), [`${own}tunes.json`]: TUNES, [`${own}aliases.json`]: ALIASES,
+      [`${own}meta.json`]: meta('t1'), [`${own}database.json`]: database(TUNES),
       ...published('other'),
     });
     await loadTheSessionIndex(d, undefined, reader().contours);
-    expect(asked).toEqual([`${own}meta.json`, `${own}tunes.json`, `${own}aliases.json`]);
+    expect(asked).toEqual([`${own}meta.json`, `${own}database.json`]);
   });
 
   it('reads the deployed copy when there is none beside the code', async () => {
@@ -354,6 +384,6 @@ describe('where it is read from', () => {
     const asked = serve(published());
     await loadTheSessionIndex(d, undefined, reader().contours);
     expect(asked[0]).toBe('https://localhost/data/thesession/meta.json');
-    expect(asked.slice(1)).toEqual([`${PUBLISHED_DATA}meta.json`, `${PUBLISHED_DATA}tunes.json`, `${PUBLISHED_DATA}aliases.json`]);
+    expect(asked.slice(1)).toEqual([`${PUBLISHED_DATA}meta.json`, `${PUBLISHED_DATA}database.json`]);
   });
 });

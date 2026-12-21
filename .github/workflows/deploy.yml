@@ -41,11 +41,14 @@ jobs:
       - run: node scripts/build-popularity.mjs --out dist/data/popularity.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # TheSession's tunes.json and aliases.json, copied next to the app: the
-      # devices build their recognition index (and the tune-name index) from
-      # this copy, which Pages serves compressed, instead of each one pulling
-      # ~25 MB from TheSession-data's Git LFS (see the script). Fetched from
-      # there only when the weekly export changed.
+      # TheSession's weekly export made into one file, database.json, next to
+      # the app: the devices make everything they keep of TheSession from it
+      # (recognition index, tune-name and alias indexes, the copy they import
+      # tunes from when TheSession is out of reach), which Pages serves
+      # compressed, instead of each one pulling the export from
+      # TheSession-data's Git LFS (see the script). Read from there only when
+      # the weekly export changed. tunes.json and aliases.json are published as
+      # well, for the bundles of before, until 2027-06-21.
       - run: node scripts/publish-thesession-data.mjs --out dist/data/thesession
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

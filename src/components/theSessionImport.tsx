@@ -397,11 +397,11 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
 
   useEffect(() => { focusIfDesktop(inputRef.current!); }, []);
 
-  // Kick off the local tune-name index sync as soon as this tab is shown
+  // Kick off the local tune-name index as soon as this tab is shown
   // (fire-and-forget) — by the time the user finishes typing, it's usually
   // already resolved. Cheap on every call after the first (see
-  // tuneNameIndexService.ts): a single commit-SHA check unless
-  // TheSession's tunes.json dump actually changed upstream.
+  // tuneNameIndexService.ts): what is kept is read, and the sync of
+  // TheSession's data looks at the published meta.json once a tab.
   useEffect(() => { void ensureTuneSearchIndex().catch(() => { /* handled per-search below */ }); }, []);
 
   // Resets `busy` too — typing invalidates whatever the last import's outcome

@@ -23,7 +23,7 @@ import { tunesetAutoName } from '../services/stateNormalise';
 import { defaultTuneRepeat, addTunesetAbcOnBecomingSet } from '../services/abcService';
 import { IncipitRow } from '../components/incipit';
 import { cardAvailability, retentionWindowDays, replayFSRS } from '../services/knowledgeService';
-import { fetchTuneById, applyTheSessionName, applyTheSessionAliases, applyTheSessionAbc, applyTheSessionImportance, applyTheSessionMigration, fetchSet, buildSetCards, parseSetExternalId, findByExternalId, type TuneResult } from '../services/theSessionService';
+import { fetchLiveTuneById, applyTheSessionName, applyTheSessionAliases, applyTheSessionAbc, applyTheSessionImportance, applyTheSessionMigration, fetchSet, buildSetCards, parseSetExternalId, findByExternalId, type TuneResult } from '../services/theSessionService';
 import { showDuplicateCardsModal } from '../components/duplicateCardModal';
 import { showCardTagModal } from '../components/tagModal';
 import { ReviewSquares, ReviewList } from '../components/reviewHistory';
@@ -311,7 +311,7 @@ async function refreshFromTheSession(
   errorKey: 'card.contextMenu.refreshError' | 'card.contextMenu.refreshNameError' | 'card.contextMenu.refreshAliasesError' | 'card.contextMenu.refreshImportanceError',
 ): Promise<void> {
   try {
-    const tune = await fetchTuneById(sessionId);
+    const tune = await fetchLiveTuneById(sessionId);
     await mutateWithRule(s => {
       const card = s.cards[cardId]; if (!card) return;
       apply(card, tune);
@@ -326,7 +326,7 @@ async function refreshFromTheSession(
  *  review history and cross-references stay attached to the same card. */
 async function migrateCardToTheSession(cardId: string, sessionId: number): Promise<void> {
   try {
-    const tune = await fetchTuneById(sessionId);
+    const tune = await fetchLiveTuneById(sessionId);
     await mutateWithRule(s => {
       const existing = s.cards[cardId]; if (!existing) return;
       applyTheSessionMigration(existing, tune);
