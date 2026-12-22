@@ -14,7 +14,6 @@ import { buildZipBlob, readZipBlob, isZipBlob, type ZipBlobEntry } from './zip';
 import { buildBackup } from './fullBackup';
 import { isNote, noteText, takeTextNotes } from './notes';
 import { isTuneset } from './cardTypeService';
-import { TYPE_GROUP, tagAncestors, tagLabel } from './tagGroups';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -886,23 +885,21 @@ export function cardsTextReport(cards: Card[], user: AppState, deck?: ExportedDe
 /** The short list (2026-12-22, the user: the analysis export's two TXT, the
  *  short one by default — a deck's, then the library selection's too): what a
  *  session or a festival hands to people who do not run Cadence. One line per
- *  card in the order given, its tune type in brackets ("- Cooley's (reel)");
- *  a set's tunes under it, indented, each with its own type and how many
- *  times it goes round. The type is what the imports file under the "type"
- *  tag group; a card without one has no brackets. `all` resolves a set's
- *  tunes to their cards. Headed by the deck's name, or as the report is. */
+ *  card in the order given ("- Cooley's"); a set's tunes under it, indented,
+ *  with how many times each goes round. Names only: no tune type or key read
+ *  from the tags (2026-12-22, the user) — "type::reel" is what OUR imports
+ *  write, while a card's tags are its owner's to choose, so a rule built on
+ *  them holds for imported cards and silently not for the rest. `all`
+ *  resolves a set's tunes to their cards. Headed by the deck's name, or as
+ *  the report is. */
 export function cardListText(cards: Card[], all: Record<string, Card>, deckName?: string): string {
-  const typeOf = (card: Card | null) => {
-    const types = (card?.tags ?? []).filter(tag => tagAncestors(tag)[0] === TYPE_GROUP).map(tagLabel);
-    return types.length ? ` (${types.join(', ')})` : '';
-  };
   const out: string[] = [deckName ?? `Cadence — cards export — ${toDateStr(new Date())}`, ''];
   for (const card of cards) {
-    out.push(`- ${card.name || '(untitled)'}${isTuneset(card) ? '' : typeOf(card)}`);
+    out.push(`- ${card.name || '(untitled)'}`);
     if (!isTuneset(card)) continue;
     for (const ref of card.tunes ?? []) {
       const tune = resolveCardRef(ref, all);
-      out.push(`    ${tune?.name || ref.title}${typeOf(tune)}${ref.repeat && ref.repeat > 1 ? ` ×${ref.repeat}` : ''}`);
+      out.push(`    ${tune?.name || ref.title}${ref.repeat && ref.repeat > 1 ? ` ×${ref.repeat}` : ''}`);
     }
   }
   return out.join('\r\n');

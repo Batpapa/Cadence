@@ -535,14 +535,15 @@ describe('the read-only text exports', () => {
   } as Card;
   const all = { c1: cooley, c2: kesh, c3: mine, s1: set };
 
-  it('lists a deck in its order: the type in brackets, a set with its tunes under it', () => {
+  it('lists a deck in its order, names only, a set with its tunes under it', () => {
+    // The type and key tags are left alone: a card's tags are its owner's.
     expect(cardListText([cooley, set, mine], all, 'Session du mardi').split('\r\n')).toEqual([
       'Session du mardi',
       '',
-      "- Cooley's (reel)",
+      "- Cooley's",
       '- Tuesday set',
-      '    The Kesh (jig)',
-      // Not in the library: the set's own snapshot of the title, no type.
+      '    The Kesh',
+      // Not in the library: the set's own snapshot of the title.
       "    Morrison's ×2",
       '- My own tune',
     ]);
@@ -551,7 +552,7 @@ describe('the read-only text exports', () => {
   it('heads a library selection as the report does', () => {
     const lines = cardListText([kesh], all).split('\r\n');
     expect(lines[0]).toMatch(/^Cadence — cards export — \d{4}-\d{2}-\d{2}$/);
-    expect(lines.slice(1)).toEqual(['', '- The Kesh (jig)']);
+    expect(lines.slice(1)).toEqual(['', '- The Kesh']);
   });
 
   it("opens a deck's CSV and report on the same facts, headed as an analysis's", () => {
