@@ -14,7 +14,7 @@ import { isDriveConnected } from '../../services/driveService';
 import { describeFailure } from '../../services/networkRequest';
 import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import { editAnalyserModule, analyserModuleOf } from '../model';
-import { detectionsOnCards, setDetectionOn, notesInAnalysis, clipPadding, CLIP_PAD_CHOICES_S } from '../detections';
+import { detectionsOnCards, setDetectionOn, notesInAnalysis, easterEggsOn, clipPadding, CLIP_PAD_CHOICES_S } from '../detections';
 import { CustomSelect } from '../../components/customSelect';
 import { appState, mutate, getContext } from '../../store';
 import { listLiveBackups, restoreLiveBackup, discardLiveBackup, type LiveBackupEntry } from '../liveBackup';
@@ -68,7 +68,8 @@ function SettingRow({ checked, onToggle, label, hint, children }: {
   checked: boolean;
   onToggle: (next: boolean) => void;
   label: string;
-  hint: string;
+  /** Absent: no `?` at all (the easter eggs: a mystery, the user's call). */
+  hint?: string;
   children?: ComponentChild;
 }) {
   const [hintOpen, setHintOpen] = useState(false);
@@ -79,12 +80,12 @@ function SettingRow({ checked, onToggle, label, hint, children }: {
           picking items, a switch for turning an option on). */}
       <div class="flex items-center gap-1.5">
         <span class="text-sm text-primary min-w-0">{label}</span>
-        <ExplainButton open={hintOpen} onToggle={() => setHintOpen(o => !o)} />
+        {hint && <ExplainButton open={hintOpen} onToggle={() => setHintOpen(o => !o)} />}
         <span class="ml-auto shrink-0 flex">
           <Switch checked={checked} onChange={onToggle} label={label} />
         </span>
       </div>
-      {hintOpen && <ExplainText class="mt-2">{hint}</ExplainText>}
+      {hint && hintOpen && <ExplainText class="mt-2">{hint}</ExplainText>}
       {children}
     </div>
   );
@@ -611,6 +612,16 @@ function SessionSettingsBody() {
       />
 
       <ClipPaddingRow />
+
+      {/* On by default, and said no more about: what they are is for the
+          player to find (the user, 2026-12-22). Both values written. */}
+      <SettingRow
+        checked={easterEggsOn(appState.value)}
+        label={t('sessions.easterEggs')}
+        onToggle={(next) => {
+          void mutate(s => editAnalyserModule(s, m => { m.easterEggs = next; }));
+        }}
+      />
       <hr class="border-border" />
       <RecognitionIndexesBlock />
       <hr class="border-border" />

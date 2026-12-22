@@ -385,6 +385,11 @@ export interface TuneAnalyserModuleData {
    *  Changing it leaves the clips already cut as they are. Read it through
    *  `clipPadding()` only, which also refuses a value it does not offer. */
   clipPadding?: number;
+  /** "Allow easter eggs" (2026-12-22, the user): the little animations over
+   *  the live recording for a few tunes (ui/tuneEffects/). Absent = on. Both
+   *  values written, so an "off" never reads as the default. Read it through
+   *  `easterEggsOn()`. */
+  easterEggs?: boolean;
   // `pitchShift` (the instruments' pitch in semitones, 2026-09-13) and
   // `anyPitch` (2026-11-07) were settings here, retired the same day the engine
   // started looking in every key and tuning by itself (ffWorker.ts). Synced

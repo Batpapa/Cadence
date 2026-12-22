@@ -2130,6 +2130,7 @@
   "sessions.setDetection": "Use set detection",
   "sessions.setDetection.hint": "Tunes played with no silence between them (under 15 s) are grouped into sets: in the analyses, the Detections tab, set cards and exports.",
   "sessions.notesInAnalysis": "Show notes in the analysis",
+  "sessions.easterEggs": "Allow easter eggs",
   "sessions.notesInAnalysis.hint": "The analysis's note shows under its title, and the tunes' and sets' notes on their cards, except in the Simple view. Otherwise they stay behind their button.",
   "sessions.clipPadding": "Margin around clips",
   "sessions.clipPadding.hint": "Seconds added before and after the tune when its clip is cut: to attach it to a card, download it or export it. Clips already cut keep their margin; an attached clip cut again because its bounds changed takes the new one.",

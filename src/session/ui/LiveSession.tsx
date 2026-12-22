@@ -17,7 +17,7 @@ import { finishingTrackerFor } from './finishingModal';
 import { TunesetDetectionCard, FeedList, feedItems, feedChains } from './TunesetDetectionCard';
 import { AnalysisViewBar } from './AnalysisViewBar';
 import { analysisView, analysisStudy, showsDetails, showsEditing, showsFocus, showsNotes } from './analysisView';
-import { notesInAnalysis } from '../detections';
+import { notesInAnalysis, easterEggsOn } from '../detections';
 import { FocusView, useFeedFocus } from './FocusView';
 import { recordOf } from '../tunesets';
 import { useAutoFollowScroll } from './domInterop';
@@ -28,7 +28,7 @@ import { showDetectionTempo } from './LiveTempo';
 import { generatedSessionName } from '../sessionNaming';
 import { setActiveLive, lastLiveDump } from './sessionStore';
 import { fmtDateTime } from '../../services/dateFormat';
-import { Snowfall, isJingleBells } from './Snowfall';
+import { TuneEffects, playingEffect } from './tuneEffects/tuneEffects';
 
 // ── Screen: live recording ───────────────────────────────────────────────────
 // Uses <DetectionCard> directly as JSX, never the detectionCard()
@@ -427,7 +427,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
       {/* No room kept for them while they say nothing (the user, 2026-12-06). */}
       {stateZoneText && <p class="text-xs text-dim mt-3 text-center">{stateZoneText}</p>}
       {abcTickerText && <p class="text-2xs font-mono text-dim/60 text-center truncate mt-1">{abcTickerText}</p>}
-      <Snowfall falling={phase === 'recording' && annotations.some(a => a.end === null && isJingleBells(a))} />
+      <TuneEffects kind={phase === 'recording' && easterEggsOn(ctx.user) ? playingEffect(annotations) : null} />
     </>
   );
 }

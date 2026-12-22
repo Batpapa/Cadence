@@ -125,6 +125,12 @@ export function notesInAnalysis(user: { modules?: Record<string, unknown> }): bo
   return analyserModuleOf(user)?.notesInAnalysis === true;
 }
 
+/** Whether the few tunes that have an animation get it — "Allow easter
+ *  eggs", on by default. Absent = on; only an explicit `false` turns them off. */
+export function easterEggsOn(user: { modules?: Record<string, unknown> }): boolean {
+  return analyserModuleOf(user)?.easterEggs !== false;
+}
+
 /** The margin of a clip until the user chooses one: clipExtract.ts's
  *  CLIP_PAD_DEFAULT_S, where the reasons for 3 s are. */
 
