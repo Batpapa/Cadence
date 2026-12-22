@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   fitSettings, sameSettings, neutralSettings, suggestedPresetName, sanitizeAudioPresets,
-  identityOf, locatePresetHolder, clipPresets,
+  identityOf, locatePresetHolder, clipPresets, skipSeconds, skipTarget,
 } from './audioPresets';
 import type { Attachment, FileAttachment } from '../types';
 
@@ -38,7 +38,7 @@ describe('what counts as a change', () => {
   it('sees any slider or the loop', () => {
     const a = neutralSettings(60);
     expect(sameSettings(a, { ...a, tempo: 99 })).toBe(false);
-    expect(sameSettings(a, { ...a, repeat: false })).toBe(false);
+    expect(sameSettings(a, { ...a, repeat: !a.repeat })).toBe(false);
   });
 });
 
@@ -135,4 +135,49 @@ describe('a clip cut from the player', () => {
     });
   });
 
+});
+
+describe('skipping', () => {
+  const k = (shiftKey: boolean, ctrlKey: boolean, altKey = false) => ({ shiftKey, ctrlKey, altKey });
+
+  it('steps 5 s, 15 with Shift, 1 with Ctrl, the fine step winning', () => {
+    expect(skipSeconds(k(false, false), false)).toBe(5);
+    expect(skipSeconds(k(true, false), false)).toBe(15);
+    expect(skipSeconds(k(false, true), false)).toBe(1);
+    expect(skipSeconds(k(true, true), false)).toBe(1);
+  });
+
+  it('takes Option for the fine step on a Mac only', () => {
+    expect(skipSeconds(k(false, false, true), true)).toBe(1);
+    expect(skipSeconds(k(true, false, true), true)).toBe(1);
+    expect(skipSeconds(k(false, false, true), false)).toBe(5);
+  });
+
+  const region = { start: 10, end: 40 };
+
+  it('goes round the region when looping', () => {
+    expect(skipTarget(20, 5, region, 60, true)).toBe(25);
+    expect(skipTarget(38, 5, region, 60, true)).toBe(13);
+    expect(skipTarget(12, -5, region, 60, true)).toBe(37);
+    expect(skipTarget(40, 5, region, 60, true)).toBe(15);
+    // a region shorter than the step: round it as many times as it takes
+    expect(skipTarget(11, 5, { start: 10, end: 13 }, 60, true)).toBe(10);
+  });
+
+  it('stops at its bounds when not looping', () => {
+    expect(skipTarget(20, 5, region, 60, false)).toBe(25);
+    expect(skipTarget(12, -5, region, 60, false)).toBe(10);
+    expect(skipTarget(38, 5, region, 60, false)).toBe(40);
+  });
+
+  it('from outside the region, is bounded only on the side it goes to, looping or not', () => {
+    for (const loop of [true, false]) {
+      expect(skipTarget(8, -5, region, 60, loop)).toBe(3);
+      expect(skipTarget(2, -5, region, 60, loop)).toBe(0);
+      expect(skipTarget(8, 5, region, 60, loop)).toBe(13);
+      expect(skipTarget(50, 5, region, 60, loop)).toBe(55);
+      expect(skipTarget(58, 5, region, 60, loop)).toBe(60);
+      expect(skipTarget(43, -5, region, 60, loop)).toBe(38);
+    }
+  });
 });

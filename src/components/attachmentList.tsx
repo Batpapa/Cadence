@@ -1097,7 +1097,7 @@ async function resolvedMemberCards(card: Card): Promise<Record<string, Card> | n
  *  What the row downloads, and what `openResolvedScore` opens. */
 async function resolvedTunesetEntry(card: Card): Promise<FileEntry | null> {
   const cards = await resolvedMemberCards(card);
-  return cards && tunesetAbcEntry(card, cards, { includeRepeats: appState.value.abcIncludeRepeats });
+  return cards && tunesetAbcEntry(card, cards);
 }
 
 /** `editAt`: opened on the editor's face at that version — a copy of
@@ -1124,7 +1124,7 @@ async function openResolvedScore(
   }
 
   const generated = isSet && card
-    ? tunesetAbcEntry(card, cards, { includeRepeats: appState.value.abcIncludeRepeats })
+    ? tunesetAbcEntry(card, cards)
     : null;
   const entry: FileEntry & { preferredIndex?: number } = generated && card
     ? { ...att, data: generated.data, mimeType: generated.mimeType, name: card.name + '.abc' }
@@ -1146,7 +1146,7 @@ async function openResolvedScore(
     // happens when the score preferences change, and re-reading the state
     // there would hand back the members with their bytes missing again.
     reloadEntry: isSet && card
-      ? () => tunesetAbcEntry(card, cards, { includeRepeats: appState.value.abcIncludeRepeats })
+      ? () => tunesetAbcEntry(card, cards)
       : undefined,
     // Its score following one of its recordings — not a set's generated
     // score for now (2026-10-31, the user).

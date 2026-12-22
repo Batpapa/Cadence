@@ -261,22 +261,6 @@ function AbcPrefs({ onApply, onSyntaxCheck }: { onApply: () => void; onSyntaxChe
         {minNoteHelp && <ExplainText>{t('fileViewer.abc.minNote.hint')}</ExplainText>}
       </div>
 
-      {/* Write a set's repeats out. The odd one out here: speed and instrument
-          describe how a score SOUNDS, this one changes what a set's fused
-          score CONTAINS. It sits here anyway because this is where a reader of
-          that score is when the question occurs to them — and because a fused
-          score is rebuilt on every read, so the change is visible the next time
-          one is opened, with nothing stored to migrate. Re-primes like the
-          instrument, and for a stronger reason: this one changes the NOTATION.
-          The viewer re-reads its source on apply — see
-          PreviewModalOpts.reloadEntry. */}
-      <PrefRow label={<Label labelKey="fileViewer.abc.prefs.includeRepeats" />}>
-        <Checkbox
-          checked={user.abcIncludeRepeats === true}
-          onChange={(on) => void mutate(st => { if (on) st.abcIncludeRepeats = true; else delete st.abcIncludeRepeats; }).then(() => onApply())}
-        />
-      </PrefRow>
-
       {/* A tapped note, heard. Saved only: it is read at each tap, so the score
           on screen follows it without being re-primed. */}
       <PrefRow label={<Label labelKey="fileViewer.abc.prefs.tapPlaysNote" />}>

@@ -195,9 +195,10 @@ function blockForTune(tune: Card): AbcBlock | null {
   return parseAbcBlock(blocks[index]!);
 }
 
-/** How many passes a set plays a tune. Absent means once; the ceiling is there
- *  because the notation is written out in full for each pass, so an absurd
- *  number would produce an unusable score rather than an error. */
+/** How many passes a set plays a tune. Absent means once. The ceiling dates
+ *  from when the notation was written out in full for each pass (until
+ *  2026-12-22, see fuseBlocks); it stays because nobody plays a tune more
+ *  than that in a set, and a stored count above it is read as it. */
 export const MAX_REPEAT = 8;
 
 export function clampRepeat(repeat: number | undefined): number {
@@ -238,23 +239,12 @@ function safeLabel(text: string): string {
  *  them), so a fused set plays each tune at its own tempo, continuously, under
  *  a single cursor. `[K:]` and `[M:]` are honoured the same way.
  *
- *  The one thing that cannot be carried inline is `T:` — abcjs has no `[T:]` —
- *  so each tune is labelled with a part marker `[P:]` instead, which is the
- *  standard way to name a section and is what makes the result readable.
+ *  Each tune is a PART of that tune, and how many times it goes round is said
+ *  by the header's play order, not by writing it out (2026-12-22, the user:
+ *  the generated ABC has to stay readable outside Cadence). See fuseBlocks.
  *
  *  Returns null when the set has nothing at all to show. */
-/** How a set's fused score is written out, beyond the set itself.
- *
- *  `includeRepeats` defaults to FALSE, which is not the same as saying the
- *  repeats do not exist: they stay on each tune, they still show as ×N in the
- *  card view, they are simply not spelled out in the notation. A set of three
- *  tunes played three times each is nine written-out tunes to read through,
- *  and most people want the shape of the set, not the performance of it. */
-export interface TunesetAbcOptions {
-  includeRepeats?: boolean;
-}
-
-export function buildTunesetAbc(set: Card, cards: Record<string, Card>, opts?: TunesetAbcOptions): string | null {
+export function buildTunesetAbc(set: Card, cards: Record<string, Card>): string | null {
   const refs: CardRef[] = set.tunes ?? [];
   if (refs.length === 0) return null;
 
@@ -270,7 +260,7 @@ export function buildTunesetAbc(set: Card, cards: Record<string, Card>, opts?: T
       repeat: clampRepeat(ref.repeat),
     };
   });
-  return fuseBlocks(set.name, members, opts);
+  return fuseBlocks(set.name, members);
 }
 
 /** A set heard in an analysis, fused from the versions that were PLAYED: each
@@ -286,52 +276,76 @@ export function buildHeardSetAbc(title: string, tunes: Array<{ label: string; ab
   }));
 }
 
+/** The names a part can have in a play order: ABC 2.1 §3.1.9 writes them as
+ *  capital letters, and abc2midi reads nothing else (the first character of a
+ *  body `P:`, A to Z). So a set says how its tunes go round for at most 26. */
+const PART_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/** A set's tunes as the parts of one tune, played in the header's order:
+ *
+ *    P: A3B3C        each tune a part, each part as many times as it goes round
+ *    ...
+ *    K: Edor
+ *    P:A             where the first tune starts
+ *    T:Cooley's      its name (§3.1.2: "the T: field can also be used within a
+ *    <music>          tune to name parts of a tune")
+ *    P:B
+ *    T:The Wise Maid
+ *    [K:D]           a signature that changes, restated where it changes
+ *    <music>
+ *
+ *  Standard ABC: abc2midi plays it as written, and another program prints the
+ *  order, each part's letter and its name. Cadence's abcjs plays it too (its
+ *  patch, data/play-order.js), and prints it as it is read: each tune under its
+ *  name, "×3" at the end of a tune played three times, no letters, no order.
+ *
+ *  Each part goes round its own repeats, and starts in the key, metre and tempo
+ *  written where it starts, so a tune played again after itself needs nothing
+ *  restated. Past 26 tunes there are no more letters: each tune is then played
+ *  once, labelled by its name as a `[P:]` with no order. */
 function fuseBlocks(
   title: string,
   members: Array<{ label: string; block: AbcBlock | null; repeat: number }>,
-  opts?: TunesetAbcOptions,
 ): string | null {
   const first = members.find(m => m.block)?.block;
   if (!first) return null;
+  const ordered = members.length <= PART_LETTERS.length;
 
   // What the staff is already carrying, seeded from the header below so only
   // genuine changes are restated — a redundant signature on every tune would
   // clutter the score for nothing.
   let curMeter = first.meter, curKey = first.key, curTempo = tempoOf(first);
 
+  const order: string[] = [];
   const parts: string[] = [];
-  for (const { label, block, repeat: stored } of members) {
-    // One pass unless asked otherwise. Everything below reads `repeat`, so the
-    // choice is made once here rather than at each of its three uses.
-    const repeat = opts?.includeRepeats ? stored : 1;
+  members.forEach(({ label, block, repeat }, i) => {
+    const letter = PART_LETTERS[i]!;
+    const lines: string[] = ordered ? [`P:${letter}`, `T:${label}`] : [];
+    const inline: string[] = ordered ? [] : [`[P:${label}]`];
     if (!block) {
       // A tune with no score keeps its PLACE: a labelled bar of silence, said
       // in words above the staff. Dropping it would silently shorten the set,
-      // and a reader would have no way to know a tune was missing.
-      parts.push(`[P:${label}] "^${safeLabel(NO_SCORE_LABEL)}" Z4 |`);
-      continue;
+      // and a reader would have no way to know a tune was missing. Once: the
+      // same silence again says nothing more.
+      lines.push(`${inline.map(f => f + ' ').join('')}"^${safeLabel(NO_SCORE_LABEL)}" Z4 |`);
+      order.push(letter);
+      parts.push(lines.join('\n'));
+      return;
     }
-    // The music is WRITTEN OUT once per pass. abcjs offers no way to say "play
-    // this N times": `:|` means exactly twice, and a `P:` play order is parsed
-    // into metaText and only ever printed — no code under synth/ reads it. So a
-    // set that repeats has to be spelled out to be heard, and the score grows
-    // accordingly. That trade was made deliberately.
-    for (let pass = 1; pass <= repeat; pass++) {
-      // Only the first pass restates a changed signature; the rest inherit it.
-      const inline: string[] = [`[P:${label}${repeat > 1 ? ` ${pass}/${repeat}` : ''}]`];
-      if (pass === 1) {
-        if (block.meter && block.meter !== curMeter) { inline.push(`[M:${block.meter}]`); curMeter = block.meter; }
-        if (block.key && block.key !== curKey) { inline.push(`[K:${block.key}]`); curKey = block.key; }
-        const tempo = tempoOf(block);
-        if (tempo && tempo !== curTempo) { inline.push(`[Q:${tempo}]`); curTempo = tempo; }
-      }
-      parts.push(`${inline.join(' ')}\n${block.music}`);
-    }
-  }
+    if (block.meter && block.meter !== curMeter) { inline.push(`[M:${block.meter}]`); curMeter = block.meter; }
+    if (block.key && block.key !== curKey) { inline.push(`[K:${block.key}]`); curKey = block.key; }
+    const tempo = tempoOf(block);
+    if (tempo && tempo !== curTempo) { inline.push(`[Q:${tempo}]`); curTempo = tempo; }
+    if (inline.length > 0) lines.push(inline.join(' '));
+    lines.push(partFieldsAsText(block.music));
+    order.push(repeat > 1 ? `${letter}${repeat}` : letter);
+    parts.push(lines.join('\n'));
+  });
 
   const header = [
     'X: 1',
     `T: ${title}`,
+    ordered ? `P: ${order.join('')}` : null,
     first.meter ? `M: ${first.meter}` : null,
     `L: ${first.unitLength || '1/8'}`,
     tempoOf(first) ? `Q: ${tempoOf(first)}` : null,
@@ -339,6 +353,45 @@ function fuseBlocks(
   ].filter(Boolean).join('\n');
 
   return `${header}\n${parts.join('\n')}\n`;
+}
+
+/** A tune's own `P:` fields, turned into text above the staff where they were.
+ *
+ *  In a set, each tune is a part of the play order: a `P:` left inside one
+ *  would be one more part to it — abc2midi stops the tune there and goes on to
+ *  the next part of the order, and Cadence's abcjs does the same. 76 of
+ *  TheSession's 56 009 settings have one ("P: Part A", "P: take 1", "[P:B]").
+ *  As text, its name still shows.
+ *
+ *  An annotation has to come before a note or a bar line: written before an
+ *  inline field (`"^A" [K:D]`) abcjs fails to read the line. So it goes after
+ *  the inline fields that follow the `P:`, and a `P:` on its own line is held
+ *  until the next line of music. Lines are read as the incipit reads them
+ *  (fieldAwareLines, FIELD_LINE): a `|:P:A` is a field too. */
+function partFieldsAsText(music: string): string {
+  const annotation = (text: string) => {
+    const clean = safeLabel(text.trim());
+    return clean ? `"^${clean}" ` : '';
+  };
+  const out: string[] = [];
+  let pending = '';
+  for (const raw of fieldAwareLines(music)) {
+    // Without its \r (TheSession's lines end in \r\n), which `.` does not match.
+    const field = FIELD_LINE.exec(raw.replace(/\r$/, ''));
+    if (field && field[1] === 'P') {
+      pending += annotation(field[2]!);
+      continue;
+    }
+    let line = raw.replace(/\[P:([^\]]*)\]((?:\s*\[[A-Za-z]:[^\]]*\])*)\s*/g,
+      (_m, text: string, fields: string) => `${fields.trim()}${fields.trim() ? ' ' : ''}${annotation(text)}`);
+    if (pending && line.trim() && !field && !/^\s*%/.test(line)) {
+      const lead = /^(?:\s*\[[A-Za-z]:[^\]]*\])*\s*/.exec(line)![0];
+      line = `${lead}${lead && !/\s$/.test(lead) ? ' ' : ''}${pending}${line.slice(lead.length)}`;
+      pending = '';
+    }
+    out.push(line);
+  }
+  return out.join('\n');
 }
 
 // ── Incipits ─────────────────────────────────────────────────────────────────
@@ -596,8 +649,8 @@ export function tunesetAbcFileName(setName: string): string {
   return `${sanitizeFileBase(setName) || 'set'}.abc`;
 }
 
-export function tunesetAbcEntry(set: Card, cards: Record<string, Card>, opts?: TunesetAbcOptions): FileEntry | null {
-  const abc = buildTunesetAbc(set, cards, opts);
+export function tunesetAbcEntry(set: Card, cards: Record<string, Card>): FileEntry | null {
+  const abc = buildTunesetAbc(set, cards);
   return abc === null ? null : {
     name: TUNESET_ABC_NAME,
     mimeType: 'text/vnd.abc',

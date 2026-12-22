@@ -363,9 +363,10 @@ export interface User {
    *  reader). Synced, not per device (the author's call, 2026-10-29): someone
    *  who knows what the icons mean knows it on every device. */
   navLabels?: boolean;
-  /** Write a set's repeats out in its fused score. Absent = no, which is the
-   *  default: the counts still live on each tune and still show as ×N in the
-   *  card view, they are only spelled out in the notation when this is on. */
+  /** NO LONGER READ since 2026-12-22. It wrote a set's repeats out in its
+   *  fused score; the score now says them in a play order (abcService
+   *  fuseBlocks), and the setting is gone. Kept in the type because it is
+   *  stored, synced, and may still be written by a device on an older bundle. */
   abcIncludeRepeats?: boolean;
   /** Which face a score opens on, in the viewer and in an incipit alike.
    *  Absent = 'sheet' — see `abcOpenMode` in abcService, the single reader.

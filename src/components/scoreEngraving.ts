@@ -72,8 +72,9 @@ export function engraveOptions(s: EngraveSettings): Record<string, unknown> {
       // vertical budget on a phone, spent saying nothing new.
       //
       // `partsfont` is deliberately LEFT ALONE: a set's fused score names its
-      // tunes with `[P:]` markers, and those are the only labels in this
-      // notation that carry information the reader needs.
+      // tunes as parts (a `P:` and a `T:` each, which the patched abcjs prints
+      // as one part label: abcService fuseBlocks), and those are the only
+      // labels in this notation that carry information the reader needs.
       titlefont: 'Verdana 0',
       subtitlefont: 'Verdana 0',
       composerfont: 'Verdana 0',

@@ -273,7 +273,11 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
       const s = await samples.promise;
       return { ...(await engine.loadSamples([s.pcm], s.rate, WAVE_BARS)), origin: s.from };
     },
-    autoplay: true,
+    // No autoplay since 2026-12-21 (the user: it got in the way more than
+    // it helped): Space or Play starts it.
+    // Looping, unlike a card's audio (2026-12-22, the user): the tune under
+    // its score, as the score viewer's synth loops.
+    loop: true,
     ...(target.kind === 'passage' && target.home ? { home: firstRegion() } : {}),
   }), []);
 

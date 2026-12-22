@@ -24,29 +24,77 @@ index 0406642..4a49440 100644
  	};
  };
 diff --git a/node_modules/abcjs/src/data/abc_tune.js b/node_modules/abcjs/src/data/abc_tune.js
-index 4e830f0..aadb3af 100644
+index 4e830f0..60e0afa 100644
 --- a/node_modules/abcjs/src/data/abc_tune.js
 +++ b/node_modules/abcjs/src/data/abc_tune.js
-@@ -4,6 +4,7 @@ var parseCommon = require('../parse/abc_common');
+@@ -4,6 +4,8 @@ var parseCommon = require('../parse/abc_common');
  var spacing = require('../write/helpers/spacing');
  var sequence = require('../synth/abc_midi_sequencer');
  var flatten = require('../synth/abc_midi_flattener');
 +var Repeats = require('../synth/repeats'); // [Cadence patch] see repairedBarTypes
++var PlayOrder = require('./play-order'); // [Cadence patch] see playOrderSpans
  var delineTune = require("./deline-tune");
  
  /**
-@@ -452,7 +453,10 @@ var Tune = function() {
- 			var voiceTimeMilliseconds = Math.round(voiceTime * 1000);
+@@ -24,6 +26,7 @@ var Tune = function() {
+ 		this.lineNum = 0;
+ 		this.runningFonts = {};
+ 		delete this.visualTranspose;
++		delete this.playOrder; // [Cadence patch] data/play-order.js
+ 	};
+ 	this.reset();
+ 
+@@ -447,15 +450,43 @@ var Tune = function() {
+ 		var nextIsBar = true;
+ 		var voices = this.makeVoicesArray();
+ 		var maxVoiceTimeMilliseconds = 0;
+-		for (var v = 0; v < voices.length; v++) {
+-			var voiceTime = time;
+-			var voiceTimeMilliseconds = Math.round(voiceTime * 1000);
++		// [Cadence patch] Each voice is walked in one go, or with a play order in the header
++		// (data/play-order.js) part by part in that order, each part going round its own repeats —
++		// as the sound plays it (synth/repeats.js resolvePlayOrder).
++		var walks = [];
++		for (var wv = 0; wv < voices.length; wv++) {
++			var spans = playOrderSpans(this.playOrder, voices[wv]);
++			for (var ws = 0; ws < spans.length; ws++)
++				walks.push({ voice: wv, start: spans[ws].start, end: spans[ws].end, part: spans[ws].part, first: ws === 0, last: ws === spans.length - 1 });
++		}
++		for (var w = 0; w < walks.length; w++) {
++			var v = walks[w].voice;
++			if (walks[w].first) {
++				var voiceTime = time;
++				var voiceTimeMilliseconds = Math.round(voiceTime * 1000);
++				var bpm = startingBpm;
++				timeDivider = this.getBeatLength() * bpm / 60;
++			}
  			var startingRepeatElem = 0;
  			var endingRepeatElem = -1;
+-			var elements = voices[v];
+-			var bpm = startingBpm;
+-			timeDivider = this.getBeatLength() * bpm / 60;
 +			var repeatOpen = true; // [Cadence patch] see below
 +			var endingsChain = false; // [Cadence patch] going round a repeat's 2nd, 3rd... ending
- 			var elements = voices[v];
++			var elements = voices[v].slice(walks[w].start, walks[w].end); // [Cadence patch] see walks
 +			var repaired = repairedBarTypes(elements); // [Cadence patch]
- 			var bpm = startingBpm;
- 			timeDivider = this.getBeatLength() * bpm / 60;
  			var tempoDone = -1;
-@@ -473,10 +477,39 @@ var Tune = function() {
++			// [Cadence patch] A part played out of its written place starts at the tempo written there,
++			// not at the one the part played before it left.
++			if (walks[w].part && elements.length > 0) {
++				var partTempo = tempoAtMeasure(this.tempoLocations, elements[0].measureNumber);
++				if (partTempo) {
++					bpm = partTempo.bpm;
++					timeDivider = warp * this.getBeatLength() * bpm / 60;
++					tempoDone = partTempo.measure;
++				} else {
++					bpm = startingBpm;
++					timeDivider = this.getBeatLength() * bpm / 60;
++				}
++			}
+ 			for (var elem = 0; elem < elements.length; elem++) {
+ 				var thisMeasure = elements[elem].measureNumber;
+ 				if (tempoDone !== thisMeasure && this.tempoLocations[thisMeasure]) {
+@@ -473,10 +504,39 @@ var Tune = function() {
  					lastHash = "event" + voiceTimeMilliseconds;
  				voiceTimeMilliseconds = Math.round(voiceTime * 1000);
  				if (element.type === 'bar') {
@@ -88,7 +136,7 @@ index 4e830f0..aadb3af 100644
  					if (endRepeat) {
  						// Force the end of the previous note to the position of the measure - the cursor won't go past the end repeat
  						if (elem > 0) {
-@@ -505,14 +538,38 @@ var Tune = function() {
+@@ -505,15 +565,40 @@ var Tune = function() {
  						if (eventHash["event" + lastVoiceTimeMilliseconds]) // This won't exist if it is the beginning of the next line. That's ok because we will just count the end of the last line as the end.
  							eventHash["event" + lastVoiceTimeMilliseconds].endX = elements[endingRepeatElem].elem.x;
  						nextIsBar = true;
@@ -108,6 +156,7 @@ index 4e830f0..aadb3af 100644
  						startingRepeatElem = elem;
  				}
  			}
+-			maxVoiceTimeMilliseconds = Math.max(maxVoiceTimeMilliseconds, voiceTimeMilliseconds)
 +			// [Cadence patch] A repaired |: whose section goes to the end of a voice that has no bar
 +			// line there: gone round again as if a :| followed the last element.
 +			if (repaired.virtualEnd) {
@@ -127,13 +176,66 @@ index 4e830f0..aadb3af 100644
 +					voiceTimeMilliseconds = Math.round(voiceTime * 1000);
 +				}
 +			}
- 			maxVoiceTimeMilliseconds = Math.max(maxVoiceTimeMilliseconds, voiceTimeMilliseconds)
++			if (walks[w].last)
++				maxVoiceTimeMilliseconds = Math.max(maxVoiceTimeMilliseconds, voiceTimeMilliseconds)
  		}
  		// now we have all the events, but if there are multiple voices then there may be events out of order or duplicated, so normalize it.
-@@ -532,6 +589,69 @@ var Tune = function() {
+ 		timingEvents = makeSortedArray(eventHash);
+@@ -532,6 +617,120 @@ var Tune = function() {
  		}
  	};
  
++	// [Cadence patch] The stretches of a voice's elements to walk in turn (setupEvents): the whole
++	// voice, or with a play order what comes before the first part, then each part of the order —
++	// from its part element (its last one, if written twice) to the next part written. The rule of
++	// synth/repeats.js resolvePlayOrder. part: a stretch played as a part of the order.
++	function playOrderSpans(order, elements) {
++		var whole = [{ start: 0, end: elements.length, part: false }];
++		if (!order)
++			return whole;
++		var starts = {};
++		var cuts = [];
++		for (var i = 0; i < elements.length; i++) {
++			var abcelem = elements[i].elem.abcelem;
++			if (!abcelem || abcelem.el_type !== 'part')
++				continue;
++			var label = PlayOrder.partLabel(abcelem.title);
++			if (!label)
++				continue;
++			cuts.push(i);
++			if (order.indexOf(label) >= 0)
++				starts[label] = i;
++		}
++		if (Object.keys(starts).length === 0)
++			return whole;
++		var spans = [{ start: 0, end: cuts[0], part: false }];
++		for (var o = 0; o < order.length; o++) {
++			var start = starts[order[o]];
++			if (start === undefined)
++				continue;
++			var end = elements.length;
++			for (var c = 0; c < cuts.length; c++) {
++				if (cuts[c] > start) {
++					end = cuts[c];
++					break;
++				}
++			}
++			spans.push({ start: start, end: end, part: true });
++		}
++		return spans;
++	}
++
++	// [Cadence patch] The last tempo written at or before a measure: {bpm, measure}, or null for the
++	// tune's own.
++	function tempoAtMeasure(tempoLocations, measure) {
++		var found = null;
++		for (var m in tempoLocations) {
++			if (tempoLocations.hasOwnProperty(m) && +m <= measure && (!found || +m > found.measure))
++				found = { bpm: tempoLocations[m], measure: +m };
++		}
++		return found;
++	}
++
 +	// [Cadence patch] The bar types the cursor goes round the repeats with: an unclosed |:
 +	// repaired as the sound repairs it (synth/repeats.js repairOpenRepeats, the same function on
 +	// the same bars), so that they go round the same way. types: element index -> the bar type it
@@ -201,10 +303,10 @@ index 4e830f0..aadb3af 100644
  		while (index < elements.length && elements[index].left === null)
  			index++;
 diff --git a/node_modules/abcjs/src/data/deline-tune.js b/node_modules/abcjs/src/data/deline-tune.js
-index 12994dc..7dd4d71 100644
+index 12994dc..85dc3ea 100644
 --- a/node_modules/abcjs/src/data/deline-tune.js
 +++ b/node_modules/abcjs/src/data/deline-tune.js
-@@ -20,13 +20,15 @@ function delineTune(inputLines, options) {
+@@ -20,16 +20,26 @@ function delineTune(inputLines, options) {
  					var inputStaff = inputLine.staff[s];
  					var outputStaff = outputLine.staff[s];
  					if (inputStaff) {
@@ -222,7 +324,18 @@ index 12994dc..7dd4d71 100644
  							addKeyToVoices(inputStaff.key, inputStaff.voices);
  							currentKey[s] = inputStaff.key;
  							delete inputStaff.key;
-@@ -69,12 +71,14 @@ function delineTune(inputLines, options) {
++						} else if (!keyNameEqual(inputStaff.key, currentKey[s]) || (inputStaff.key && inputStaff.key.written)) {
++							// Cadence patch: a new key with the same signature (D to B minor),
++							// or the same key written again (tune-builder.js), draws no
++							// signature, but its name is written under the stave
++							// (abstract-engraver.js, addKeyLabel). Kept, marked.
++							addKeyToVoices(inputStaff.key, inputStaff.voices, true);
++							currentKey[s] = inputStaff.key;
++							delete inputStaff.key;
+ 						}
+ 						if (inputStaff.title)
+ 							outputStaff.abbrevTitle = inputStaff.title;
+@@ -69,12 +79,14 @@ function delineTune(inputLines, options) {
  							if (inputVoice)
  								outputStaff.voices[v] = outputVoice.concat(inputVoice)
  						}
@@ -239,7 +352,7 @@ index 12994dc..7dd4d71 100644
  					currentClef[ii] = inputLine.staff[ii].clef;
  				}
  				// copy this because we are going to change it and we don't want to change the original.
-@@ -124,6 +128,7 @@ function replacer(key, value) {
+@@ -124,6 +136,7 @@ function replacer(key, value) {
  }
  
  function addMeterToVoices(meter, voices) {
@@ -247,15 +360,19 @@ index 12994dc..7dd4d71 100644
  	meter.el_type = "meter";
  	meter.startChar = -1;
  	meter.endChar = -1;
-@@ -133,6 +138,7 @@ function addMeterToVoices(meter, voices) {
+@@ -132,7 +145,10 @@ function addMeterToVoices(meter, voices) {
+ 	}
  }
  
- function addKeyToVoices(key, voices) {
+-function addKeyToVoices(key, voices) {
++function addKeyToVoices(key, voices, sameSignature) {
 +	key = Object.assign({}, key); // Cadence patch: never mark the staff's own object
++	if (sameSignature)
++		key.sameSignature = true; // Cadence patch: see delineTune
  	key.el_type = "key";
  	key.startChar = -1;
  	key.endChar = -1;
-@@ -160,6 +166,43 @@ function addFontToVoices(font, voices, type) {
+@@ -160,6 +176,50 @@ function addFontToVoices(font, voices, type) {
  	}
  }
  
@@ -273,6 +390,13 @@ index 12994dc..7dd4d71 100644
 +	if (!input)
 +		return true; // the default is whatever the old output is.
 +	return keySignature(input) === keySignature(output);
++}
++
++// Cadence patch. The key as named: D major and B minor share a signature.
++function keyNameEqual(input, output) {
++	if (!input || !output)
++		return true;
++	return input.root === output.root && (input.acc || '') === (output.acc || '') && (input.mode || '') === (output.mode || '');
 +}
 +
 +// Cadence patch. A meter as drawn, whether a line's own or written inline.
@@ -299,8 +423,326 @@ index 12994dc..7dd4d71 100644
  function objEqual(input, output) {
  	if (!input)
  		return true; // the default is whatever the old output is.
+diff --git a/node_modules/abcjs/src/data/play-order.js b/node_modules/abcjs/src/data/play-order.js
+new file mode 100644
+index 0000000..0735619
+--- /dev/null
++++ b/node_modules/abcjs/src/data/play-order.js
+@@ -0,0 +1,222 @@
++// [Cadence patch] The play order of a tune's header P: field, which abcjs only printed.
++//
++// ABC 2.1 §3.1.9: "The P: field can be used in the tune header to state the order in which the
++// tune parts are played" — P:A3B3 is A A A B B B, P:(AB)3 is A B A B A B, nested brackets and dots
++// for legibility allowed. In the body, a P: marks where a part starts. Read here exactly as abc2midi
++// reads it (store.c read_spec and event_part), so that a file plays the same in both:
++//  - the order is made of capital letters, digits, brackets, dots and spaces (and + or -, ignored);
++//    any other character and it is no order at all;
++//  - a body P: is the part named by its first character, when that is a capital letter ("P: Part A"
++//    is part P); any other P: is only text;
++//  - a part runs to the next part written;
++//  - a part of the order that is never written is skipped, and a part written but not in the
++//    order is not played;
++//  - a part written twice starts at its last place.
++// An order of a single part is the name of the first part, not an order (abc2midi: headerpartlabel).
++//
++// The sound (synth/abc_midi_sequencer.js, synth/repeats.js resolvePlayOrder) and the cursor
++// (abc_tune.js setupEvents) both play: what comes before the first part, then each part of the order
++// in turn, each with its own repeats — a :| goes back no further than the start of its part.
++//
++// What is drawn: the standard prints the order above the tune and each part's letter. When the order
++// only says how many times each part goes round, in the order they are written (P:A3B3C), that is
++// shown where it is read instead: the letters and the order are not printed, a "×3" goes at the end
++// of each part played more than once, and a T: right before or after a part's P: (§3.1.2, "the T:
++// field can also be used within a tune to name parts of a tune") is printed where the letter was,
++// as a part label. Any other order is printed as abcjs prints it, letters included: they are what
++// it refers to.
++
++function textOf(value) {
++	if (typeof value === 'string')
++		return value;
++	if (Array.isArray(value))
++		return value.map(function (piece) { return typeof piece === 'string' ? piece : (piece && piece.text) || ''; }).join('');
++	return '';
++}
++
++function isCapital(c) {
++	return c >= 'A' && c <= 'Z';
++}
++
++function isDigit(c) {
++	return c >= '0' && c <= '9';
++}
++
++// read_spec: the order as a list of part letters, or null.
++function parseOrder(spec) {
++	var parts = [];
++	var stack = [];
++	var last = null;
++	var i = 0;
++	function readNumber() {
++		var n = 0;
++		while (i < spec.length && isDigit(spec[i]))
++			n = n * 10 + (spec.charCodeAt(i++) - 48);
++		return n;
++	}
++	while (i < spec.length) {
++		var c = spec[i];
++		if (!(isCapital(c) || isDigit(c) || '(.)+- '.indexOf(c) >= 0))
++			return null;
++		if (c === '.' || c === ' ') {
++			i++;
++			continue;
++		}
++		if (spec[i] === '+' || spec[i] === '-')
++			i++;
++		if (i < spec.length && isCapital(spec[i])) {
++			last = spec[i++];
++			parts.push(last);
++		}
++		if (i < spec.length && spec[i] === '(') {
++			if (stack.length < 10)
++				stack.push(parts.length);
++			i++;
++		}
++		if (i < spec.length && spec[i] === ')') {
++			i++;
++			var start = stack.length ? stack.pop() : -1;
++			var times = i < spec.length && isDigit(spec[i]) ? readNumber() : 1;
++			if (start >= 0) {
++				var seg = parts.slice(start);
++				for (var t = 1; t < times; t++)
++					parts.push.apply(parts, seg);
++			}
++		}
++		if (i < spec.length && isDigit(spec[i])) {
++			var count = readNumber();
++			if (last !== null) {
++				for (var r = 1; r < count; r++)
++					parts.push(last);
++			}
++		}
++	}
++	return parts;
++}
++
++// event_part: the part a body P: starts, or null.
++function partLabel(title) {
++	var c = textOf(title).replace(/^\s+/, '')[0];
++	return c && isCapital(c) ? c : null;
++}
++
++// Each part element of the tune, in written order, with where it is.
++function writtenParts(lines) {
++	var found = [];
++	for (var l = 0; l < lines.length; l++) {
++		var staffs = lines[l].staff;
++		if (!staffs)
++			continue;
++		for (var s = 0; s < staffs.length; s++) {
++			var voices = staffs[s].voices || [];
++			for (var v = 0; v < voices.length; v++) {
++				for (var e = 0; e < voices[v].length; e++) {
++					var el = voices[v][e];
++					if (el.el_type === 'part')
++						found.push({ elem: el, label: partLabel(el.title), line: l, staff: s, voice: v, index: e });
++				}
++			}
++		}
++	}
++	return found;
++}
++
++// Consecutive runs of the same part: A A A B B C -> [{label: A, count: 3}, {B, 2}, {C, 1}].
++function runsOf(order) {
++	var runs = [];
++	for (var i = 0; i < order.length; i++) {
++		if (runs.length && runs[runs.length - 1].label === order[i])
++			runs[runs.length - 1].count++;
++		else
++			runs.push({ label: order[i], count: 1 });
++	}
++	return runs;
++}
++
++// The last bar line of a part, else its last note: where its "×N" goes.
++function partEnd(lines, part) {
++	var lastBar = null;
++	var lastNote = null;
++	for (var l = part.line; l < lines.length; l++) {
++		var staffs = lines[l].staff;
++		if (!staffs || !staffs[part.staff] || !staffs[part.staff].voices)
++			continue;
++		var voice = staffs[part.staff].voices[part.voice] || [];
++		for (var e = l === part.line ? part.index + 1 : 0; e < voice.length; e++) {
++			var el = voice[e];
++			if (el.el_type === 'part')
++				return lastBar || lastNote;
++			if (el.el_type === 'bar')
++				lastBar = el;
++			else if (el.el_type === 'note' && !(el.rest && el.rest.type === 'spacer')) {
++				lastNote = el;
++				lastBar = null;
++			}
++		}
++	}
++	return lastBar || lastNote;
++}
++
++// Is the part element the first thing of its line's music, so that a T: line just before it names it?
++function opensLine(lines, part) {
++	var voice = lines[part.line].staff[part.staff].voices[part.voice];
++	for (var e = 0; e < part.index; e++) {
++		if (voice[e].el_type === 'note' || voice[e].el_type === 'bar')
++			return false;
++	}
++	return true;
++}
++
++// Called once a tune is parsed (tune-builder.js cleanUp). Sets tune.playOrder, the list of part
++// letters to play, when the header gives an order that the written parts follow.
++function prepare(tune) {
++	delete tune.playOrder;
++	var order = parseOrder(textOf(tune.metaText.partOrder));
++	if (!order || order.length < 2)
++		return;
++	var written = writtenParts(tune.lines);
++	var used = written.filter(function (p) { return p.label && order.indexOf(p.label) >= 0; });
++	if (used.length === 0)
++		return;
++	tune.playOrder = order;
++
++	// Shown as it is read only when the order is each written part in turn, each once, some of
++	// them several times over.
++	var runs = runsOf(order);
++	var labelled = written.filter(function (p) { return p.label; });
++	if (runs.length !== labelled.length)
++		return;
++	for (var r = 0; r < runs.length; r++) {
++		if (runs[r].label !== labelled[r].label)
++			return;
++	}
++
++	if (tune.metaTextInfo.partOrder)
++		tune.metaTextInfo.partOrder.hidden = true; // top-text.js
++	var namesUsed = [];
++	for (var p = 0; p < labelled.length; p++) {
++		var part = labelled[p];
++		part.elem.suppress = true; // abstract-engraver.js: the letter is not printed
++		var before = tune.lines[part.line - 1];
++		if (before && before.subtitle && before.subtitle.inBody && opensLine(tune.lines, part)) {
++			part.elem.displayTitle = textOf(before.subtitle.text);
++			namesUsed.push(before);
++		}
++		if (runs[p].count > 1) {
++			var end = partEnd(tune.lines, part);
++			if (end && end.el_type === 'bar')
++				end.partRepeat = runs[p].count; // abstract-engraver.js createBarLine
++			else if (end)
++				(end.chord = end.chord || []).push({ name: '\u00d7' + runs[p].count, position: 'above' });
++		}
++	}
++	// The names now printed as part labels are not printed a second time as subtitles.
++	if (namesUsed.length)
++		tune.lines = tune.lines.filter(function (line) { return namesUsed.indexOf(line) < 0; });
++}
++
++module.exports = {
++	prepare: prepare,
++	parseOrder: parseOrder,
++	partLabel: partLabel
++};
+diff --git a/node_modules/abcjs/src/parse/abc_parse.js b/node_modules/abcjs/src/parse/abc_parse.js
+index a6f4c90..7460349 100644
+--- a/node_modules/abcjs/src/parse/abc_parse.js
++++ b/node_modules/abcjs/src/parse/abc_parse.js
+@@ -56,6 +56,8 @@ var Parse = function() {
+ 			t.visualTranspose = tune.visualTranspose;
+ 		if (tune.chordGrid)
+ 			t.chordGrid = tune.chordGrid
++		if (tune.playOrder)
++			t.playOrder = tune.playOrder // [Cadence patch] data/play-order.js
+ 		return t;
+ 	};
+ 
+diff --git a/node_modules/abcjs/src/parse/abc_parse_header.js b/node_modules/abcjs/src/parse/abc_parse_header.js
+index 3228a60..ce002a4 100644
+--- a/node_modules/abcjs/src/parse/abc_parse_header.js
++++ b/node_modules/abcjs/src/parse/abc_parse_header.js
+@@ -13,7 +13,8 @@ var ParseHeader = function(tokenizer, warn, multilineVars, tune, tuneBuilder) {
+ 
+ 	this.setTitle = function(title, origSize) {
+ 		if (multilineVars.hasMainTitle)
+-			tuneBuilder.addSubtitle(title, { startChar: multilineVars.iChar, endChar: multilineVars.iChar+origSize+2});	// display secondary title
++			// [Cadence patch] inBody: a T: of the tune body, which can name the part it opens (data/play-order.js)
++			tuneBuilder.addSubtitle(title, { startChar: multilineVars.iChar, endChar: multilineVars.iChar+origSize+2, inBody: !multilineVars.is_in_header});	// display secondary title
+ 		else
+ 		{
+ 			tuneBuilder.addMetaText("title", title, { startChar: multilineVars.iChar, endChar: multilineVars.iChar+origSize+2});
+diff --git a/node_modules/abcjs/src/parse/tune-builder.js b/node_modules/abcjs/src/parse/tune-builder.js
+index 8c188eb..04fc4af 100644
+--- a/node_modules/abcjs/src/parse/tune-builder.js
++++ b/node_modules/abcjs/src/parse/tune-builder.js
+@@ -1,4 +1,5 @@
+ var parseKeyVoice = require('../parse/abc_parse_key_voice');
++var PlayOrder = require('../data/play-order'); // [Cadence patch]
+ //var parseCommon = require('../parse/abc_common');
+ //var parseDirective = require('./abc_parse_directive');
+ 
+@@ -156,6 +157,8 @@ var TuneBuilder = function (tune) {
+ 		delete tune.potentialEndBeam;
+ 		delete tune.vskipPending;
+ 
++		PlayOrder.prepare(tune); // [Cadence patch] the header's P: order, see data/play-order.js
++
+ 		return currSlur;
+ 	};
+ 
+@@ -239,6 +242,10 @@ var TuneBuilder = function (tune) {
+ 		// We only ever want implied naturals the first time.
+ 		var impliedNaturals;
+ 		if (type === 'key') {
++			// Cadence patch: a key written in the tune's body, the same as the one
++			// before or not: its name is written under the stave (abstract-engraver.js,
++			// addKeyLabel). fixKey's copy: the lines after it do not carry the mark.
++			hashParams2.written = true;
+ 			impliedNaturals = hashParams2.impliedNaturals;
+ 			delete hashParams2.impliedNaturals;
+ 			delete hashParams2.explicitAccidentals;
+@@ -296,7 +303,10 @@ var TuneBuilder = function (tune) {
+ 	};
+ 
+ 	this.addSubtitle = function (str, info) {
+-		pushLine(tune, { subtitle: { text: str, startChar: info.startChar, endChar: info.endChar } });
++		var subtitle = { text: str, startChar: info.startChar, endChar: info.endChar };
++		if (info.inBody)
++			subtitle.inBody = true; // [Cadence patch] data/play-order.js
++		pushLine(tune, { subtitle: subtitle });
+ 	};
+ 
+ 	this.addSpacing = function (num) {
+@@ -1084,7 +1094,7 @@ function noWarnBeforeTitle(tune) {
+ 						if (voice[voice.length-1].el_type === "key") {
+ 							// There was a key change after a subtitle.
+ 							// Remove the courtesy key change.
+-							voice.pop()
++							var courtesy = voice.pop() // [Cadence patch] kept, see below
+ 							// Also, the new key signature might have some naturals, remove that.
+ 							var nextLine = tune.lines[i]
+ 							while (i < tune.lines.length && !nextLine.staff) {
+@@ -1100,6 +1110,11 @@ function noWarnBeforeTitle(tune) {
+ 											newAccidentals.push(accidentals[a])
+ 									}
+ 									nextLine.staff[jj].key.accidentals = newAccidentals
++									// [Cadence patch] The K: written after the title is the next
++									// line's key: its name is written there (appendStartingElement).
++									// A key of its own for each line (startNewLine): no other line is marked.
++									if (courtesy.written)
++										nextLine.staff[jj].key.written = true
+ 								}
+ 							}
+ 						}
 diff --git a/node_modules/abcjs/src/parse/wrap_lines.js b/node_modules/abcjs/src/parse/wrap_lines.js
-index ea47397..4135bce 100644
+index ea47397..0e11bfd 100644
 --- a/node_modules/abcjs/src/parse/wrap_lines.js
 +++ b/node_modules/abcjs/src/parse/wrap_lines.js
 @@ -58,6 +58,9 @@ function addLineBreaks(lines, linesBreakElements, barNumbers) {
@@ -313,7 +755,7 @@ index ea47397..4135bce 100644
  			for (var kk = currVoice.length-1; kk >= 0; kk--) {
  				if (currVoice[kk].el_type === "key") {
  					lastKeySig[action.staff] = {
-@@ -104,6 +107,30 @@ function addLineBreaks(lines, linesBreakElements, barNumbers) {
+@@ -104,6 +107,31 @@ function addLineBreaks(lines, linesBreakElements, barNumbers) {
  }
  
  
@@ -337,6 +779,7 @@ index ea47397..4135bce 100644
 +		root: key.root,
 +		acc: key.acc,
 +		mode: key.mode,
++		written: key.written, // see tune-builder.js
 +		accidentals: key.accidentals.filter(function (acc) { return acc.acc !== 'natural' })
 +	};
 +}
@@ -485,7 +928,7 @@ index 3001394..2649e39 100644
  			for (var i=0; i<ePitches.length; i++) {
  				//here we can set the volume for each note in a chord, if specified
 diff --git a/node_modules/abcjs/src/synth/abc_midi_sequencer.js b/node_modules/abcjs/src/synth/abc_midi_sequencer.js
-index 2996763..41fc4d2 100644
+index 2996763..8e970a2 100644
 --- a/node_modules/abcjs/src/synth/abc_midi_sequencer.js
 +++ b/node_modules/abcjs/src/synth/abc_midi_sequencer.js
 @@ -144,6 +144,7 @@ var Repeats = require("./repeats");
@@ -509,16 +952,29 @@ index 2996763..41fc4d2 100644
  						var tripletMultiplier = 0;
  						var tripletDurationTotal = 0; // try to mitigate the js rounding problems.
  						var tripletDurationCount = 0;
-@@ -328,6 +333,8 @@ var Repeats = require("./repeats");
+@@ -292,6 +297,11 @@ var Repeats = require("./repeats");
+ 									break;
+ 								case "key":
+ 								case "keySignature":
++									// Cadence patch: a key kept for its name only (deline-tune.js) is
++									// the key already playing. Played, it would reset the accidentals
++									// of a bar it falls in the middle of.
++									if (elem.sameSignature)
++										break;
+ 									addKey(voices[voiceNumber], elem);
+ 									break;
+ 								case "meter":
+@@ -328,6 +338,9 @@ var Repeats = require("./repeats");
  									break;
  								case 'part':
  									// TODO-PER: If there is a part section in the header, then this should probably affect the repeats.
-+									// Cadence patch: passed on, for the chord track (chord-track.js, partStart).
-+									voices[voiceNumber].push({ el_type: 'part' });
++									// Cadence patch: passed on, for the chord track (chord-track.js, partStart), and with
++									// its title for the play order (repeats.js resolvePlayOrder).
++									voices[voiceNumber].push({ el_type: 'part', title: elem.title });
  									break;
  								case 'stem':
  								case 'scale':
-@@ -412,6 +419,7 @@ var Repeats = require("./repeats");
+@@ -412,6 +425,7 @@ var Repeats = require("./repeats");
  									console.log("MIDI: element type " + elem.el_type + " not handled.");
  							}
  						}
@@ -526,6 +982,18 @@ index 2996763..41fc4d2 100644
  						voiceNumber++;
  						if (!durationCounter[voiceNumber])
  							durationCounter[voiceNumber] = 0;
+@@ -501,8 +515,10 @@ var Repeats = require("./repeats");
+ 				}
+ 			}
+ 		}
++		// [Cadence patch] With a play order in the header (data/play-order.js), each part is gone round
++		// on its own, in that order.
+ 		for (var r = 0; r < repeats.length; r++)
+-			voices[r] = repeats[r].resolveRepeats()
++			voices[r] = abctune.playOrder ? repeats[r].resolvePlayOrder(abctune.playOrder) : repeats[r].resolveRepeats()
+ 
+ 		// If there are tempo changes, make sure they are in all the voices. This must be done post process because all the elements in all the voices need to be created first.
+ 		insertTempoChanges(voices, tempoChanges);
 diff --git a/node_modules/abcjs/src/synth/chord-track.js b/node_modules/abcjs/src/synth/chord-track.js
 index 4955df5..49f88e6 100644
 --- a/node_modules/abcjs/src/synth/chord-track.js
@@ -549,22 +1017,92 @@ index 4955df5..49f88e6 100644
  	if (!this.chordsOff)
  		this.gChordTacet = element.tacet;
 diff --git a/node_modules/abcjs/src/synth/repeats.js b/node_modules/abcjs/src/synth/repeats.js
-index 0bf99b5..8b3d4ec 100644
+index 0bf99b5..89b32f7 100644
 --- a/node_modules/abcjs/src/synth/repeats.js
 +++ b/node_modules/abcjs/src/synth/repeats.js
-@@ -2,13 +2,24 @@ const parseCommon = require("../parse/abc_common");
+@@ -1,14 +1,93 @@
+ const parseCommon = require("../parse/abc_common");
++const PlayOrder = require("../data/play-order"); // [Cadence patch]
  
- function Repeats(voice) {
+-function Repeats(voice) {
++// [Cadence patch] writtenBars: the bars of `voice` already known (resolvePlayOrder, one part).
++function Repeats(voice, writtenBars) {
  	this.sections = [{type: 'startRepeat', index: -1}]
 +	// [Cadence patch] Where a section whose |: was left out may start: see addImplicitStarts.
 +	this.implicitStarts = []
 +	var repeatOpen = true // The tune itself opens a repeat; :| closes it, |: opens one again.
 +	// [Cadence patch] The bars as written, read only at the end (resolveRepeats): an unclosed |:
 +	// is repaired from what comes after it (repairOpenRepeats).
-+	var bars = []
++	var bars = writtenBars || []
  
  	this.addBar = function(elem) {
 +		bars.push({index: voice.length - 1, kind: barKind(elem.type), ending: !!elem.startEnding, startEnding: elem.startEnding})
++	}
++
++	// [Cadence patch] The voice played in the header's play order (data/play-order.js): what comes
++	// before the first part once, then each part of the order, each gone round its own repeats as
++	// a tune of its own — a :| goes back no further than the start of its part. As abc2midi does:
++	// a part runs to the next part written, a part written twice starts at its last place, a part
++	// of the order never written is skipped, and a part written but not in the order is not
++	// played. Each part starts in the key, metre and tempo written where it starts, whatever was
++	// played just before it.
++	this.resolvePlayOrder = function(order) {
++		var starts = {} // part letter -> index of its last part element
++		var cuts = [] // every part element
++		for (var i = 0; i < voice.length; i++) {
++			if (voice[i].el_type !== 'part')
++				continue
++			var label = PlayOrder.partLabel(voice[i].title)
++			if (!label)
++				continue
++			cuts.push(i)
++			if (order.indexOf(label) >= 0)
++				starts[label] = i
++		}
++		if (Object.keys(starts).length === 0)
++			return this.resolveRepeats()
++		// The elements from `start` to `end` gone round their repeats, preceded by the key, metre,
++		// tempo and transposition written before `start`: a repeat that jumps back to the start of
++		// the part finds them there (duplicateSpan, restoreWritten).
++		function resolveSpan(start, end) {
++			var state = []
++			var types = ['key', 'meter', 'tempo', 'transpose']
++			for (var t = 0; t < types.length; t++) {
++				for (var k = start - 1; k >= 0; k--) {
++					if (voice[k].el_type === types[t]) {
++						state.push(duplicateItem(voice[k]))
++						break
++					}
++				}
++			}
++			var own = []
++			for (var b = 0; b < bars.length; b++) {
++				if (bars[b].index >= start && bars[b].index < end)
++					own.push(Object.assign({}, bars[b], {index: bars[b].index - start + state.length}))
++			}
++			return new Repeats(state.concat(voice.slice(start, end)), own).resolveRepeats()
++		}
++		// A part runs to the next part of the order, or to the end of the voice.
++		function partEnd(start) {
++			for (var c = 0; c < cuts.length; c++) {
++				if (cuts[c] > start)
++					return cuts[c]
++			}
++			return voice.length
++		}
++		var output = resolveSpan(0, cuts[0]).slice(0)
++		var resolved = {}
++		for (var o = 0; o < order.length; o++) {
++			var start = starts[order[o]]
++			if (start === undefined)
++				continue
++			if (!resolved[start])
++				resolved[start] = resolveSpan(start, partEnd(start))
++			// duplicateSpan leaves out a key, metre or tempo already in force
++			if (resolved[start].length > 0)
++				duplicateSpan(resolved[start], output, 0, resolved[start].length - 1)
++		}
++		return output
 +	}
 +
 +	this.addSections = function(bar) {
@@ -581,7 +1119,7 @@ index 0bf99b5..8b3d4ec 100644
  		if (isEndRepeat) {
  			// If there are two endRepeats in a row, that is a notation error, but we'll recover by pretending there was a startRepeat right before it.
  			if (this.sections.length > 0 && this.sections[this.sections.length-1].type === 'endRepeat')
-@@ -19,19 +30,100 @@ function Repeats(voice) {
+@@ -19,19 +98,100 @@ function Repeats(voice) {
  			this.sections.push({type:"startEnding", index: thisIndex, endings: startEnding})
  		if (isStartRepeat)
  			this.sections.push({type:"startRepeat", index: thisIndex})
@@ -685,7 +1223,7 @@ index 0bf99b5..8b3d4ec 100644
  
  		// console.log(voice.map((el,index) => {
  		// 	return JSON.stringify({i: index, t: el.el_type, p: el.pitches ? el.pitches[0].name: undefined})
-@@ -48,6 +140,8 @@ function Repeats(voice) {
+@@ -48,6 +208,8 @@ function Repeats(voice) {
  		// common section followed by each ending in turn. If the last item in "endings" is -1, then
  		// the common section should be copied one more time but there isn't a corresponding ending for it.
  		var repeatInstructions = [] // { common: { start: number, end: number }, endings: Array<{start:number, end:number> }
@@ -694,7 +1232,7 @@ index 0bf99b5..8b3d4ec 100644
  		var currentRepeat = null
  		for (var i = 0; i < this.sections.length; i++) {
  			var section = this.sections[i]
-@@ -55,11 +149,11 @@ function Repeats(voice) {
+@@ -55,11 +217,11 @@ function Repeats(voice) {
  			switch (section.type) {
  				case "startRepeat":
  					if (currentRepeat) {
@@ -708,7 +1246,7 @@ index 0bf99b5..8b3d4ec 100644
  									currentRepeat.endings[e].end = section.index
  							}
  						}
-@@ -90,7 +184,7 @@ function Repeats(voice) {
+@@ -90,7 +252,7 @@ function Repeats(voice) {
  					break;
  				case "startEnding": {
  					if (currentRepeat) {
@@ -717,7 +1255,7 @@ index 0bf99b5..8b3d4ec 100644
  							currentRepeat.common.end = section.index
  						if (!currentRepeat.endings)
  							currentRepeat.endings = []
-@@ -105,11 +199,11 @@ function Repeats(voice) {
+@@ -105,11 +267,11 @@ function Repeats(voice) {
  							currentRepeat.endings = []
  						if (currentRepeat.endings.length > 0) {
  							for (e = 0; e < currentRepeat.endings.length; e++) {
@@ -731,7 +1269,7 @@ index 0bf99b5..8b3d4ec 100644
  							// This is a repeat that doesn't have first and second endings
  							currentRepeat.common.end = section.index
  					}
-@@ -117,11 +211,11 @@ function Repeats(voice) {
+@@ -117,11 +279,11 @@ function Repeats(voice) {
  			}
  		}
  		if (currentRepeat) {
@@ -745,7 +1283,7 @@ index 0bf99b5..8b3d4ec 100644
  						currentRepeat.endings[e].end = lastElement
  				}
  			}
-@@ -158,12 +252,87 @@ function Repeats(voice) {
+@@ -158,12 +320,87 @@ function Repeats(voice) {
  	}
  }
  
@@ -833,7 +1371,7 @@ index 0bf99b5..8b3d4ec 100644
  
  	for (var i = start; i <= end; i++) {
  		// If there is a beginning element, it might be duplicated.
-@@ -190,6 +359,26 @@ function duplicateSpan(input, output, start, end) {
+@@ -190,6 +427,26 @@ function duplicateSpan(input, output, start, end) {
  	}
  }
  
@@ -860,7 +1398,7 @@ index 0bf99b5..8b3d4ec 100644
  function duplicateItem(src) {
  	var item = Object.assign({},src);
  	if (item.pitches)
-@@ -233,4 +422,8 @@ function startEndingNumbers(startEnding) {
+@@ -233,4 +490,8 @@ function startEndingNumbers(startEnding) {
  	return nums
  }
  
@@ -870,10 +1408,76 @@ index 0bf99b5..8b3d4ec 100644
 +
  module.exports = Repeats;
 diff --git a/node_modules/abcjs/src/write/creation/abstract-engraver.js b/node_modules/abcjs/src/write/creation/abstract-engraver.js
-index e5752ef..3a27634 100644
+index e5752ef..f8cc29b 100644
 --- a/node_modules/abcjs/src/write/creation/abstract-engraver.js
 +++ b/node_modules/abcjs/src/write/creation/abstract-engraver.js
-@@ -229,7 +229,14 @@ AbstractEngraver.prototype.createABCVoice = function (abcline, tempo, s, v, isSi
+@@ -55,9 +55,45 @@ var AbstractEngraver = function (getTextSize, tuneNumber, options) {
+ 	this.jazzchords = !!options.jazzchords
+ 	this.accentAbove = !!options.accentAbove
+ 	this.germanAlphabet = !!options.germanAlphabet
++	this.keyLabels = {}; // Cadence patch: see addKeyLabel
++	this.keyLabelsWritten = {}; // Cadence patch: see createABCStaff
+ 	this.reset();
+ };
+ 
++// Cadence patch. The key a staff is in, named small under the stave: the
++// signature alone does not tell D major from E dorian or A mixolydian
++// (2026-12-22). Written at the start of the tune, wherever the key changes and
++// wherever a K: is written again, the same key or not (a set's next tune in the
++// same key: the user, 2026-12-22); not again on each line of the same key.
++// The tonic is abcjs's own, after visualTranspose, so
++// the name follows the signature drawn. Nothing for K:none or the bagpipe keys
++// (HP, Hp): no tonic to name.
++var KEY_LABEL_MODES = { '': 'maj', 'm': 'min' };
++
++function keyLabelText(key) {
++	if (!key || !/^[A-G]$/.test(key.root)) return null;
++	var acc = key.acc === '#' ? '\u266F' : key.acc === 'b' ? '\u266D' : '';
++	var mode = key.mode || '';
++	var word = KEY_LABEL_MODES[mode] !== undefined ? KEY_LABEL_MODES[mode] : mode.substring(0, 3).toLowerCase();
++	return key.root + acc + word;
++}
++
++// Hung on `host` (the clef, a key signature...), `dx` from its left, just
++// under the bottom line. It takes no room: no width, and its top and bottom
++// are the bottom line's, so the stave is spaced as it would be without it.
++// `written`: a K: of the ABC, named even when the name is the one before.
++// True when the name was written.
++AbstractEngraver.prototype.addKeyLabel = function (s, key, host, dx, written) {
++	var text = keyLabelText(key);
++	if (!text || !host || (!written && text === this.keyLabels[s])) return false;
++	this.keyLabels[s] = text;
++	var font = this.getTextSize.getFontAndAttr.formatting.annotationfont;
++	// 11 px, the app's smallest text: calc counts points (4/3 of a pixel).
++	var dim = this.getTextSize.attr({ face: font && font.face ? font.face : 'Helvetica', size: 8.25, style: 'italic', weight: 'normal', decoration: 'none' }, 'key-label');
++	host.addFixed(new RelativeElement(text, dx, 0, 2, { type: 'keyLabel', dim: dim, top: 2, bottom: 2 }));
++	return true;
++};
++
+ AbstractEngraver.prototype.reset = function () {
+ 	this.slurs = {};
+ 	this.ties = [];
+@@ -177,6 +213,19 @@ AbstractEngraver.prototype.createABCStaff = function (staffgroup, abcstaff, temp
+ 			voice.addChild(ts);
+ 			this.startlimitelem = ts; // limit ties here
+ 		}
++		// Cadence patch: the line's key named under the stave, after the clef.
++		this.keyLabelStaff = s; // and the key changes in the line, under the same stave
++		if (!voice.duplicate && !voice.isPercussion) {
++			// A K: that opens the line (tune-builder.js marks it). Once: cut into
++			// lines, the lines before the next key change share its object (wrap_lines.js).
++			var written = !!(abcstaff.key && abcstaff.key.written && abcstaff.key !== this.keyLabelsWritten[s]);
++			if (written)
++				this.keyLabelsWritten[s] = abcstaff.key;
++			if (clef)
++				this.addKeyLabel(s, abcstaff.key, clef, clef.w + 2, written);
++			else
++				this.addKeyLabel(s, abcstaff.key, keySig || ts, 0, written);
++		}
+ 		if (voice.duplicate)
+ 			voice.children = []; // we shouldn't reprint the above if we're reusing the same staff. We just created them to get the right spacing.
+ 		var staffLines = abcstaff.clef.stafflines || abcstaff.clef.stafflines === 0 ? abcstaff.clef.stafflines : 5;
+@@ -229,7 +278,14 @@ AbstractEngraver.prototype.createABCVoice = function (abcline, tempo, s, v, isSi
  	this.stemdir = (this.isBagpipes) ? "down" : null;
  	this.abcline = abcline;
  	if (this.partstartelem) {
@@ -888,7 +1492,7 @@ index e5752ef..3a27634 100644
  		voice.addOther(this.partstartelem);
  	}
  	var voiceNumber = voice.voicetotal < 2 ? -1 : voice.voicenumber;
-@@ -257,6 +264,8 @@ AbstractEngraver.prototype.createABCVoice = function (abcline, tempo, s, v, isSi
+@@ -257,6 +313,8 @@ AbstractEngraver.prototype.createABCVoice = function (abcline, tempo, s, v, isSi
  	var pos = 0;
  	while (pos < this.abcline.length) {
  		var ret = getBeamGroup(this.abcline, pos);
@@ -897,16 +1501,48 @@ index e5752ef..3a27634 100644
  		var abselems = this.createABCElement(isFirstStaff, isSingleLineStaff, voice, ret.elem);
  		if (abselems) {
  			for (i = 0; i < abselems.length; i++) {
-@@ -332,6 +341,8 @@ AbstractEngraver.prototype.createABCElement = function (isFirstStaff, isSingleLi
+@@ -332,11 +390,22 @@ AbstractEngraver.prototype.createABCElement = function (isFirstStaff, isSingleLi
  			if (voice.duplicate && elemset.length > 0) elemset[0].invisible = true;
  			break;
  		case "key":
+-			var absKey = createKeySignature(elem, this.tuneNumber);
 +			// Cadence patch: drawn as the line's own key (wrap_lines.js).
 +			if (elem.openingKey) break;
- 			var absKey = createKeySignature(elem, this.tuneNumber);
++			// Cadence patch: a key kept for its name only (deline-tune.js) draws no signature.
++			var absKey = elem.sameSignature ? null : createKeySignature(elem, this.tuneNumber);
  			if (absKey) {
  				elemset[0] = absKey;
-@@ -1035,9 +1046,15 @@ AbstractEngraver.prototype.createBarLine = function (voice, elem, isFirstStaff)
+ 				this.startlimitelem = elemset[0]; // limit ties here
+ 			}
++			// Cadence patch: the new key named under the stave. A key kept for its
++			// name only draws no signature: the name is all there is.
++			if (!voice.duplicate && !voice.isPercussion) {
++				var keyHost = absKey || new AbsoluteElement(elem, 0, 0, 'staff-extra key-name-only', this.tuneNumber);
++				// Always named: a key in the line is a K: written there, or a change.
++				if (this.addKeyLabel(this.keyLabelStaff, elem, keyHost, 0, true) && !absKey)
++					elemset[0] = keyHost;
++			}
+ 			if (voice.duplicate && elemset.length > 0) elemset[0].invisible = true;
+ 			break;
+ 		case "stem":
+@@ -344,8 +413,14 @@ AbstractEngraver.prototype.createABCElement = function (isFirstStaff, isSingleLi
+ 			break;
+ 		case "part":
+ 			var abselem = new AbsoluteElement(elem, 0, 0, 'part', this.tuneNumber);
+-			var dim = this.getTextSize.calc(elem.title, 'partsfont', "part");
+-			abselem.addFixedX(new RelativeElement(elem.title, 0, 0, undefined, { type: "part", height: dim.height / spacing.STEP }));
++			// [Cadence patch] A part of the header's play order: its name if a T: gives one, else
++			// nothing — its letter is not printed (data/play-order.js). The element stays, for the
++			// cursor (abc_tune.js setupEvents), which goes round the parts by it.
++			var partText = elem.suppress ? elem.displayTitle : elem.title;
++			if (partText) {
++				var dim = this.getTextSize.calc(partText, 'partsfont', "part");
++				abselem.addFixedX(new RelativeElement(partText, 0, 0, undefined, { type: "part", height: dim.height / spacing.STEP }));
++			}
+ 			elemset[0] = abselem;
+ 			break;
+ 		case "tempo":
+@@ -1035,9 +1110,15 @@ AbstractEngraver.prototype.createBarLine = function (voice, elem, isFirstStaff)
  		// MAE 17 May 2025 - Fixes drawing issue
  		if (voice.voicenumber === 0){
  			// only put the first & second ending marks on the first staff
@@ -924,6 +1560,41 @@ index e5752ef..3a27634 100644
  			voice.addOther(this.partstartelem);
  		}
  	}
+@@ -1048,6 +1129,20 @@ AbstractEngraver.prototype.createBarLine = function (voice, elem, isFirstStaff)
+ 		var ret3 = addChord(this.getTextSize, abselem, elem, 0, 0, 0, false, this.germanAlphabet);
+ 	}
+ 
++	// [Cadence patch] How many times the part this bar ends goes round (data/play-order.js): above
++	// the staff, ending at the bar line, as an annotation would be written there.
++	if (elem.partRepeat) {
++		var repeatText = '\u00d7' + elem.partRepeat;
++		var repeatDim = this.getTextSize.calc(repeatText, 'annotationfont', 'abcjs-annotation');
++		abselem.addRight(new RelativeElement(repeatText, -repeatDim.width - 2, 0, undefined, {
++			type: "text",
++			position: "above",
++			height: repeatDim.height / spacing.STEP,
++			dim: this.getTextSize.attr('annotationfont', 'abcjs-annotation'),
++			realWidth: repeatDim.width
++		}));
++	}
++
+ 	return abselem;
+ 
+ };
+diff --git a/node_modules/abcjs/src/write/creation/elements/top-text.js b/node_modules/abcjs/src/write/creation/elements/top-text.js
+index 17df564..5fc94cb 100644
+--- a/node_modules/abcjs/src/write/creation/elements/top-text.js
++++ b/node_modules/abcjs/src/write/creation/elements/top-text.js
+@@ -70,7 +70,8 @@ function TopText(metaText, metaTextInfo, formatting, lines, width, isPrint, padd
+ 		richText(this.rows, metaText.author, 'composerfont', klass, "author", paddingLeft+width, {anchor: "end", absElemType: "author", info: metaTextInfo.author}, getTextSize)
+ 	}
+ 
+-	if (metaText.partOrder && metaText.partOrder.length > 0) {
++	// [Cadence patch] hidden: an order shown at the end of each part instead (data/play-order.js)
++	if (metaText.partOrder && metaText.partOrder.length > 0 && !(metaTextInfo.partOrder && metaTextInfo.partOrder.hidden)) {
+ 		var klass = shouldAddClasses ? 'abcjs-part-order' : ''
+ 		richText(this.rows, metaText.partOrder, 'partsfont', klass, "part-order", paddingLeft, {absElemType: "partOrder", info: metaTextInfo.partOrder, anchor: 'start'}, getTextSize)
+ 
 diff --git a/node_modules/abcjs/src/write/draw/ending.js b/node_modules/abcjs/src/write/draw/ending.js
 index 53f325f..ae8c909 100644
 --- a/node_modules/abcjs/src/write/draw/ending.js
@@ -966,3 +1637,17 @@ index 53f325f..ae8c909 100644
  		});
  	var g = renderer.paper.closeGroup();
  	selectables.wrapSvgEl({ el_type: "ending", startChar: -1, endChar: -1 }, g);
+diff --git a/node_modules/abcjs/src/write/draw/relative.js b/node_modules/abcjs/src/write/draw/relative.js
+index 196d720..629e564 100644
+--- a/node_modules/abcjs/src/write/draw/relative.js
++++ b/node_modules/abcjs/src/write/draw/relative.js
+@@ -38,6 +38,9 @@ function drawRelativeElement(renderer, params, bartop) {
+ 		case "barNumber":
+ 			params.graphelem = renderText(renderer, { x: params.x, y: y, text: "" + params.c, type: "measurefont", klass: renderer.controller.classes.generate('bar-number'), anchor: "middle", dim: params.dim, name: "bar-number" }, true);
+ 			break;
++		case "keyLabel": // Cadence patch: abstract-engraver.js, addKeyLabel. The top of the text at the pitch.
++			params.graphelem = renderText(renderer, { x: params.x, y: y, text: params.c, type: "annotationfont", klass: renderer.controller.classes.generate('key-label'), anchor: "start", dim: params.dim, name: "key-label" }, false);
++			break;
+ 		case "lyric":
+ 			params.graphelem = renderText(renderer, { x: params.x, y: y, text: params.c, type: "vocalfont", klass: renderer.controller.classes.generate('lyric'), anchor: "middle", dim: params.dim, name: "lyric" }, false);
+ 			break;

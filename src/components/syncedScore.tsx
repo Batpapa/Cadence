@@ -166,9 +166,6 @@ function trimmed(text: string, r: CharRange | null): CharRange | null {
   return b > r[0] ? [r[0], b] : null;
 }
 
-/** ← / → step. */
-const SKIP_S = 5;
-
 /** A line drawn on the score's SVG, made if it is not there yet. */
 function svgLine(svg: SVGSVGElement, cls: string): SVGLineElement {
   let line = svg.querySelector(`.${cls}`) as SVGLineElement | null;
@@ -683,35 +680,7 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
     return () => wake.stop();
   }, [playing]);
 
-  // Space plays / pauses, ← → skip — a score being read is a hands-off page.
-  // Caught before anything else gets it: a button pressed a moment ago (a
-  // pass's number) keeps the focus, and Space would press it again instead.
-  // Text fields and sliders keep their keys.
-  useEffect(() => {
-    const ours = (e: KeyboardEvent): boolean => {
-      const el = e.target as HTMLElement | null;
-      if (el && (el.isContentEditable || /^(TEXTAREA|SELECT)$/.test(el.tagName))) return false;
-      if (el?.tagName === 'INPUT') return false;
-      return e.key === ' ' || e.key === 'ArrowRight' || e.key === 'ArrowLeft';
-    };
-    const onKey = (e: KeyboardEvent) => {
-      const eng = live.current.engine;
-      if (!eng || !ours(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === ' ') { if (eng.isPlaying()) eng.pause(); else void eng.play(); }
-      else if (e.key === 'ArrowRight') eng.seek(eng.position() + SKIP_S);
-      else eng.seek(Math.max(0, eng.position() - SKIP_S));
-    };
-    // A focused button acts on Space's keyup: that one is swallowed too.
-    const onKeyUp = (e: KeyboardEvent) => { if (live.current.engine && ours(e) && e.key === ' ') e.preventDefault(); };
-    document.addEventListener('keydown', onKey, true);
-    document.addEventListener('keyup', onKeyUp, true);
-    return () => {
-      document.removeEventListener('keydown', onKey, true);
-      document.removeEventListener('keyup', onKeyUp, true);
-    };
-  }, []);
+  // Space and ← → are the player's (audioPlayer.tsx), score or not.
 
   // The two together (2026-11-04): the stave and the text each on a paper of
   // its own, side by side or one above the other as the score viewer lays

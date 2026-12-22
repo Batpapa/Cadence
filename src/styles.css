@@ -836,11 +836,50 @@ body > svg[style*="height: 1px"][style*="position: absolute"] {
 .abc-bound-in polygon { fill: var(--abc-in, #16a34a); }
 .abc-bound-out polygon { fill: var(--abc-out, #2563eb); }
 .abc-bound .abc-bound-hit { fill: transparent; pointer-events: all; cursor: pointer; }
-/* The two buttons that set them, in the same colours. Off the paper, on the
-   dialog: mid tones, readable on the light theme and on the dark. */
-.abc-bound-btn-in { color: #22c55e; }
-.abc-bound-btn-out { color: #3b82f6; }
-.abc-bound-btn-in:hover, .abc-bound-btn-out:hover { background-color: rgb(var(--color-accent-ch) / 0.1); }
+/* ── A passage's bounds, the same in both players (2026-12-22, the user) ───
+   The score viewer's and the audio player's: one frame cut into three keys —
+   start, end, and the cross that takes them off — grouped as the score
+   viewer had them, drawn as the transport beside them is (border, radius,
+   height), the audio player's look. Green sets a start, blue an end, in the
+   colours of the marks they set: the flags on the stave, the handles on the
+   waveform. Off the paper, on the dialog: mid tones, readable on the light
+   theme and on the dark (the paper's own are --abc-in / --abc-out). */
+:root { --bound-in: #22c55e; --bound-out: #3b82f6; }
+.bound-group {
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  border: 1px solid rgb(var(--color-border-ch));
+  border-radius: 6px;
+  overflow: hidden;
+  min-height: 2rem;
+}
+/* The frame's height, its border inside it, as the transport buttons beside
+   it measure theirs: 2 rem as the audio player's (min-h-8), 2.25 rem with
+   `.bound-group-lg` as the score viewer's. On the keys, less the border, it
+   came out half a pixel short under the app's zoom. The keys stretch to it. */
+.bound-group-lg { min-height: 2.25rem; }
+.bound-seg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2rem;
+  padding-inline: 0.375rem;
+  background-color: transparent;
+  color: rgb(var(--color-muted-ch));
+  cursor: pointer;
+  transition: color .15s, background-color .15s;
+}
+.bound-group-lg .bound-seg { min-width: 2.25rem; }
+.bound-seg + .bound-seg { border-left: 1px solid rgb(var(--color-border-ch)); }
+.bound-seg-in { color: var(--bound-in); }
+.bound-seg-out { color: var(--bound-out); }
+@media (hover: hover) {
+  .bound-seg:hover:not(:disabled) { background-color: rgb(var(--color-accent-ch) / 0.1); }
+  .bound-seg-clear:hover:not(:disabled) { color: rgb(var(--color-primary-ch)); }
+}
+/* Nothing to take off: no bound set, or the region back at home. */
+.bound-seg:disabled { opacity: 0.4; cursor: default; }
 
 /* ── The score viewer's own controls ───────────────────────────────────────
    An icon button in the viewer's toolbar row. 36 layout px, which the app's

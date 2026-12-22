@@ -1199,20 +1199,21 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   let playFrom: { at: number | null; pass: number } | null = null;
 
   const boundsGroup = document.createElement('div');
-  boundsGroup.className = 'flex items-center rounded-lg border border-border bg-bg shrink-0';
+  // The audio player's group too (styles.css, `.bound-group`).
+  boundsGroup.className = 'bound-group bound-group-lg';
   const mkBoundBtn = (face: string | Element, cls: string, title: string, onClick: () => void): HTMLButtonElement => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = `abc-tool-btn text-xs font-mono font-semibold ${cls}`;
+    b.className = `bound-seg ${cls}`;
     if (typeof face === 'string') b.innerHTML = face; else b.appendChild(face);
     b.title = title;
     b.setAttribute('aria-label', title);
     b.onclick = () => { b.blur(); onClick(); };
     return b;
   };
-  const boundInBtn = mkBoundBtn(boundIcon('in'), 'abc-bound-btn-in', t('fileViewer.abc.bounds.setIn'), () => engine?.setBoundHere('in'));
-  const boundOutBtn = mkBoundBtn(boundIcon('out'), 'abc-bound-btn-out', t('fileViewer.abc.bounds.setOut'), () => engine?.setBoundHere('out'));
-  const boundClearBtn = mkBoundBtn(iconElement(CrossIcon, 14), 'text-muted hover:text-primary disabled:opacity-40 disabled:cursor-default disabled:hover:text-muted',
+  const boundInBtn = mkBoundBtn(boundIcon('in'), 'bound-seg-in', t('fileViewer.abc.bounds.setIn'), () => engine?.setBoundHere('in'));
+  const boundOutBtn = mkBoundBtn(boundIcon('out'), 'bound-seg-out', t('fileViewer.abc.bounds.setOut'), () => engine?.setBoundHere('out'));
+  const boundClearBtn = mkBoundBtn(iconElement(CrossIcon, 14), 'bound-seg-clear',
     t('fileViewer.abc.bounds.clear'), () => { bounds = { in: null, out: null }; boundsChanged(); });
   boundsGroup.append(boundInBtn, boundOutBtn, boundClearBtn);
   boundsGroup.dataset.tour = 'abc-bounds';
@@ -3109,7 +3110,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     // the ABC text editor would make it impossible to type.
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey) return;
-      // The audio sync's player has the key (syncedScore.tsx); the
+      // The audio sync's player has the key (audioPlayer.tsx); the
       // Play-along plays nothing to pause.
       if (audioSyncView || playAlongView) return;
       // A score in a page: not under a dialog opened over it (its own full

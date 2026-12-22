@@ -23,17 +23,55 @@ export const AUDIO_LIMITS = {
 /** A region is never shorter than this. */
 export const MIN_REGION_S = 0.5;
 
+/** ← → and the two skip buttons: 5 s, Shift for 15, Ctrl for 1 (the user,
+ *  2026-12-21, for a tester working a loop off a card's clip). The fine step
+ *  wins over Shift. On a Mac, Option too (the user, 2026-12-22): Ctrl+← moves
+ *  between desktops there and Ctrl+click is a right click, while Option+←
+ *  is not the browser's back (Cmd+← is) — elsewhere Alt+← is, and stays
+ *  the browser's. */
+export const SKIP_S = 5;
+const SKIP_COARSE_S = 15;
+const SKIP_FINE_S = 1;
+
+export function skipSeconds(mods: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean }, mac: boolean): number {
+  return mods.ctrlKey || (mac && mods.altKey) ? SKIP_FINE_S : mods.shiftKey ? SKIP_COARSE_S : SKIP_S;
+}
+
+/** Where a skip lands: never out of the region, which is what is being
+ *  worked. Looping, it goes round it as playback does (the user,
+ *  2026-12-22): past the end, on from the start; before the start, back from
+ *  the end. Not looping, it stops at its bounds — at the end, playback ends
+ *  (the user: as it should). Bounded only on the side it goes to when it
+ *  starts outside the region: from a point clicked before it, for a lead-in,
+ *  ← goes further back rather than jumping forward to its start (the review
+ *  of 2026-12-21). */
+export function skipTarget(
+  pos: number, by: number, region: { start: number; end: number }, duration: number, loop: boolean,
+): number {
+  const { start, end } = region;
+  const len = end - start;
+  if (loop && len > 0 && pos >= start && pos <= end) {
+    const into = (pos + by - start) % len;
+    return start + (into < 0 ? into + len : into);
+  }
+  const lo = pos >= start ? start : 0;
+  const hi = pos <= end ? end : duration;
+  return Math.max(lo, Math.min(hi, pos + by));
+}
+
 export function fmtTime(s: number): string {
   const m = Math.floor(s / 60);
   return `${m}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
 }
 
-/** "No preset": the whole file, as recorded, looping. */
+/** "No preset": the whole file, as recorded, not looping — as the player
+ *  opens since 2026-12-22 (audioPlayer.tsx, loopAtOpen); it looped until
+ *  then. A preset keeps the loop it was saved with. */
 export function neutralSettings(duration: number): AudioSettings {
   return {
     start: 0, end: duration,
     tempo: AUDIO_LIMITS.tempo.def, transpose: AUDIO_LIMITS.transpose.def, pitch: AUDIO_LIMITS.pitch.def,
-    repeat: true,
+    repeat: false,
   };
 }
 

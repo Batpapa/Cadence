@@ -50,11 +50,11 @@ describe('buildTunesetAbc — one block, tunes in sequence', () => {
     expect((abc.match(/^X:/gm) ?? [])).toHaveLength(1);
   });
 
-  it('titles the block with the set and labels each tune as a part', () => {
+  it('titles the block with the set and makes each tune a part, named by a T:', () => {
     const abc = buildTunesetAbc(set("Cooley's / The Wise Maid", [ref(cooleys), ref(wiseMaid)]), lib(cooleys, wiseMaid))!;
     expect(abc).toContain("T: Cooley's / The Wise Maid");
-    expect(abc).toContain("[P:Cooley's]");
-    expect(abc).toContain('[P:The Wise Maid]');
+    expect(abc).toContain("P:A\nT:Cooley's\n");
+    expect(abc).toContain('P:B\nT:The Wise Maid\n');
   });
 
   it('keeps the music of every tune, in order', () => {
@@ -186,16 +186,16 @@ describe('buildTunesetAbc — a tune with no score', () => {
   it('KEEPS ITS PLACE as a labelled bar of silence', () => {
     const scoreless = tune('n', 'No Score Tune', []);
     const abc = buildTunesetAbc(set('Set', [ref(cooleys), ref(scoreless), ref(wiseMaid)]), lib(cooleys, scoreless, wiseMaid))!;
-    expect(abc).toContain('[P:No Score Tune] "^no score" Z4 |');
+    expect(abc).toContain('P:B\nT:No Score Tune\n"^no score" Z4 |');
     // Between the two, not appended at the end — the set keeps its order.
-    expect(abc.indexOf('[P:No Score Tune]')).toBeGreaterThan(abc.indexOf("[P:Cooley's]"));
-    expect(abc.indexOf('[P:No Score Tune]')).toBeLessThan(abc.indexOf('[P:The Wise Maid]'));
+    expect(abc.indexOf('T:No Score Tune')).toBeGreaterThan(abc.indexOf("T:Cooley's"));
+    expect(abc.indexOf('T:No Score Tune')).toBeLessThan(abc.indexOf('T:The Wise Maid'));
   });
 
   it('does the same for a tune that no longer exists, naming it from the reference', () => {
     const gone: CardRef = { id: 'gone', guid: 'gone', title: 'Deleted Tune' };
     const abc = buildTunesetAbc(set('Set', [ref(cooleys), gone]), lib(cooleys))!;
-    expect(abc).toContain('[P:Deleted Tune] "^no score" Z4 |');
+    expect(abc).toContain('T:Deleted Tune\n"^no score" Z4 |');
   });
 
   it('returns null when NOTHING in the set has a score', () => {
@@ -212,14 +212,14 @@ describe('buildTunesetAbc — hostile input', () => {
   it('strips brackets and quotes from a label, which would end a field early', () => {
     const nasty = tune('x', 'Bad] "Name"', [abcBlock(1, 'x', 'reel', '4/4', 'Dmaj', 'ABC|')]);
     const abc = buildTunesetAbc(set('Set', [ref(nasty)]), lib(nasty))!;
-    expect(abc).toContain('[P:Bad Name]');
+    expect(abc).toContain('T:Bad Name\n');
   });
 
   it('survives an attachment whose base64 is not decodable', () => {
     const broken = tune('x', 'Broken', [abcBlock(1, 'x', 'reel', '4/4', 'Dmaj', 'ABC|')]);
     (broken.content.attachments[0] as { data: string }).data = 'not!base64!';
     const abc = buildTunesetAbc(set('Set', [ref(broken), ref(cooleys)]), lib(broken, cooleys))!;
-    expect(abc).toContain('[P:Broken] "^no score" Z4 |');
+    expect(abc).toContain('T:Broken\n"^no score" Z4 |');
     expect(abc).toContain("EBBA B2 EB|");
   });
 
@@ -247,20 +247,24 @@ describe('parseAbcBlock', () => {
   });
 });
 
-// Repeats are OFF unless asked for. The counts still live on each tune — the
-// card view still shows ×N — they are simply not spelled out in the notation,
-// because a set of three tunes played three times each is nine written-out
-// tunes to read through.
-describe('buildTunesetAbc — repeats, off by default', () => {
-  it('writes each tune once however many passes it carries', () => {
-    const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat: 3 }]), lib(cooleys))!;
-    expect(abc.split('EBBA B2 EB|').length - 1).toBe(1);
+// How many times each tune goes round is said by the header's play order (ABC
+// 2.1 §3.1.9, `P:A3B2C`), not by writing the music out (2026-12-22): the score
+// stays the shape of the set, and plays as the set is played — in Cadence's
+// abcjs (patched: abcjsPlayOrder.test.ts) and in abc2midi alike.
+describe('buildTunesetAbc — repeats, as a play order', () => {
+  it('gives each tune its letter, and the number of times it goes round', () => {
+    const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat: 3 }, { ...ref(wiseMaid), repeat: 2 }, ref(kesh)]), lib(cooleys, wiseMaid, kesh))!;
+    expect(abc).toMatch(/^P: A3B2C$/m);
+    // in the header, before the K: that ends it
+    expect(abc.indexOf('P: A3B2C')).toBeLessThan(abc.indexOf('K: Edor'));
+    // the "×3" at the end of a tune is how Cadence's abcjs DRAWS the order
+    // (data/play-order.js), not something the ABC says a second time
+    expect(abc).not.toContain('\u00d7');
   });
 
-  it('leaves the label unnumbered, since there is one pass to number', () => {
+  it('writes each tune once however many times it goes round', () => {
     const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat: 3 }]), lib(cooleys))!;
-    expect(abc).toContain("[P:Cooley's]");
-    expect(abc).not.toContain('1/3');
+    expect(abc.split('EBBA B2 EB|').length - 1).toBe(1);
   });
 
   it('leaves the stored count alone — this is a rendering choice, not an edit', () => {
@@ -268,56 +272,64 @@ describe('buildTunesetAbc — repeats, off by default', () => {
     buildTunesetAbc(s, lib(cooleys));
     expect(s.tunes![0]!.repeat).toBe(3);
   });
-});
 
-describe('buildTunesetAbc — repeats, when asked for', () => {
-  it('writes the music out once per pass, because nothing else is audible', () => {
-    const s = set('Set', [{ ...ref(cooleys), repeat: 3 }]);
-    const abc = buildTunesetAbc(s, lib(cooleys), { includeRepeats: true })!;
-    expect(abc.split('EBBA B2 EB|').length - 1).toBe(3);
-  });
-
-  it('numbers the passes so a reader knows where they are', () => {
-    const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat: 3 }]), lib(cooleys), { includeRepeats: true })!;
-    expect(abc).toContain("[P:Cooley's 1/3]");
-    expect(abc).toContain("[P:Cooley's 2/3]");
-    expect(abc).toContain("[P:Cooley's 3/3]");
-  });
-
-  it('leaves a single pass unnumbered', () => {
-    const abc = buildTunesetAbc(set('Set', [ref(cooleys)]), lib(cooleys), { includeRepeats: true })!;
-    expect(abc).toContain("[P:Cooley's]");
-    expect(abc).not.toContain('1/1');
-  });
-
-  it('restates a changed signature on the FIRST pass only', () => {
-    const abc = buildTunesetAbc(set('Set', [ref(cooleys), { ...ref(kesh), repeat: 2 }]), lib(cooleys, kesh), { includeRepeats: true })!;
-    expect(abc.split('[K:Gmaj]').length - 1).toBe(1);
-    expect(abc.split('[M:6/8]').length - 1).toBe(1);
-    expect(abc.split('[Q:3/8=120]').length - 1).toBe(1);
-    expect(abc.split('G3 GAB|').length - 1).toBe(2);
-  });
-
-  it('treats an absent, zero or negative count as one pass', () => {
+  it('treats an absent, zero or negative count as once', () => {
     for (const repeat of [undefined, 0, -4]) {
-      const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat }]), lib(cooleys), { includeRepeats: true })!;
-      expect(abc.split('EBBA B2 EB|').length - 1).toBe(1);
+      const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat }]), lib(cooleys))!;
+      expect(abc).toMatch(/^P: A$/m);
     }
   });
 
-  it('caps an absurd count rather than generating an unusable score', () => {
-    const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat: 999 }]), lib(cooleys), { includeRepeats: true })!;
-    expect(abc.split('EBBA B2 EB|').length - 1).toBe(MAX_REPEAT);
+  it('caps an absurd count', () => {
+    const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat: 999 }]), lib(cooleys))!;
+    expect(abc).toMatch(new RegExp(`^P: A${MAX_REPEAT}$`, 'm'));
   });
 
   it('does not repeat a tune that has no score — one silence is enough', () => {
     const scoreless = tune('n', 'No Score', []);
-    const abc = buildTunesetAbc(
-      set('Set', [ref(cooleys), { ...ref(scoreless), repeat: 4 }]),
-      lib(cooleys, scoreless),
-      { includeRepeats: true },
-    )!;
-    expect(abc.split('"^no score"').length - 1).toBe(1);
+    const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat: 2 }, { ...ref(scoreless), repeat: 4 }]), lib(cooleys, scoreless))!;
+    expect(abc).toMatch(/^P: A2B$/m);
+  });
+
+  it('turns a tune\'s own P: fields into text, which would be parts of the set otherwise', () => {
+    // TheSession's lines end in \r\n; a P: on its own line goes onto the next
+    // line of music, after its inline fields (abcjs cannot read an annotation
+    // written before one).
+    const parted = tune('p', 'Parted', [abcBlock(1, 'Parted', 'reel', '4/4', 'Dmaj',
+      'P: Part A\r\n[K:G] ABcd|\r\n[P:B] [M:3/4] def|\r\n|:P:C\r\nfed:|\r\n')]);
+    const abc = buildTunesetAbc(set('Set', [ref(parted)]), lib(parted))!;
+    expect(abc).not.toMatch(/^P:\s*Part/m);
+    expect(abc).not.toMatch(/P:[BC]/);
+    expect(abc).toContain('[K:G] "^Part A" ABcd|');
+    expect(abc).toContain('[M:3/4] "^B" def|');
+    // a field glued to a bar mark, as TheSession writes them
+    expect(abc).toContain('|:\n"^C" fed:|');
+  });
+
+  it('past 26 tunes, plays each once, labelled by its name with no order', () => {
+    const many = Array.from({ length: 27 }, (_, i) => tune(`t${i}`, `Tune ${i}`, [abcBlock(1, `Tune ${i}`, 'reel', '4/4', 'Dmaj', 'ABcd|')]));
+    const abc = buildTunesetAbc(set('Set', many.map(c => ({ ...ref(c), repeat: 3 }))), lib(...many))!;
+    expect(abc).not.toMatch(/^P: /m);
+    expect(abc).toContain('[P:Tune 0]');
+    expect(abc).toContain('[P:Tune 26]');
+  });
+});
+
+describe('a set\'s score plays as the set is played', () => {
+  // Cooley's: 7 notes (EBBA B2 EB), The Wise Maid: 8 (FAAB AFED).
+  const pitches = (abc: string) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const parsed = abcjs.parseOnly(abc)[0] as any;
+    return (parsed.setUpAudio({ chordsOff: true }).tracks[0] as { cmd: string; pitch: number }[])
+      .filter(e => e.cmd === 'note').map(e => e.pitch);
+  };
+
+  it('each tune as many times as it goes round, in Cadence\'s abcjs', () => {
+    const abc = buildTunesetAbc(set('Set', [{ ...ref(cooleys), repeat: 3 }, { ...ref(wiseMaid), repeat: 2 }]), lib(cooleys, wiseMaid))!;
+    const once = (c: Card) => pitches(buildTunesetAbc(set('Set', [ref(c)]), lib(c))!);
+    const [c, w] = [once(cooleys), once(wiseMaid)];
+    expect(c).toHaveLength(7);
+    expect(pitches(abc)).toEqual([...c, ...c, ...c, ...w, ...w]);
   });
 });
 

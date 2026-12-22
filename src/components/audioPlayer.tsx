@@ -4,8 +4,9 @@ import type { AudioPreset, FileEntry, ScoreFace } from '../types';
 import { generateId } from '../utils';
 import { t } from '../services/i18nService';
 import { voiceVolumePercent, setVoiceVolumePercent } from '../services/playbackVolume';
-import { playIcon, pauseIcon, stopIcon, repeatIcon, boundIcon, crossIcon, noteIcon } from './playbackIcons';
+import { playIcon, pauseIcon, stopIcon, repeatIcon, boundIcon, crossIcon, noteIcon, skipIcon } from './playbackIcons';
 import { unlockAbcjsAudio } from '../services/audioSession';
+import { isTouchPrimaryDevice } from '../services/device';
 import { AudioEngine, type AudioEffects } from './audioEngine';
 import { SyncedScore, passStartsOf } from './syncedScore';
 import type { ScoreEditor } from './scoreEditor';
@@ -16,8 +17,8 @@ import { NodeSlot } from './nodeSlot';
 import { StarIcon, PencilIcon, TrashIcon, CheckIcon, PlusIcon, AddClipIcon, CrossIcon, ResetIcon, ChevronDownIcon, TuningForkIcon } from './icons';
 import { IconButton } from './ui';
 import {
-  AUDIO_LIMITS, MIN_REGION_S, fmtTime, neutralSettings, fitSettings, sameSettings, settingsOf, suggestedPresetName,
-  neutralEffects, type AudioSettings, type AudioPresetsBinding,
+  AUDIO_LIMITS, MIN_REGION_S, SKIP_S, fmtTime, neutralSettings, fitSettings, sameSettings, settingsOf, suggestedPresetName,
+  neutralEffects, skipSeconds, skipTarget, type AudioSettings, type AudioPresetsBinding,
 } from '../services/audioPresets';
 
 export { stopCurrentAudio } from './audioEngine';
@@ -62,6 +63,17 @@ const TRANSPORT_GAP_PX = 6;
 /** One half of the transport: its buttons on one line, never squeezed —
  *  so that it is as wide on a line of its own as beside the other (halvesW). */
 const HALF_STYLE = { display: 'flex', alignItems: 'center', gap: `${TRANSPORT_GAP_PX}px`, flexShrink: 0 } as const;
+/** A half on a line of its own, still wider than the player (2026-12-21,
+ *  the review: with the skip buttons and the voice's slider, the plays half
+ *  of a 320 px phone): it wraps, centred, rather than spilling over both
+ *  edges. Cannot loop with halvesW: wrapped, the half is the player's width,
+ *  so the two still do not fit side by side. */
+const STACKED_HALF_STYLE = { ...HALF_STYLE, flexWrap: 'wrap', justifyContent: 'center', maxWidth: '100%' } as const;
+
+/** A Mac's keyboard (skipSeconds). The platform string, deprecated but the
+ *  one every browser still fills; an iPad asking for desktop pages says Mac
+ *  too, and Option+← is no back there either. */
+const IS_MAC = typeof navigator !== 'undefined' && /^Mac/.test(navigator.platform);
 
 /** Seconds either side of a bar its colour is judged over: about a bar of a
  *  reel each way — a single quaver's few frames say too little. */
@@ -81,10 +93,33 @@ function barFillsOf(share: number | null, scale?: QualityScale): { played: strin
   return { played, ahead: faded(played, AHEAD_ALPHA) };
 }
 
+/** Whether nothing is laid over the player — a dialog opened above it, a
+ *  photo shown full screen: the keys are then that layer's. Read from what is
+ *  drawn there and not from the overlay stack (overlayStack.ts), which the
+ *  player's own full page joins after the player is in it (ScoreFollowView).
+ *  Off screen counts as covered. elementFromPoint takes the same window
+ *  pixels as getBoundingClientRect, whatever the app's zoom.
+ *
+ *  Asked at the centre of what shows of each of `probes` (the waveform, the
+ *  transport, the whole player): one is enough. The whole player's alone
+ *  could fall on a scrolling dialog's header, the waveform still in view
+ *  (the review of 2026-12-21). */
+function onTop(root: HTMLElement, probes: (HTMLElement | null)[]): boolean {
+  return probes.some(p => {
+    if (!p) return false;
+    const r = p.getBoundingClientRect();
+    const x0 = Math.max(r.left, 0), x1 = Math.min(r.right, window.innerWidth);
+    const y0 = Math.max(r.top, 0), y1 = Math.min(r.bottom, window.innerHeight);
+    if (x1 <= x0 || y1 <= y0) return false;
+    const hit = document.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2);
+    return !!hit && root.contains(hit);
+  });
+}
+
 // ── Pieces ───────────────────────────────────────────────────────────────────
 
 function TransportButton({ html, title, active, onClick }: {
-  html: string; title: string; active?: boolean; onClick: () => void;
+  html: string; title: string; active?: boolean; onClick: (e: MouseEvent) => void;
 }) {
   return (
     <button
@@ -138,21 +173,22 @@ function VoiceButton({ html, title, active, onClick }: {
   );
 }
 
-/** `html` instead of `text` for an icon (`boundIcon`). As tall as the
- *  transport buttons it shares a row with — that row wraps, so a 32 px target
- *  costs it nothing. */
-function SmallButton({ text, html, title, onClick }: { text?: string; html?: string; title: string; onClick: () => void }) {
+/** One key of the bounds' group (styles.css, `.bound-seg`): the start, the
+ *  end or the cross — the score viewer's are the same, built by hand
+ *  (abcViewer.ts, mkBoundBtn). */
+function BoundSeg({ cls, html, title, onClick, disabled }: {
+  cls: string; html: string; title: string; onClick: () => void; disabled?: boolean;
+}) {
   return (
     <button
       type="button"
       title={title}
       aria-label={title}
-      class="min-w-8 min-h-8 px-1.5 text-2xs font-mono inline-flex items-center justify-center bg-transparent border border-border rounded-md text-dim cursor-pointer hover:border-dim hover:text-muted"
+      class={`bound-seg ${cls}`}
+      disabled={disabled}
       onClick={onClick}
-      {...(html !== undefined ? { dangerouslySetInnerHTML: { __html: html } } : {})}
-    >
-      {html === undefined && text}
-    </button>
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
   );
 }
 
@@ -432,8 +468,6 @@ export interface AudioPlayerHooks {
   /** The region to open on, instead of the whole file — and to move to,
    *  whenever a new object is passed. */
   region?: Region;
-  /** Plays as soon as it is loaded. */
-  autoplay?: boolean;
   /** Hears the region each time it is set — by the user's handles, the
    *  bound buttons, the reset, or the load. A transcription's passage
    *  (transcription/ui/setup.tsx, 2026-11-28). */
@@ -445,6 +479,10 @@ export interface AudioPlayerHooks {
   /** The waveform and the transport only: no tempo, transposition nor pitch
    *  — a passage being chosen, not a tune being practised. */
   bare?: boolean;
+  /** Opens looping. The player does not otherwise, until a bound is set
+   *  (loopOn): a tune under its score is practised round and round, as the
+   *  score viewer's own synth loops (ScoreFollowView). */
+  loop?: boolean;
 }
 
 /** A score drawn above the waveform, following what plays (syncedScore.tsx):
@@ -495,11 +533,33 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
 }) {
   const [playing, setPlaying] = useState(false);
   const engineRef = useRef<AudioEngine | null>(null);
-  engineRef.current ??= new AudioEngine(setPlaying);
+  /** Not looping at the opening (2026-12-22, the user), as any player: the
+   *  file's end ends it, and a skip stops at its bounds instead of going
+   *  round to the end of the file from 0:02. A bound set turns it on
+   *  (loopOn), a preset brings its own, `hooks.loop` opens it on. */
+  const loopAtOpen = hooks?.loop ?? false;
+  engineRef.current ??= (() => {
+    const e = new AudioEngine(setPlaying);
+    e.setRepeat(loopAtOpen);
+    return e;
+  })();
   const engine = engineRef.current;
 
   const [status, setStatus] = useState<Status>({ kind: 'loading' });
-  const [repeat, setRepeat] = useState(true);
+  const [repeat, setRepeat] = useState(loopAtOpen);
+  /** For the keys, whose listener is set once. */
+  const repeatRef = useRef(repeat);
+  repeatRef.current = repeat;
+  /** A bound set by the user — a button or a handle — turns the loop on
+   *  (2026-12-22, the user): setting a start and an end is asking for that
+   *  passage, round and round, as Amazing Slow Downer's Set buttons do. The
+   *  button lights up, and turns it off again. */
+  const loopOn = () => {
+    if (repeatRef.current) return;
+    repeatRef.current = true;
+    setRepeat(true);
+    engine.setRepeat(true);
+  };
   /** With a score: its notes sounded on the synth as they are reached, over
    *  the recording (syncedScore.tsx's voice — 2026-11-28, the user: to
    *  correct a transcription by ear). Off at each opening. */
@@ -630,7 +690,6 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
         setRegion({ start, end });
         if (asked) engine.seek(start);
         setStatus({ kind: 'ready', ...r });
-        if (hooks?.autoplay) void engine.play().catch(() => {});
         // Opens on the starred preset, if it is still there.
         const starred = binding?.presets.find(p => p.id === binding.defaultId);
         if (starred) {
@@ -681,6 +740,60 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
 
   // Every render may have moved a bound or the bars: redraw the moving parts.
   useEffect(updateMoving);
+
+  /** The skip buttons and ← →: from what is heard, inside the region. */
+  const skip = (by: number) => {
+    engine.seek(skipTarget(engine.position(), by, regionRef.current, durationRef.current, repeatRef.current));
+    updateMoving();
+  };
+
+  // Space plays / pauses, ← → skip (skipSeconds: Shift, Ctrl). These keys
+  // were the score's until 2026-12-21, when they moved here so that a
+  // recording without one has them too (the user, for a tester working a
+  // loop off a card's clip). Caught before anything else gets it: a button
+  // of the player pressed a moment ago (a pass's number) keeps the focus,
+  // and Space would press it again instead — but a button outside it (the
+  // dialog's close) keeps its Space. Text fields, sliders and the faces'
+  // separator keep their keys, Alt its arrows (the app's back and forward),
+  // and a layer over the player its own (onTop).
+  const rootRef = useRef<HTMLDivElement>(null);
+  const transportRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (status.kind !== 'ready') return;
+    const ours = (e: KeyboardEvent): boolean => {
+      if (e.key !== ' ' && e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return false;
+      // Option on a Mac is the fine step (skipSeconds); elsewhere Alt+← is
+      // the browser's back.
+      if (e.metaKey || (e.altKey && !(IS_MAC && e.key !== ' '))) return false;
+      const root = rootRef.current;
+      if (!root) return false;
+      const el = e.target instanceof HTMLElement ? e.target : null;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return false;
+      if (el?.closest('[role=separator],[role=slider]')) return false;
+      if (e.key === ' ' && el && !root.contains(el) && el.closest('button,a[href],[role=button]')) return false;
+      return onTop(root, [waveWrapRef.current, transportRef.current, root]);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (!ours(e)) return;
+      e.preventDefault();
+      // Not stopPropagation alone: it leaves the other listeners on
+      // document, a second player's among them.
+      e.stopImmediatePropagation();
+      // Space held down: one toggle, not one per repeat.
+      if (e.repeat && e.key === ' ') return;
+      if (e.key === ' ') { if (engine.isPlaying()) engine.pause(); else void engine.play(); }
+      else skip((e.key === 'ArrowRight' ? 1 : -1) * skipSeconds(e, IS_MAC));
+    };
+    // A focused button acts on Space's keyup: that one is swallowed too.
+    const onKeyUp = (e: KeyboardEvent) => { if (e.key === ' ' && ours(e)) e.preventDefault(); };
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('keyup', onKeyUp, true);
+    };
+    // eslint-disable-next-line
+  }, [status.kind]);
 
   // A region imposed from outside after loading (hooks.region): taken as it
   // comes, playback carrying on under it.
@@ -835,6 +948,7 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       engine.applyRegion();
+      loopOn();
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -845,19 +959,31 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
     const start = Math.min(engine.position(), r.end - MIN_REGION_S);
     setRegion({ start, end: r.end });
     engine.seek(start);
+    loopOn();
   };
   const setEndHere = () => {
     const r = regionRef.current;
     setRegion({ start: r.start, end: Math.max(engine.position(), r.start + MIN_REGION_S) });
     engine.applyRegion();
+    loopOn();
   };
-  const resetRegion = () => {
+  /** Where the cross takes the region back to: the home when there is one,
+   *  else the whole. */
+  const homeRegion = (): Region => {
     const home = hooks?.home;
     const d = durationRef.current;
     const start = home ? Math.max(0, Math.min(home.start, d - MIN_REGION_S)) : 0;
-    setRegion({ start, end: home ? Math.max(start + MIN_REGION_S, Math.min(home.end, d)) : d });
-    engine.seek(start);
+    return { start, end: home ? Math.max(start + MIN_REGION_S, Math.min(home.end, d)) : d };
   };
+  const resetRegion = () => {
+    const h = homeRegion();
+    setRegion(h);
+    engine.seek(h.start);
+  };
+  /** Nothing for the cross to take off: the region is already its home —
+   *  to the hundredth, as sameSettings judges a bound. */
+  const home = homeRegion();
+  const atHome = Math.abs(region.start - home.start) < 0.01 && Math.abs(region.end - home.end) < 0.01;
 
   if (status.kind !== 'ready') {
     return (
@@ -888,6 +1014,9 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
   // unfolds them under it: one under the other, the three took three lines
   // from the score above.
   const inRow = waveW >= rowMinW;
+  /** The skip buttons (the transport, below). Not width-based: a phone
+   *  turned sideways still has no keys. */
+  const touchSkips = !hooks?.bare && isTouchPrimaryDevice();
   // Measured before the first paint (halvesW): 0 only while nothing is drawn.
   const stacked = halvesW > waveW;
   const keyMoved = effects.transpose !== AUDIO_LIMITS.transpose.def || effects.pitch !== AUDIO_LIMITS.pitch.def;
@@ -897,7 +1026,7 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
   const gap = waveW / n;
 
   return (
-    <div style={{ width: '100%', padding: '14px 16px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', ...(score?.fill ? { flex: '1 1 0', minHeight: 0 } : {}) }}>
+    <div ref={rootRef} style={{ width: '100%', padding: '14px 16px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', ...(score?.fill ? { flex: '1 1 0', minHeight: 0 } : {}) }}>
       {binding && (
         <PresetHeader
           presets={presets}
@@ -968,7 +1097,10 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
               onClick={(e) => e.stopPropagation()}
               onPointerDown={onHandleDown(isStart)}
             >
-              <div style={{ width: '3px', height: '100%', background: 'var(--color-accent)', pointerEvents: 'none' }} />
+              {/* Green for the start, blue for the end (2026-12-22, the user):
+                  the colours of the buttons that set them, and of the bounds
+                  on the score above, in the audio sync. */}
+              <div style={{ width: '3px', height: '100%', background: isStart ? 'var(--bound-in)' : 'var(--bound-out)', pointerEvents: 'none' }} />
             </div>
           ))}
           {/* The score's passes, ON the waveform (the user, 2026-10-28): a
@@ -1006,15 +1138,30 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
 
       {/* Transport: two halves (TRANSPORT_GAP_PX, halvesW) — side by side,
           held apart, or each centred on a line of its own. */}
-      <div style={stacked
+      <div ref={transportRef} style={stacked
         ? { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: `${TRANSPORT_GAP_PX}px` }
         : { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: `${TRANSPORT_GAP_PX}px` }}>
-        <div ref={playsRef} style={HALF_STYLE}>
+        <div ref={playsRef} style={stacked ? STACKED_HALF_STYLE : HALF_STYLE}>
+          {/* Either side of Play, on a touch screen only, an icon and no
+              figure (the user, 2026-12-22): a computer has ← → for it, as
+              YouTube or VLC have nothing else, and a phone has no keys —
+              the practice apps with a waveform (Moises, Transcriby) keep
+              such buttons there, the waveform's tap being taken by seeking.
+              Not bare: the row of a passage being chosen holds on a phone
+              without them. */}
+          {touchSkips && (
+            <TransportButton html={skipIcon('back')} title={t('audioPlayer.skipBack.title')} onClick={() => skip(-SKIP_S)} />
+          )}
           <TransportButton
             html={playing ? pauseIcon() : playIcon()}
-            title={t('audioPlayer.play')}
+            // The keys said here, where a computer's hover finds them: no
+            // button there shows them any more.
+            title={t(IS_MAC ? 'audioPlayer.playKeyMac' : 'audioPlayer.playKey')}
             onClick={() => { if (engine.isPlaying()) engine.pause(); else void engine.play(); }}
           />
+          {touchSkips && (
+            <TransportButton html={skipIcon('forward')} title={t('audioPlayer.skipForward.title')} onClick={() => skip(SKIP_S)} />
+          )}
           {/* Bare, no Stop: play and pause choose a passage, and the row then
               holds on a phone (the review of 2026-11-28). */}
           {!hooks?.bare && <TransportButton html={stopIcon()} title={t('audioPlayer.stop')} onClick={() => engine.stop()} />}
@@ -1034,12 +1181,16 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
             />
           )}
         </div>
-        <div ref={passageRef} style={HALF_STYLE}>
-          <SmallButton html={boundIcon('in', 12)} title={t('audioPlayer.setStart.title')} onClick={setStartHere} />
-          <SmallButton html={boundIcon('out', 12)} title={t('audioPlayer.setEnd.title')} onClick={setEndHere} />
-          {/* The bounds taken off: a cross, as the score viewer's (the user,
-              2026-11-28) — "Clear" read as clearing the recording. */}
-          <SmallButton html={crossIcon(12)} title={t('audioPlayer.reset.title')} onClick={resetRegion} />
+        <div ref={passageRef} style={stacked ? STACKED_HALF_STYLE : HALF_STYLE}>
+          {/* One group, the score viewer's too (styles.css, `.bound-group`).
+              The bounds taken off: a cross, as the score viewer's (the user,
+              2026-11-28) — "Clear" read as clearing the recording; greyed
+              with nothing to take off, as there. */}
+          <div class="bound-group">
+            <BoundSeg cls="bound-seg-in" html={boundIcon('in', 12)} title={t('audioPlayer.setStart.title')} onClick={setStartHere} />
+            <BoundSeg cls="bound-seg-out" html={boundIcon('out', 12)} title={t('audioPlayer.setEnd.title')} onClick={setEndHere} />
+            <BoundSeg cls="bound-seg-clear" html={crossIcon(12)} title={t('audioPlayer.reset.title')} onClick={resetRegion} disabled={atHome} />
+          </div>
           {!inRow && !hooks?.bare && (
             // An icon, the names in its tooltip: worded, it did not fit the row
             // of a 360 px phone (measured: 341 px wanted for 320).
