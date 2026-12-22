@@ -14,7 +14,8 @@ import { isDriveConnected } from '../../services/driveService';
 import { describeFailure } from '../../services/networkRequest';
 import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import { editAnalyserModule, analyserModuleOf } from '../model';
-import { detectionsOnCards, setDetectionOn, notesInAnalysis } from '../detections';
+import { detectionsOnCards, setDetectionOn, notesInAnalysis, clipPadding, CLIP_PAD_CHOICES_S } from '../detections';
+import { CustomSelect } from '../../components/customSelect';
 import { appState, mutate, getContext } from '../../store';
 import { listLiveBackups, restoreLiveBackup, discardLiveBackup, type LiveBackupEntry } from '../liveBackup';
 import { keepRecordings, setKeepRecordings } from '../keepRecordings';
@@ -85,6 +86,37 @@ function SettingRow({ checked, onToggle, label, hint, children }: {
       </div>
       {hintOpen && <ExplainText class="mt-2">{hint}</ExplainText>}
       {children}
+    </div>
+  );
+}
+
+/** The general settings' trigger for a choice (components/settingsModal.tsx). */
+const SELECT_TRIGGER = 'flex items-center gap-2 text-sm bg-bg border border-border rounded px-3 py-1.5 text-primary cursor-pointer hover:border-accent';
+
+/** "Margin around clips" (2026-12-22, the user): SettingRow's line, a choice
+ *  where it has a switch. The clips already cut keep theirs — said in the
+ *  hint, since nothing on screen would show it. */
+function ClipPaddingRow() {
+  const [hintOpen, setHintOpen] = useState(false);
+  const label = t('sessions.clipPadding');
+  return (
+    <div>
+      <div class="flex items-center gap-1.5">
+        <span class="text-sm text-primary min-w-0">{label}</span>
+        <ExplainButton open={hintOpen} onToggle={() => setHintOpen(o => !o)} />
+        <span class="ml-auto shrink-0 flex">
+          <CustomSelect
+            value={String(clipPadding(appState.value))}
+            options={CLIP_PAD_CHOICES_S.map(n => ({ value: String(n), label: t('sessions.clipPadding.value', { n }) }))}
+            // Written as chosen, the default too (TuneAnalyserModuleData).
+            onChange={(v) => { void mutate(s => editAnalyserModule(s, m => { m.clipPadding = Number(v); })); }}
+            triggerClass={`${SELECT_TRIGGER} w-24`}
+            align="right"
+            ariaLabel={label}
+          />
+        </span>
+      </div>
+      {hintOpen && <ExplainText class="mt-2">{t('sessions.clipPadding.hint')}</ExplainText>}
     </div>
   );
 }
@@ -578,6 +610,7 @@ function SessionSettingsBody() {
         }}
       />
 
+      <ClipPaddingRow />
       <hr class="border-border" />
       <RecognitionIndexesBlock />
       <hr class="border-border" />

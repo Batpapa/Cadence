@@ -75,6 +75,12 @@ let stretchFactory: Promise<StretchFactory> | null = null;
 /** The library's file again, emitted as is by webpack: its AudioWorklet
  *  module. Loaded in a worklet, the file registers its processor itself (its
  *  "AudioWorklet side"), so nothing there depends on its source text. */
+/** After the start's output time, how long before the region's end is sent
+ *  to the node (sendState): a timer's slack, so that the start is behind the
+ *  worklet's clock when the stop arrives. Nothing is heard of it — the stop
+ *  itself is still scheduled at the region's exact end. */
+const STOP_AFTER_START_MS = 30;
+
 const STRETCH_WORKLET_URL = new URL('../../node_modules/signalsmith-stretch/SignalsmithStretch.mjs', import.meta.url).href;
 
 /** The library, loaded as the very file it ships. Left to itself it builds its
@@ -156,6 +162,9 @@ export class AudioEngine {
   /** The region's natural end without repeat, as a timer: the node only
    *  falls silent there, and the player has to know it stopped. */
   private endTimer = 0;
+  /** The node's own stop at the region's end, sent once playback is under
+   *  way (sendState). */
+  private stopTimer = 0;
   private suspendTimer = 0;
 
   private playing = false;
@@ -200,7 +209,8 @@ export class AudioEngine {
   /** Tells the node everything, effective `lead` from now — the node's own
    *  latency, so the change is taken exactly on time rather than "caught up"
    *  with. From `from` when given (a seek), else from wherever playback will
-   *  be by then. A schedule() call drops whatever was scheduled after it, the
+   *  be by then. A schedule() call drops whatever was scheduled after the
+   *  moment it is CALLED (not after its own time: see the stop below), the
    *  region's end included, so this is the one place that schedules, and it
    *  re-arms that end every time. */
   private sendState(from?: number): void {
@@ -222,9 +232,20 @@ export class AudioEngine {
       loopEnd: this.repeat ? this.regionEnd : 0,
     });
     clearTimeout(this.endTimer);
+    clearTimeout(this.stopTimer);
     if (!this.repeat) {
       const end = out + Math.max(0, this.regionEnd - input) / this.anchorRate;
-      void stretch.schedule({ output: end, active: false });
+      // The node's stop at the region's end is sent only once `out` has
+      // passed, never with the start (2026-12-22): the library (1.3.2) cuts
+      // its schedule at the time of the call, not at the change's own output
+      // as its README says — `('outputTime' in objIn) ? … : currentTime` —
+      // so a stop sent at once dropped the start, still `lead` ahead, and the
+      // player played nothing at all without repeat: silent on a PC, where
+      // the two messages reached the worklet within the same `lead`. Once
+      // the start is under way it is behind `currentTime` and stays.
+      this.stopTimer = window.setTimeout(() => {
+        if (this.playing && this.stretch === stretch) void stretch.schedule({ output: end, active: false });
+      }, (out - audioCtx.currentTime) * 1000 + STOP_AFTER_START_MS);
       this.endTimer = window.setTimeout(() => this.handleEnd(), (end - audioCtx.currentTime + this.deviceLag()) * 1000);
     }
   }
@@ -253,6 +274,7 @@ export class AudioEngine {
    *  library then fades out as it catches up, rather than cutting. */
   private halt(): void {
     clearTimeout(this.endTimer);
+    clearTimeout(this.stopTimer);
     this.setPlaying(false);
     if (this.stretch && this.audioCtx) void this.stretch.schedule({ output: this.audioCtx.currentTime, active: false });
     this.suspendSoon();
@@ -268,6 +290,7 @@ export class AudioEngine {
 
   private teardown(): void {
     clearTimeout(this.endTimer);
+    clearTimeout(this.stopTimer);
     clearTimeout(this.suspendTimer);
     this.stretch?.disconnect();
     this.stretch = null;

@@ -14,7 +14,8 @@ import type { Input, InputFormat, OutputFormat, Source } from 'mediabunny';
 
 type Mediabunny = typeof import('mediabunny');
 
-/** Seconds of slack added on each side of a detection before cutting.
+/** Seconds of slack added on each side of a detection when its clip is cut,
+ *  unless the user chose otherwise ("Margin around clips", 2026-12-22).
  *
  *  A detection's bounds used to be the raw span of the observation windows,
  *  which happened to run about 5s wide on each side and gave every clip a
@@ -22,9 +23,12 @@ type Mediabunny = typeof import('mediabunny');
  *  musical boundaries (median error ~1s), which is what the timeline and the
  *  detection want but leaves a clip starting exactly on the first note — and
  *  the estimate is unbiased, so it is late as often as early. This restores
- *  deliberately what the old imprecision gave by accident. Clamped to the
- *  recording below, so the edges of a session are safe. */
-const CLIP_PAD_S = 3;
+ *  deliberately what the old imprecision gave by accident — and the time to
+ *  breathe before the tune starts, which is why a tester liked them (the
+ *  user, 2026-12-20). Clamped to the recording (extractClip), so the edges
+ *  of a session are safe. */
+export const CLIP_PAD_DEFAULT_S = 3;
+
 
 /** How an audio file of a given container is labelled and written back out. */
 interface Container {
@@ -156,7 +160,9 @@ export interface ExtractedClip {
   extension: string;
 }
 
-/** Cuts [start, end] (plus CLIP_PAD_S on each side) out of the session audio.
+/** Cuts [start, end], plus `pad` seconds on each side, out of the session
+ *  audio — the margin the user chose (session/detections.ts, clipPadding),
+ *  kept to the recording.
  *
  *  Throws when the recording's format is not one read here, or when its audio
  *  cannot be copied as-is: there is deliberately no encoder to fall back on. */
@@ -164,12 +170,13 @@ export async function extractClip(
   sessionAudio: Blob,
   start: number,
   end: number,
+  pad: number,
   onProgress?: (ratio: number) => void,
 ): Promise<ExtractedClip> {
   const { mb, input } = await openAudioInput(sessionAudio);
   try {
-    const from = Math.max(0, start - CLIP_PAD_S);
-    const to = Math.min(end + CLIP_PAD_S, await input.computeDuration());
+    const from = Math.max(0, start - pad);
+    const to = Math.min(end + pad, await input.computeDuration());
     return await copySlice(mb, input, from, to, onProgress);
   } finally {
     input.dispose();
@@ -229,7 +236,8 @@ export async function copySlice(
       // than being silently transcoded.
       mode: 'forced',
       // Whole packets around each bound instead of a cut inside one — a few
-      // tens of milliseconds, next to the seconds of padding.
+      // tens of milliseconds, nothing next to a tune's length (and to the
+      // margin, when there is one).
       boundaryPolicy: 'expand',
       // Timestamps may be shifted as copying requires: a clip is a file of its
       // own, nothing expects its timeline to line up with the recording's.

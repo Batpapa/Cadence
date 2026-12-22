@@ -10,6 +10,7 @@ import { attachmentFor, uploadAttachmentSoon, condemnAttachmentFile } from '../.
 import { tunesetAbcPlaceholder, addTunesetAbcOnConvert, defaultTuneRepeat } from '../../services/abcService';
 import { retargetedHistory } from '../../services/reviewEntries';
 import { extractClip } from '../audio/clipExtract';
+import { clipPadding } from '../detections';
 import { getContext } from '../../store';
 import { detectionReviewId, reviewEntryTs, type SessionClock } from '../reviewLink';
 import { cardsByTuneId, setCardFor } from '../tunesets';
@@ -70,7 +71,7 @@ export async function prepareSetClip(
   audio: Blob,
   onProgress?: (ratio: number) => void,
 ): Promise<PreparedClip> {
-  const clip = await extractClip(audio, span.start, span.end, onProgress);
+  const clip = await extractClip(audio, span.start, span.end, clipPadding(getContext().user), onProgress);
   const entry = await fileToEntry(new File([clip.blob], setClipFileName(session, setCard.name, span, clip.extension), { type: clip.blob.type }));
   return { att: await attachmentFor(entry, getContext().user), clipOf: setClipKey(session, span) };
 }
@@ -102,7 +103,7 @@ export async function recutSetClip(
   const oldExt = existing.name.split('.').pop() ?? '';
   const wasDefaultName = existing.name === setClipFileName(session, card.name, previous, oldExt);
 
-  const clip = await extractClip(audio, span.start, span.end);
+  const clip = await extractClip(audio, span.start, span.end, clipPadding(getContext().user));
   const name = wasDefaultName ? setClipFileName(session, card.name, span, clip.extension) : existing.name;
   const entry = await fileToEntry(new File([clip.blob], name, { type: clip.blob.type }));
   const att = await attachmentFor(entry, getContext().user);
@@ -183,7 +184,7 @@ export function SetClipControls({ session, setCard, span, audioAvailable, getAud
     try {
       const audio = await getAudio();
       if (!audio) throw new Error(t('sessions.clip.unavailable'));
-      const clip = await extractClip(audio, span.start, span.end, r => setDownloadTitle(t('sessions.extracting', { pct: Math.round(r * 100) })));
+      const clip = await extractClip(audio, span.start, span.end, clipPadding(getContext().user), r => setDownloadTitle(t('sessions.extracting', { pct: Math.round(r * 100) })));
       downloadBlob(clip.blob, setClipFileName(session, setCard?.name ?? t('sessions.set.label'), span, clip.extension));
     } catch (err) {
       setDownloadError(String(err));

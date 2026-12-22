@@ -379,14 +379,15 @@ export function clipEntryName(index: number, total: number, tune: string, extens
 
 /** Every detection's clip, in playing order, in one zip (2026-10-25). The same
  *  clip the card's "attach" cuts (clipExtract.ts): the recording's own
- *  container, no re-encoding, the same padding. STORE zip: the entries are
- *  compressed audio already.
+ *  container, no re-encoding, the same margin — `pad`, the user's
+ *  (clipPadding). STORE zip: the entries are compressed audio already.
  *
  *  All or nothing: a clip that cannot be cut fails the whole export rather
  *  than leaving a zip that is quietly one tune short. */
 export async function exportAnalysisClipsZip(
   session: Analysis,
   audio: Blob,
+  pad: number,
   nameOf: NameOf = rawName,
   onProgress?: (done: number, total: number) => void,
 ): Promise<void> {
@@ -396,7 +397,7 @@ export async function exportAnalysisClipsZip(
   const entries: ZipEntry[] = [];
   for (const [i, d] of dets.entries()) {
     onProgress?.(i, dets.length);
-    const clip = await extractClip(audio, d.start, endOf(d, session));
+    const clip = await extractClip(audio, d.start, endOf(d, session), pad);
     entries.push({ name: clipEntryName(i, dets.length, nameOf(d), clip.extension), data: new Uint8Array(await clip.blob.arrayBuffer()) });
   }
   onProgress?.(dets.length, dets.length);

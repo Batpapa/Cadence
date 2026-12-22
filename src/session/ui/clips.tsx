@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { cardOfTuneId } from '../detections';
+import { cardOfTuneId, clipPadding } from '../detections';
 import type { AppContext, AppState, FileAttachment } from '../../types';
 import { t } from '../../services/i18nService';
 import { AddClipIcon, ClipAttachedIcon } from '../../components/icons';
@@ -118,7 +118,7 @@ export async function prepareClip(
   audio: Blob,
   onProgress?: (ratio: number) => void,
 ): Promise<PreparedClip> {
-  const clip = await extractClip(audio, ann.start, ann.end ?? session.duration, onProgress);
+  const clip = await extractClip(audio, ann.start, ann.end ?? session.duration, clipPadding(getContext().user), onProgress);
   const entry = await fileToEntry(new File([clip.blob], clipFileName(session, ann, clip.extension), { type: clip.blob.type }));
   // A clip is the biggest thing this app attaches by itself — the ten that
   // dominated one real library were nearly all clips — so it goes through the
@@ -199,7 +199,7 @@ export async function recutAttachedClip(
   const oldExt = existing.name.split('.').pop() ?? '';
   const wasDefaultName = existing.name === clipFileName(session, wasAnn, oldExt);
 
-  const clip = await extractClip(audio, ann.start, ann.end ?? session.duration);
+  const clip = await extractClip(audio, ann.start, ann.end ?? session.duration, clipPadding(getContext().user));
   const name = wasDefaultName ? clipFileName(session, ann, clip.extension) : existing.name;
   const entry = await fileToEntry(new File([clip.blob], name, { type: clip.blob.type }));
 
@@ -271,7 +271,7 @@ export function ClipControls({ ann, session, audioAvailable, getAudio, ctx, onAt
     try {
       const audio = await getAudio();
       if (!audio) throw new Error(t('sessions.clip.unavailable'));
-      const clip = await extractClip(audio, ann.start, ann.end ?? session.duration, ratio => {
+      const clip = await extractClip(audio, ann.start, ann.end ?? session.duration, clipPadding(getContext().user), ratio => {
         setDownloadTitle(t('sessions.extracting', { pct: Math.round(ratio * 100) }));
       });
       downloadBlob(clip.blob, clipFileName(session, ann, clip.extension));

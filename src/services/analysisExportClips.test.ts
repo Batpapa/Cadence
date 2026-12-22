@@ -8,12 +8,12 @@ import { readZip } from './zip';
 // to is what the export adds around it — the order, the numbering, names a
 // file system accepts, and nothing downloaded when one clip fails.
 
-const cuts: { start: number; end: number }[] = [];
+const cuts: { start: number; end: number; pad: number }[] = [];
 let failAt = -1;
 vi.mock('../session/audio/clipExtract', () => ({
-  extractClip: async (_audio: Blob, start: number, end: number) => {
+  extractClip: async (_audio: Blob, start: number, end: number, pad: number) => {
     if (cuts.length === failAt) throw new Error('clip_cannot_copy: x');
-    cuts.push({ start, end });
+    cuts.push({ start, end, pad });
     return { blob: new Blob([`clip ${start}-${end}`], { type: 'audio/webm' }), extension: 'webm' };
   },
 }));
@@ -44,11 +44,12 @@ describe('exportAnalysisClipsZip', () => {
       det({ id: 'c', title: 'open', start: 500, end: null }),
     ]);
     const progress: [number, number][] = [];
-    await exportAnalysisClipsZip(session, new Blob(['audio']), d => d.title === 'second' ? 'Cooley\'s / The Wise: Maid' : d.title!,
+    await exportAnalysisClipsZip(session, new Blob(['audio']), 5, d => d.title === 'second' ? 'Cooley\'s / The Wise: Maid' : d.title!,
       (done, total) => progress.push([done, total]));
 
-    // An open detection runs to the recording's end, as in the other exports.
-    expect(cuts).toEqual([{ start: 10, end: 100 }, { start: 200, end: 300 }, { start: 500, end: 600 }]);
+    // An open detection runs to the recording's end, as in the other exports;
+    // each cut with the margin it was given.
+    expect(cuts).toEqual([{ start: 10, end: 100, pad: 5 }, { start: 200, end: 300, pad: 5 }, { start: 500, end: 600, pad: 5 }]);
     expect(progress).toEqual([[0, 3], [1, 3], [2, 3], [3, 3]]);
 
     expect(downloads).toHaveLength(1);
@@ -67,7 +68,7 @@ describe('exportAnalysisClipsZip', () => {
   it('downloads nothing when one clip cannot be cut', async () => {
     failAt = 1;
     const session = analysis([det({ start: 0, end: 10 }), det({ start: 20, end: 30 }), det({ start: 40, end: 50 })]);
-    await expect(exportAnalysisClipsZip(session, new Blob(['audio']))).rejects.toThrow('clip_cannot_copy');
+    await expect(exportAnalysisClipsZip(session, new Blob(['audio']), 3)).rejects.toThrow('clip_cannot_copy');
     expect(downloads).toHaveLength(0);
   });
 });

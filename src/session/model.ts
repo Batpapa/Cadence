@@ -378,6 +378,13 @@ export interface TuneAnalyserModuleData {
    *  from then on; a `false` stored while absence meant on still reads as
    *  off. Read it through `notesInAnalysis()`. */
   notesInAnalysis?: boolean;
+  /** "Margin around clips" (2026-12-22, the user): the seconds added before
+   *  and after a detection when its clip is cut — attached to a card,
+   *  downloaded, exported. Absent = CLIP_PAD_DEFAULT_S. Always written as the
+   *  number chosen, the default too, so a choice outlives a change of default.
+   *  Changing it leaves the clips already cut as they are. Read it through
+   *  `clipPadding()` only, which also refuses a value it does not offer. */
+  clipPadding?: number;
   // `pitchShift` (the instruments' pitch in semitones, 2026-09-13) and
   // `anyPitch` (2026-11-07) were settings here, retired the same day the engine
   // started looking in every key and tuning by itself (ffWorker.ts). Synced

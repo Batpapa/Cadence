@@ -76,9 +76,11 @@ function clipName(d: Detection, title: string, duration: number, extension: stri
   return `${nameOf(d)} — ${title} (${mmss(d.start)}–${mmss(d.end ?? duration)}).${extension}`;
 }
 
+/** With the analyser's margin as it comes: this page has no settings, and
+ *  no user to keep one for. */
 async function cutClip(sound: Blob, d: Detection, duration: number) {
-  const { extractClip } = await import('../session/audio/clipExtract');
-  return extractClip(sound, d.start, d.end ?? duration);
+  const { extractClip, CLIP_PAD_DEFAULT_S } = await import('../session/audio/clipExtract');
+  return extractClip(sound, d.start, d.end ?? duration, CLIP_PAD_DEFAULT_S);
 }
 
 export async function downloadClip(run: Run, title: string, d: Detection, sound: Blob): Promise<void> {

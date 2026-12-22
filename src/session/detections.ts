@@ -2,6 +2,7 @@ import type { Card } from '../types';
 import { analyserModuleOf, type Analysis, type Detection } from './model';
 import { cardIdOf, cardTuneId } from './recognition/cardIndex';
 import { indexedTuneIdOf } from './recognition/externalIndex';
+import { CLIP_PAD_DEFAULT_S } from './audio/clipExtract';
 
 // ── "Detected in": the sessions where a card's tune was recognised ────────────
 // The third twin of cardRefService's findBacklinks/findSetsContaining, and for
@@ -122,6 +123,21 @@ export function setDetectionOn(user: { modules?: Record<string, unknown> }): boo
  *  only an explicit `true` shows them. */
 export function notesInAnalysis(user: { modules?: Record<string, unknown> }): boolean {
   return analyserModuleOf(user)?.notesInAnalysis === true;
+}
+
+/** The margin of a clip until the user chooses one: clipExtract.ts's
+ *  CLIP_PAD_DEFAULT_S, where the reasons for 3 s are. */
+
+/** What the setting offers. None at all is a choice too: the clip exactly
+ *  on the bounds, for whoever has set them by ear. */
+export const CLIP_PAD_CHOICES_S = [0, 1, 2, 3, 5, 10] as const;
+
+/** The margin a clip is cut with now. A stored value the setting does not
+ *  offer — from a later version, or written by hand — reads as the default
+ *  rather than as whatever it says. */
+export function clipPadding(user: { modules?: Record<string, unknown> }): number {
+  const v = analyserModuleOf(user)?.clipPadding;
+  return (CLIP_PAD_CHOICES_S as readonly number[]).includes(v as number) ? v! : CLIP_PAD_DEFAULT_S;
 }
 
 

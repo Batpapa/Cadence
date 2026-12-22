@@ -12,7 +12,7 @@ import { formatBytes } from '../../utils';
 import { copyText } from '../../services/fileTransfer';
 import type { Analysis, Detection } from '../model';
 import { tuneName, useTuneNames } from './tuneNames';
-import { setDetectionOn } from '../detections';
+import { setDetectionOn, clipPadding } from '../detections';
 import { getContext } from '../../store';
 
 // ── Share a session (annotations + optionally the audio) via a short key —
@@ -272,7 +272,7 @@ function ShareSessionModal({ session }: { session: Analysis }) {
     const total = session.annotations.length;
     setClips({ phase: 'cutting', done: 0, total });
     try {
-      await exportAnalysisClipsZip(session, audio, nameOf, (done, n) => setClips({ phase: 'cutting', done, total: n }));
+      await exportAnalysisClipsZip(session, audio, clipPadding(getContext().user), nameOf, (done, n) => setClips({ phase: 'cutting', done, total: n }));
       closeModal();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findCardDetections, indexTuneId, cardsByExternalTuneId, cardOfTuneId, detectionTuneId, detectionsOnCards, notesInAnalysis, sessionsOf } from './detections';
+import { findCardDetections, indexTuneId, cardsByExternalTuneId, cardOfTuneId, detectionTuneId, detectionsOnCards, notesInAnalysis, sessionsOf, clipPadding, CLIP_PAD_CHOICES_S } from './detections';
 import { findByExternalId } from '../services/theSessionService';
 import { TUNE_ANALYSER_MODULE_KEY, type Analysis, type Detection } from './model';
 import type { Card } from '../types';
@@ -166,6 +166,24 @@ describe('notesInAnalysis', () => {
     expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {} } } })).toBe(false);
     expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {}, notesInAnalysis: true } } })).toBe(true);
     expect(notesInAnalysis({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {}, notesInAnalysis: false } } })).toBe(false);
+  });
+});
+
+describe('clipPadding', () => {
+  const withPad = (clipPadding: unknown) => ({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {}, clipPadding } } });
+
+  it('is 3 s until chosen', () => {
+    expect(clipPadding({})).toBe(3);
+    expect(clipPadding({ modules: { [TUNE_ANALYSER_MODULE_KEY]: { sessions: {} } } })).toBe(3);
+  });
+
+  it('reads every choice it offers, none at all included', () => {
+    for (const n of CLIP_PAD_CHOICES_S) expect(clipPadding(withPad(n))).toBe(n);
+    expect(clipPadding(withPad(0))).toBe(0);
+  });
+
+  it('takes a value it does not offer as the default', () => {
+    for (const v of [4, -1, 600, NaN, '5', null]) expect(clipPadding(withPad(v))).toBe(3);
   });
 });
 
