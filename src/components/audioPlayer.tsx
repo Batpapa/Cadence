@@ -14,6 +14,7 @@ import { localMatch, type FollowResult } from '../session/scoreFollow';
 import { qualityColour, faded, type QualityScale } from './followColour';
 import { CustomSelect } from './customSelect';
 import { NodeSlot } from './nodeSlot';
+import { onTop } from './onTop';
 import { StarIcon, PencilIcon, TrashIcon, CheckIcon, PlusIcon, AddClipIcon, CrossIcon, ResetIcon, ChevronDownIcon, TuningForkIcon } from './icons';
 import { IconButton } from './ui';
 import {
@@ -93,28 +94,7 @@ function barFillsOf(share: number | null, scale?: QualityScale): { played: strin
   return { played, ahead: faded(played, AHEAD_ALPHA) };
 }
 
-/** Whether nothing is laid over the player — a dialog opened above it, a
- *  photo shown full screen: the keys are then that layer's. Read from what is
- *  drawn there and not from the overlay stack (overlayStack.ts), which the
- *  player's own full page joins after the player is in it (ScoreFollowView).
- *  Off screen counts as covered. elementFromPoint takes the same window
- *  pixels as getBoundingClientRect, whatever the app's zoom.
- *
- *  Asked at the centre of what shows of each of `probes` (the waveform, the
- *  transport, the whole player): one is enough. The whole player's alone
- *  could fall on a scrolling dialog's header, the waveform still in view
- *  (the review of 2026-12-21). */
-function onTop(root: HTMLElement, probes: (HTMLElement | null)[]): boolean {
-  return probes.some(p => {
-    if (!p) return false;
-    const r = p.getBoundingClientRect();
-    const x0 = Math.max(r.left, 0), x1 = Math.min(r.right, window.innerWidth);
-    const y0 = Math.max(r.top, 0), y1 = Math.min(r.bottom, window.innerHeight);
-    if (x1 <= x0 || y1 <= y0) return false;
-    const hit = document.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2);
-    return !!hit && root.contains(hit);
-  });
-}
+// onTop lived here until 2026-12-22: onTop.ts, shared with the loop editor.
 
 // ── Pieces ───────────────────────────────────────────────────────────────────
 
@@ -483,6 +463,11 @@ export interface AudioPlayerHooks {
    *  (loopOn): a tune under its score is practised round and round, as the
    *  score viewer's own synth loops (ScoreFollowView). */
   loop?: boolean;
+  /** No loop editor (loopEditor.tsx) behind the region's times: the audio
+   *  sync's full page (ScoreFollowView), over which a dialog would open out
+   *  of sight — dialogs stand at z-50, the page at z-[100]. A bare player
+   *  never has one. */
+  noLoopEditor?: boolean;
 }
 
 /** A score drawn above the waveform, following what plays (syncedScore.tsx):
@@ -547,6 +532,12 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
 
   const [status, setStatus] = useState<Status>({ kind: 'loading' });
   const [repeat, setRepeat] = useState(loopAtOpen);
+  /** The loop editor is open, on this player's engine (openLoopEditor), and
+   *  what closes it — the player going away takes it along, or it would go
+   *  on with an engine nobody owns (the review of 2026-12-22). */
+  const editorOpenRef = useRef(false);
+  const closeEditorRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => closeEditorRef.current?.(), []);
   /** For the keys, whose listener is set once. */
   const repeatRef = useRef(repeat);
   repeatRef.current = repeat;
@@ -804,7 +795,12 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
     appliedAsk.current = askedRegion;
     const d = durationRef.current;
     const start = Math.max(0, Math.min(askedRegion.start, d - MIN_REGION_S));
-    setRegion({ start, end: Math.max(start + MIN_REGION_S, Math.min(askedRegion.end, d)) });
+    const next = { start, end: Math.max(start + MIN_REGION_S, Math.min(askedRegion.end, d)) };
+    // The loop editor has the engine (openLoopEditor): the player takes the
+    // region, the engine gets it back when the editor closes — an alignment
+    // landing meanwhile cut its listening short (the review of 2026-12-22).
+    if (editorOpenRef.current) { regionRef.current = next; setRegionState(next); onRegionRef.current?.(next); return; }
+    setRegion(next);
     engine.applyRegion();
     // eslint-disable-next-line
   }, [askedRegion, status.kind]);
@@ -985,6 +981,46 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
   const home = homeRegion();
   const atHome = Math.abs(region.start - home.start) < 0.01 && Math.abs(region.end - home.end) < 0.01;
 
+  /** The loop placed finely (loopEditor.tsx, 2026-12-22, the user): offered
+   *  in a card's player and under a score, not where a passage is only being
+   *  chosen (bare) nor on the audio sync's full page. */
+  const loopEditable = !hooks?.bare && !hooks?.noLoopEditor;
+  const openLoopEditor = () => {
+    // Once: a double click, or Space on the button still focused under the
+    // dialog, opened a second editor on the same engine (the review of
+    // 2026-12-22).
+    if (editorOpenRef.current) return;
+    editorOpenRef.current = true;
+    /** Given back on Cancel, when it is still in the loop. */
+    const wasAt = engine.position();
+    void import('./loopEditor').then(({ showLoopEditor }) => { closeEditorRef.current = showLoopEditor({
+      engine,
+      duration: durationRef.current,
+      origin: originRef.current,
+      region: { ...regionRef.current },
+      passStarts: marksRef.current.at,
+      // The player looping its region: the join is what it will hear.
+      joinAtOpen: repeatRef.current,
+      // The editor borrowed the engine's region and loop to listen with:
+      // they are put back — the new region if one was applied, which turns
+      // the loop on as any bound set does (loopOn).
+      onClose: (applied) => {
+        editorOpenRef.current = false;
+        closeEditorRef.current = null;
+        engine.pause();
+        if (applied) {
+          setRegion(applied);
+          loopOn();
+        }
+        const r = regionRef.current;
+        engine.setRegionBounds(r.start, r.end);
+        engine.setRepeat(repeatRef.current);
+        engine.seek(!applied && wasAt >= r.start && wasAt <= r.end ? wasAt : r.start);
+        updateMoving();
+      },
+    }); }, () => { editorOpenRef.current = false; });
+  };
+
   if (status.kind !== 'ready') {
     return (
       <div style={{ width: '100%', padding: '14px 16px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', ...(score?.fill ? { flex: '1 1 0', minHeight: 0 } : {}) }}>
@@ -1131,7 +1167,23 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
         </div>
         <div class="flex justify-between text-2xs font-mono text-dim">
           <span ref={timeCurrentRef} />
-          <span class="text-center">{`${fmtTime(origin + region.start)} → ${fmtTime(origin + region.end)}`}</span>
+          {/* The region's times open the loop editor, as a detection's times
+              open the bound editor in an analysis — a pencil says so. */}
+          {loopEditable ? (
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 bg-transparent border-0 p-0 font-mono text-2xs text-dim cursor-pointer hover:text-primary"
+              title={t('audioPlayer.loopEditor.open')}
+              aria-label={t('audioPlayer.loopEditor.open')}
+              // Blurred: left focused under the dialog, Space pressed it again.
+              onClick={(e) => { e.currentTarget.blur(); openLoopEditor(); }}
+            >
+              {`${fmtTime(origin + region.start)} → ${fmtTime(origin + region.end)}`}
+              <PencilIcon size={10} />
+            </button>
+          ) : (
+            <span class="text-center">{`${fmtTime(origin + region.start)} → ${fmtTime(origin + region.end)}`}</span>
+          )}
           <span>{fmtTime(origin + duration)}</span>
         </div>
       </div>

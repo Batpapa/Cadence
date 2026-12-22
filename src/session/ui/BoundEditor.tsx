@@ -12,13 +12,11 @@ import { tuneName } from './tuneNames';
 import {
   contextWindow, waveformFitsContext, loupeDecodeWindow, clampBound,
   snapMarks, passMarks, alignmentMarks, findSnap, findTwin, clampLinked, closingSnap, missingRanges,
-  LOUPE_HALF_S, PEAK_BUCKET_S, SNAP_TOLERANCE_S, CTX_SNAP_PX, type SnapMark, type BoundTwin,
+  LOUPE_HALF_S, SNAP_TOLERANCE_S, CTX_SNAP_PX, type SnapMark, type BoundTwin,
 } from './boundEditorModel';
 import { suggestBounds, type BoundSuggestion } from '../boundSuggestClient';
-import {
-  makePeakBuffer, readInto, isRead, levelOver,
-  type PeakBuffer, type WaveRead,
-} from '../audio/localWaveform';
+import { makePeakBuffer, readInto, type PeakBuffer, type WaveRead } from '../audio/localWaveform';
+import { fmtFine, fmtShort, fmtDelta, cssVar, fitCanvas, drawWave } from './waveCanvas';
 import { useMediaVolume } from '../../components/useMediaVolume';
 import { TuneFacts } from './abcPreview';
 
@@ -108,72 +106,8 @@ const POST_ROLL_S = 2;
  *  jog. A finger never holds perfectly still. */
 const LOUPE_CLICK_SLOP_PX = 4;
 
-const fmtFine = (s: number): string => {
-  const m = Math.floor(Math.max(0, s) / 60);
-  const r = Math.max(0, s) - m * 60;
-  return `${m}:${r < 10 ? '0' : ''}${r.toFixed(2)}`;
-};
-const fmtShort = (s: number): string => {
-  const m = Math.floor(Math.max(0, s) / 60);
-  return `${m}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
-};
-const fmtDelta = (d: number): string => `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)} s`;
-
-const cssVar = (name: string): string =>
-  getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
-
-/** Sizes a canvas to its box in real device pixels and hands back a context
- *  whose coordinates are plain layout pixels.
- *
- *  The scale is read from the bounding rect rather than assumed to be the
- *  device ratio: the app can be under a CSS zoom on <html>, which multiplies
- *  the rect without touching clientWidth (see the zoom note in utils). Drawing
- *  through the ratio alone would then be soft on exactly the strips that are
- *  meant to be read to the pixel. */
-function fitCanvas(cv: HTMLCanvasElement, box: HTMLElement): { g: CanvasRenderingContext2D; w: number; h: number } | null {
-  const w = box.clientWidth, h = box.clientHeight;
-  if (w <= 0 || h <= 0) return null;
-  const rect = box.getBoundingClientRect();
-  const scale = (rect.width / w) * Math.min(3, window.devicePixelRatio || 1);
-  const bw = Math.max(1, Math.round(w * scale)), bh = Math.max(1, Math.round(h * scale));
-  if (cv.width !== bw) cv.width = bw;
-  if (cv.height !== bh) cv.height = bh;
-  const g = cv.getContext('2d');
-  if (!g) return null;
-  g.setTransform(scale, 0, 0, scale, 0, 0);
-  g.clearRect(0, 0, w, h);
-  return { g, w, h };
-}
-
-/** The envelope, drawn as a mirrored bar per pixel column.
- *
- *  A column nobody has decoded yet is a hairline, never a bar: an unread
- *  stretch drawn at zero height is indistinguishable from silence, and the one
- *  thing this strip must not do is invent a pause where the file has music. */
-function drawWave(
-  g: CanvasRenderingContext2D, w: number, yTop: number, yH: number,
-  t0: number, t1: number, buf: PeakBuffer | null, inFrom: number, inTo: number,
-): void {
-  const mid = yTop + yH / 2, half = yH / 2 - 1;
-  const cOut = cssVar('--color-dim'), cIn = cssVar('--color-accent');
-  const perPx = (t1 - t0) / w;
-  for (let x = 0; x < w; x++) {
-    const ta = t0 + x * perPx;
-    const inside = ta >= inFrom && ta < inTo;
-    if (!buf || !isRead(buf, ta)) {
-      g.globalAlpha = .2;
-      g.fillStyle = cOut;
-      g.fillRect(x, mid - .5, 1, 1);
-      continue;
-    }
-    const level = perPx <= PEAK_BUCKET_S ? levelOver(buf, ta, ta + PEAK_BUCKET_S) : levelOver(buf, ta, ta + perPx);
-    const bar = Math.max(1, level * half);
-    g.globalAlpha = inside ? .95 : .5;
-    g.fillStyle = inside ? cIn : cOut;
-    g.fillRect(x, mid - bar, 1, bar * 2);
-  }
-  g.globalAlpha = 1;
-}
+// fmtFine, fmtShort, fmtDelta, cssVar, fitCanvas and drawWave lived here until
+// 2026-12-22: in waveCanvas.ts now, shared with the audio player's loop editor.
 
 interface BoundEditorProps {
   ann: Detection;
@@ -1140,15 +1074,19 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
           <span class="icon-disc w-9 h-9">{playing ? <PauseIcon size={12} /> : <PlayIcon size={12} />}</span>
         </IconButton>
         {/* Two toggle chips: on, they take the app's "set" tint. */}
+        {/* The icon alone, the name in the tooltip (2026-12-22, the user):
+            it is the audio player's own loop, which says it already — as
+            the loop editor's (components/loopEditor.tsx). */}
         <button
-          class={`chip min-h-9 px-3 cursor-pointer disabled:opacity-40 disabled:cursor-default ${
+          class={`chip min-h-9 min-w-9 px-2 justify-center cursor-pointer disabled:opacity-40 disabled:cursor-default ${
             loop ? 'chip-toggle-on' : 'hover:border-accent hover:text-primary'}`}
           disabled={!audioUrl}
           aria-pressed={loop}
+          aria-label={t('sessions.bounds.loop')}
           title={t('sessions.bounds.loopHint')}
           onClick={toggleLoop}
         >
-          <RepeatIcon size={14} /> {t('sessions.bounds.loop')}
+          <RepeatIcon size={14} />
         </button>
         {/* Snapping sits in the transport row since 2026-09-22, in the place
             the "Bound here" button held: what it now clicks onto is mostly the

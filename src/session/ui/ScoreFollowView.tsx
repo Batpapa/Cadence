@@ -409,7 +409,9 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
     // user — the score is the point of the dialog, it gets the room).
     <div ref={rootRef} class={`flex-1 min-h-0 flex flex-col${page ? '' : ' -mx-4 -mt-3.5'}`}>
       <AudioPlayer
-        hooks={{ ...hooks, region }}
+        // No loop editor on the full page: its dialog would open under it
+        // (AudioPlayerHooks.noLoopEditor).
+        hooks={{ ...hooks, region, noLoopEditor: page }}
         score={score ? { abc: score.abc, meter: score.meter, follow, maxHeight: 'none', fill: true, face: face.value, rowEnd, tint, quality: scaleOf(target), keyShift: shift, below: page ? undefined : below, editor } : undefined}
       />
     </div>

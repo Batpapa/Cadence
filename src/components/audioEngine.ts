@@ -206,6 +206,11 @@ export class AudioEngine {
 
   isPlaying(): boolean { return this.playing; }
 
+  /** The decoded sound, to be read and never written: the loop editor's
+   *  waveform (loopEditor.tsx), drawn from what is already in memory rather
+   *  than decoded a second time. Null until loaded. */
+  decoded(): AudioBuffer | null { return this.buffer; }
+
   /** Tells the node everything, effective `lead` from now — the node's own
    *  latency, so the change is taken exactly on time rather than "caught up"
    *  with. From `from` when given (a seek), else from wherever playback will
