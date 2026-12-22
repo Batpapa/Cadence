@@ -4,7 +4,7 @@ import { t } from '../../services/i18nService';
 import { showModal, closeModal, updateTopModal } from '../../components/modal';
 import { copyText } from '../../services/fileTransfer';
 import { exportDetectedTunesCSV, exportDetectedTunesTXT, detectedTunesTextReport, type DetectedTuneLine } from '../../services/analysisExport';
-import { ShareChoiceCard, SHARE_ICON_CSV, SHARE_ICON_TXT, SHARE_ICON_FILE_UP, SHARE_ICON_CLIPBOARD } from './ShareSessionModal';
+import { ShareChoiceCard, SHARE_ICON_CSV, SHARE_ICON_TXT, SHARE_ICON_CLIPBOARD } from './ShareSessionModal';
 
 // ── Export the Detections tab's selection (2026-10-28) ───────────────────────
 // The card library's export, minus the Cadence Cards package: a tune heard is
@@ -25,7 +25,7 @@ function ExportDetectionsModal({ lines }: { lines: DetectedTuneLine[] }) {
     return (
       <div class="space-y-2">
         <ShareChoiceCard
-          icon={SHARE_ICON_FILE_UP}
+          icon={SHARE_ICON_TXT}
           label={t('library.export.file')}
           desc={t('sessions.ranking.export.txtDesc')}
           onClick={() => { exportDetectedTunesTXT(lines); closeModal(); }}

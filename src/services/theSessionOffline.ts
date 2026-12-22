@@ -118,13 +118,15 @@ export function apiAbc(abc: string): string {
 export interface OrderedSetting { id: number; date: string; popularity: number }
 
 /** The settings in the API's `orderby=popular` order. The API sorts them with
- *  PHP's sort (zendSort.ts), starting from its default order — by date, which
- *  keeps a setting merged in from another tune where its date puts it — with
- *  a comparison that answers "after" for two equal counts. That is what
- *  decides between settings with the same popularity, and the most common
- *  case of all is no popularity at all: 1 865 tunes have only 0s. Found and
- *  checked against the live API (2026-12-21): a stable sort by count gets the
- *  order of 93 tunes of 131 right, this 130, and the first setting of all 131. */
+ *  an ORDER BY in SQL (Jeremy, 2026-12-22), which leaves settings with the
+ *  same popularity in an order nothing specifies — and the most common case
+ *  of all is no popularity at all: 1 865 tunes have only 0s. What gives that
+ *  order here is PHP's sort (zendSort.ts), starting from the API's default
+ *  order — by date, which keeps a setting merged in from another tune where
+ *  its date puts it — with a comparison that answers "after" for two equal
+ *  counts. Found and checked against the live API (2026-12-21): a stable sort
+ *  by count gets the order of 93 tunes of 131 right, this 130, and the first
+ *  setting of all 131. An imitation that matches, not the API's own code. */
 export function settingsInApiOrder<S extends OrderedSetting>(settings: readonly S[]): S[] {
   const byDate = [...settings].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
   return zendSort(byDate, (a, b) => (a.popularity > b.popularity ? -1 : 1));

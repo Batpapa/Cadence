@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cardPackageBlob, cardDependencies, ownCopyOf, parseCardPackage, readCardPackage, deckScopeContent, placeDeckPackage, shapeAlreadyHere, packageKindOf, packageExtensions, looseCardsOf } from './importExport';
+import { cardPackageBlob, cardDependencies, ownCopyOf, parseCardPackage, readCardPackage, deckScopeContent, placeDeckPackage, shapeAlreadyHere, packageKindOf, packageExtensions, looseCardsOf, cardListText, cardsTextReport, cardsCsv } from './importExport';
 import { readZipBlob } from './zip';
-import { isNote, noteText } from './notes';
+import { isNote, noteText, noteFile } from './notes';
 import type { AppState, Attachment, Card } from '../types';
 
 // ── The gate an export cannot get past ──────────────────────────────────────
@@ -518,5 +518,85 @@ describe('a package of decks and folders', () => {
     // A folder empty in the package too is not "left empty".
     const t2 = receiver();
     expect(placeDeckPackage(t2, { cards: [], decks: [], folders: [{ id: U(9), name: 'Empty', parentId: null }] }).emptied).toBe(0);
+  });
+});
+
+// ── A deck's list for people who do not run Cadence (2026-12-22) ─────────────
+
+describe('the read-only text exports', () => {
+  const tune = (id: string, name: string, tags: string[]): Card =>
+    ({ id, name, defaultImportance: 1, type: 'tune', tags, content: { notes: '', attachments: [] } }) as unknown as Card;
+  const cooley = tune('c1', "Cooley's", ['type::reel', 'key::Eminor']);
+  const kesh = tune('c2', 'The Kesh', ['type::jig']);
+  const mine = tune('c3', 'My own tune', ['practise']);
+  const set = {
+    ...tune('s1', 'Tuesday set', ['type::jig']), type: 'tuneset',
+    tunes: [{ id: 'c2', title: 'The Kesh' }, { id: 'gone', title: "Morrison's", repeat: 2 }],
+  } as Card;
+  const all = { c1: cooley, c2: kesh, c3: mine, s1: set };
+
+  it('lists a deck in its order: the type in brackets, a set with its tunes under it', () => {
+    expect(cardListText([cooley, set, mine], all, 'Session du mardi').split('\r\n')).toEqual([
+      'Session du mardi',
+      '',
+      "- Cooley's (reel)",
+      '- Tuesday set',
+      '    The Kesh (jig)',
+      // Not in the library: the set's own snapshot of the title, no type.
+      "    Morrison's ×2",
+      '- My own tune',
+    ]);
+  });
+
+  it('heads a library selection as the report does', () => {
+    const lines = cardListText([kesh], all).split('\r\n');
+    expect(lines[0]).toMatch(/^Cadence — cards export — \d{4}-\d{2}-\d{2}$/);
+    expect(lines.slice(1)).toEqual(['', '- The Kesh (jig)']);
+  });
+
+  it("opens a deck's CSV and report on the same facts, headed as an analysis's", () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 22, 12));
+    try {
+      const user = { decks: {}, cardWorks: {}, currentProfileId: 'p' } as unknown as AppState;
+      const deck = { name: 'Session', attachments: [noteFile('Tuesdays, 9 pm\nBring the D whistle', 'Notes', false)] };
+      expect(cardsCsv([kesh], user, deck).split('\r\n')).toEqual([
+        'Deck,Session',
+        'Exported,2026-12-22',
+        'Cards,1',
+        'Notes,"Tuesdays, 9 pm\\nBring the D whistle"',
+        '',
+        'Name,Aliases,Type,Tags,Decks,Importance per deck,Tunes,Notes',
+        'The Kesh,,tune,type::jig,,,,',
+      ]);
+      expect(cardsTextReport([kesh], user, deck).split('\r\n').slice(0, 7)).toEqual([
+        'Session',
+        'Exported: 2026-12-22',
+        'Cards:    1',
+        'Notes:    Tuesdays, 9 pm',
+        '          Bring the D whistle',
+        '',
+        '─'.repeat(60),
+      ]);
+      // A deck without notes: no Notes line.
+      expect(cardsCsv([], user, { name: 'Session' }).split('\r\n').slice(0, 4)).toEqual(['Deck,Session', 'Exported,2026-12-22', 'Cards,0', '']);
+      // The library's selection: the report's name, the same facts; the CSV the table alone.
+      expect(cardsTextReport([], user).split('\r\n')).toEqual(['Cadence — cards export', 'Exported: 2026-12-22', 'Cards:    0']);
+      expect(cardsCsv([], user).split('\r\n')[0]).toBe('Name,Aliases,Type,Tags,Decks,Importance per deck,Tunes,Notes');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps no review history in the report', () => {
+    const user = {
+      decks: { d1: { id: 'd1', name: 'Session', entries: [{ cardId: 'c1' }] } },
+      cardWorks: { 'p:c1': { history: [{ ts: Date.UTC(2026, 10, 3), rating: 'good' }] } },
+      currentProfileId: 'p',
+    } as unknown as AppState;
+    const report = cardsTextReport([cooley], user, { name: 'Session' });
+    expect(report.split('\r\n')[0]).toBe('Session');
+    expect(report).toContain('Decks:    Session');
+    expect(report).not.toMatch(/Reviews|good|2026-11-03/);
   });
 });

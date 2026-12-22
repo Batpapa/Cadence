@@ -5,7 +5,7 @@ import { fromAttrs, originOf } from '../components/navOrigin';
 import { pct, availabilityColor, timeAgo, formatBytes } from '../utils';
 import { scoreWithAliases, NO_SCORE_MATCH, type AliasMatch } from '../services/nameSearch';
 import { copyText } from '../services/fileTransfer';
-import { TrashIcon, SortAlphaIcon, ClockIcon, CalendarPlusIcon, StarIcon, CheckIcon, ScatterPlotIcon, GaugeIcon, FlameIcon, StudyIcon, ArrowLeftIcon, ArrowRightIcon, CrossIcon, PlusIcon, MoreHorizontalIcon, UploadIcon, NotesIcon, CopyIcon, ShareIcon, iconElement } from '../components/icons';
+import { TrashIcon, SortAlphaIcon, ClockIcon, CalendarPlusIcon, StarIcon, CheckIcon, ScatterPlotIcon, GaugeIcon, FlameIcon, StudyIcon, ArrowLeftIcon, ArrowRightIcon, CrossIcon, PlusIcon, MoreHorizontalIcon, UploadIcon, NotesIcon, CopyIcon, ShareIcon, CsvIcon, iconElement } from '../components/icons';
 import { CARD_TYPES, cardTypeLabelKey, knownCardType, isTune } from '../services/cardTypeService';
 import { cardTypesOffered } from '../services/extensions';
 import { CARD_SOURCES, cardSource, cardSourceLabel } from '../services/cardSourceService';
@@ -15,7 +15,7 @@ import { deckPins } from '../components/deckPins';
 import { generateId } from '../utils';
 import { tagsWithTunes, setsMatchTuneTags } from '../services/cardRefService';
 import { CardMap } from '../components/cardMap';
-import { exportCards, exportCardsCSV, exportCardsTXT, cardsTextReport, cardPackageBlob, packageKindOf, type PackageKind, type PackageDeck, type PackageCardFolder } from '../services/importExport';
+import { exportCards, exportCardsCSV, exportCardsTXT, cardsTextReport, cardListText, cardPackageBlob, packageKindOf, type ExportedDeck, type PackageKind, type PackageDeck, type PackageCardFolder } from '../services/importExport';
 import { uploadShare, isAbortError, ShareTooLargeError, shareFailure } from '../services/shareService';
 import { confirmModal, closeAllModals, bindBackdropClose, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from '../components/modal';
 import { modalMaxW, modalMaxH } from '../services/zoomService';
@@ -100,10 +100,11 @@ export function showExportModal(
     looseCards?: Card[];
   },
 ): void {
-  // Built per row: an Element can only sit in one place of the DOM.
+  // Built per row: an Element can only sit in one place of the DOM. The same
+  // icons, at the same size, as the analyser's export windows
+  // (ShareSessionModal's SHARE_ICON_*, 2026-12-22).
   const iconCdc   = () => iconElement(UploadIcon, 20);
-  // A spreadsheet grid: no icon of icons.tsx draws one, so it stays drawn here.
-  const iconCsv   = () => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/></svg>`;
+  const iconCsv   = () => iconElement(CsvIcon, 20);
   const iconTxt   = () => iconElement(NotesIcon, 20);
   const iconClip  = () => iconElement(CopyIcon, 20);
   const iconFile  = () => iconElement(UploadIcon, 20);
@@ -160,14 +161,13 @@ export function showExportModal(
   // The `.choice-card` row (ChoiceCard's vanilla twin): accent icon, the
   // description on screen rather than in a tooltip a finger never sees, and
   // the hover from the class instead of a per-row colour painted in JS.
-  const mkChoice = (makeIcon: () => Element | string, label: string, desc: string, onClick: () => void) => {
+  const mkChoice = (makeIcon: () => Element, label: string, desc: string, onClick: () => void) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'choice-card';
     const iconWrap = document.createElement('span');
     iconWrap.className = 'shrink-0 flex items-center text-accent';
-    const icon = makeIcon();
-    if (typeof icon === 'string') iconWrap.innerHTML = icon; else iconWrap.append(icon);
+    iconWrap.append(makeIcon());
     const text = document.createElement('span');
     text.className = 'flex-1 min-w-0';
     const labelEl = document.createElement('span');
@@ -188,22 +188,42 @@ export function showExportModal(
   // Cadence's own format, named for what it carries — cards (.cdc), a deck
   // (.cdd), a folder (.cdf): importExport.ts's packageKindOf.
   const kind = shape ? packageKindOf(shape) : 'cards';
-  const pkgLabel = t('library.export.cdc');   // the selection's row and window: a deck or a folder shows its own title
+  // CSV and TXT beside the package: the library's selection, and a deck
+  // (2026-12-22, the user: a deck's list of tunes for people who do not run
+  // Cadence — not a folder's, nor Home's).
+  // The kind the window was opened for, not the content's: Home holding one
+  // deck alone is still Home (its `kind`, always a folder).
+  // The deck: its name, and its notes for the head of the CSV and the report.
+  const deck: ExportedDeck | undefined = shape && (shape.kind ?? kind) === 'deck'
+    ? { name: shape.name, attachments: shape.decks[0]?.attachments }
+    : undefined;
+  const deckName = deck?.name;
+  const withFormats = !shape || deck !== undefined;
+  // The package's row and window, where there are formats to choose from:
+  // named for what it carries, as an analysis's « Analyse Cadence »
+  // (ShareSessionModal). A folder or Home shows its own title instead.
+  const pkgLabel = t(deckName !== undefined ? 'library.export.cdd' : 'library.export.cdc');
   const pkgDesc = shape?.desc ?? t(kind === 'cards' ? 'library.export.cdcDesc' : kind === 'deck' ? 'library.export.cddDesc' : 'library.export.cdfDesc');
   const loose = shape?.looseCards ?? [];
   let withLoose = false;
   const packaged = () => (withLoose ? [...cards, ...loose] : cards);
+  // The TXT is the short list unless this is ticked, as an analysis's
+  // (ShareSessionModal) — a deck's and the selection's alike (2026-12-22).
+  let txtDetailed = false;
+  const txtText = () => (txtDetailed
+    ? cardsTextReport(cards, user, deck)
+    : cardListText(cards, appState.value.cards, deckName));
+  const txtDesc = t(deckName !== undefined ? 'deck.export.txtDesc' : 'library.export.txtDesc');
 
-  // The library's selection only: CSV and TXT, beside the package.
   const renderRoot = () => {
-    titleEl.textContent = t('library.exportSelected');
+    titleEl.textContent = shape ? shape.title : t('library.exportSelected');
     backBtn.classList.add('hidden');
     body.innerHTML = '';
     const cdc = mkChoice(iconCdc, pkgLabel, pkgDesc, renderCdc);
     cdc.dataset.tour = 'export-cdc';
     body.appendChild(cdc);
-    body.appendChild(mkChoice(iconCsv, 'CSV', t('library.export.csvDesc'), () => { close(); exportCardsCSV(cards, user); }));
-    body.appendChild(mkChoice(iconTxt, 'TXT', t('library.export.txtDesc'), renderTxt));
+    body.appendChild(mkChoice(iconCsv, 'CSV', t('library.export.csvCardsDesc'), () => { close(); exportCardsCSV(cards, user, deck); }));
+    body.appendChild(mkChoice(iconTxt, 'TXT', txtDesc, renderTxt));
   };
 
   // Same two-level shape as renderCdc: one format, two destinations. The
@@ -214,10 +234,23 @@ export function showExportModal(
     backBtn.classList.remove('hidden');
     backBtn.onclick = renderRoot;
     body.innerHTML = '';
-    body.appendChild(mkChoice(iconTxt, t('library.export.file'), t('library.export.txtDesc'),
-      () => { close(); exportCardsTXT(cards, user); }));
+    // modal.tsx's confirmModalWithOption checkbox, read at the click.
+    const label = document.createElement('label');
+    label.className = 'flex items-center gap-2 cursor-pointer select-none pb-1';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'card-checkbox';
+    checkbox.checked = txtDetailed;
+    checkbox.onchange = () => { txtDetailed = checkbox.checked; };
+    const text = document.createElement('span');
+    text.className = 'text-xs text-muted';
+    text.textContent = t('library.export.txtDetailed');
+    label.append(checkbox, text);
+    body.appendChild(label);
+    body.appendChild(mkChoice(iconTxt, t('library.export.file'), txtDesc,
+      () => { close(); exportCardsTXT(txtText(), deckName); }));
     const copyRow = mkChoice(iconClip, t('common.copyToClipboard'), t('common.copyToClipboardDesc'), () => {
-      void copyText(cardsTextReport(cards, user)).then(ok => {
+      void copyText(txtText()).then(ok => {
         const label = copyRow.querySelector('.js-choice-label');
         if (label) label.textContent = t(ok ? 'common.copied' : 'common.copyFailed');
         label?.classList.toggle('text-primary', ok);
@@ -230,12 +263,12 @@ export function showExportModal(
     body.appendChild(copyRow);
   };
 
-  // A deck or a folder has no CSV or TXT (never asked for — 2026-12-18, the
-  // user): its window opens straight on the package's two destinations, with
-  // no level above to go back to.
+  // A folder and Home have no CSV or TXT (never asked for — 2026-12-18, the
+  // user): their window opens straight on the package's two destinations,
+  // with no level above to go back to.
   const renderCdc = () => {
-    titleEl.textContent = shape ? shape.title : pkgLabel;
-    backBtn.classList.toggle('hidden', !!shape);
+    titleEl.textContent = withFormats ? pkgLabel : shape!.title;
+    backBtn.classList.toggle('hidden', !withFormats);
     backBtn.onclick = renderRoot;
     body.innerHTML = '';
     if (loose.length > 0) {
@@ -308,7 +341,7 @@ export function showExportModal(
   };
 
   document.body.appendChild(overlay);
-  if (shape) renderCdc(); else renderRoot();
+  if (withFormats) renderRoot(); else renderCdc();
 }
 
 /** The "no type" chip. A sentinel rather than the empty string so it can never

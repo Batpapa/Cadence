@@ -222,12 +222,13 @@ export interface ScoreMeasure {
   sections: MeasuredSection[];
 }
 
-/** The narrowest staff on which every line of the ABC fits whole at
- *  `minSpacing` — the same test as `sectionBreaks`, so a staff this wide cuts
- *  no line. Null when the measured widths do not line up with the structure. */
-export function wholeLinesWidth(structure: SourceMeasures, measured: MeasuredSection[], minSpacing: number): number | null {
+/** Per line of the ABC that holds music, the narrowest staff it fits whole on
+ *  at `minSpacing` — the same test as `sectionBreaks`, so a staff this wide
+ *  does not cut it. Null when the measured widths do not line up with the
+ *  structure. */
+function wholeLineWidths(structure: SourceMeasures, measured: MeasuredSection[], minSpacing: number): number[] | null {
   if (structure.length !== measured.length) return null;
-  let widest = 0;
+  const widths: number[] = [];
   structure.forEach((lines, s) => {
     const m = measured[s]!;
     let first = 0, start = 0;
@@ -236,13 +237,41 @@ export function wholeLinesWidth(structure: SourceMeasures, measured: MeasuredSec
       if (line.some(Boolean)) {
         let w = 0;
         for (let i = start; i <= last; i++) w += m.measureWidths[i] ?? 0;
-        widest = Math.max(widest, m.left + w * minSpacing);
+        widths.push(m.left + w * minSpacing);
         start = last + 1;
       }
       first = last + 1;
     }
   });
-  return widest;
+  return widths;
+}
+
+/** The staff a score is laid out on in a `box` it may shrink into, no smaller
+ *  than `minScale`: the widest one that keeps a line of the ABC whole it would
+ *  cut in the box, within that limit, so as many lines as can be stay whole
+ *  and the notes no smaller than that takes. The lines too long for it are
+ *  cut there, as they would have been anyway. The box itself when no line
+ *  gains: then nothing is made smaller for nothing.
+ *
+ *  Until 2026-12-22 it was all or nothing — shrunk only when EVERY line fit
+ *  — and one line too long left the score as if there were no minimum.
+ *  Bédou's Wissahickon Drive (thesession.org/tunes/1769), on a phone at 50 %:
+ *  six of its ten lines hold five bars, and the reel stayed at two bars a line
+ *  throughout, its lines of four with them.
+ *
+ *  `margins` is what the drawing adds to the staff on its sides (abcjs's
+ *  `paddingleft` + `paddingright`): it is narrowed with the rest, so a staff
+ *  `w` is drawn at (box + margins) / (w + margins) of the normal size. Left
+ *  out, the same reel at 50 % kept five lines cut that, whole, are drawn at
+ *  51 % (2026-12-22, a 390 px phone: staff 13,7 px cut, 13,5 whole). */
+export function shrunkStaffWidth(
+  structure: SourceMeasures, measured: MeasuredSection[], minSpacing: number, box: number, minScale: number, margins = 0,
+): number {
+  let staff = box;
+  for (const w of wholeLineWidths(structure, measured, minSpacing) ?? []) {
+    if (w > staff && (w + margins) * minScale <= box + margins) staff = w;
+  }
+  return staff === box ? box : Math.ceil(staff);
 }
 
 /** Draws a score with its lines where the ABC has them, on a staff no wider
@@ -250,11 +279,11 @@ export function wholeLinesWidth(structure: SourceMeasures, measured: MeasuredSec
  *  drawing, `.abc-score-paper svg`).
  *
  *  `minScale` (1 = never) lets a score SHRINK rather than cut its lines: when
- *  a line of the ABC does not fit the box, the staff is laid out as wide as
- *  the widest line needs and the drawing, wider than its box, is narrowed to
- *  it (`.abc-score-paper svg`'s `max-width`), notes and all — provided that
- *  takes them no smaller than `minScale`. A score that would need to go
- *  smaller is drawn as without it, its lines cut at full size. Bédou,
+ *  a line of the ABC does not fit the box, the staff is laid out wider, as
+ *  wide as the longest line that fits whole no smaller than `minScale` needs
+ *  (`shrunkStaffWidth`), and the drawing, wider than its box, is narrowed to
+ *  it (`.abc-score-paper svg`'s `max-width`), notes and all. A line too long
+ *  even for that is cut on that staff. Bédou,
  *  2026-12-15: on a phone, a reel's four bars a line as its transcriber wrote
  *  them, as TheSession shows them, rather than two.
  *
@@ -283,14 +312,14 @@ export function engraveScore(
     };
   }
   const box = options.staffwidth as number;
-  let staffwidth = box;
-  if (minScale < 1) {
-    const whole = wholeLinesWidth(measure.structure, measure.sections, MIN_BAR_SPACING);
-    // Shrunk only when that keeps every line whole. Cutting at the smallest
-    // size instead made notes smaller for no line gained (2026-12-17, the
-    // test page: Cooley's at 80 % went from 26 to 21,5 px, 10 lines to 9).
-    if (whole !== null && whole > box && whole * minScale <= box) staffwidth = Math.ceil(whole);
-  }
+  // Not laid out at the smallest size allowed, but at the size a line needs to
+  // stay whole: cutting at the smallest made notes smaller for no line gained
+  // (2026-12-17, the test page: Cooley's at 80 % went from 26 to 21,5 px,
+  // 10 lines to 9).
+  // abcjs's own defaults when the caller gives none (15 and 50).
+  const margins = (typeof options.paddingleft === 'number' ? options.paddingleft : 15)
+    + (typeof options.paddingright === 'number' ? options.paddingright : 50);
+  const staffwidth = minScale < 1 ? shrunkStaffWidth(measure.structure, measure.sections, MIN_BAR_SPACING, box, minScale, margins) : box;
   const lineBreaks = scoreLineBreaks(measure.structure, measure.sections, staffwidth, MIN_BAR_SPACING);
   if (!lineBreaks) return abcjs.renderAbc(target, source, { ...options, wrap: FALLBACK_WRAP });
   // One array PER SECTION, which is what abcjs's code reads (wrap_lines.js,

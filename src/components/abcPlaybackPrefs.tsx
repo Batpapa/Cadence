@@ -254,7 +254,7 @@ function AbcPrefs({ onApply, onSyntaxCheck }: { onApply: () => void; onSyntaxChe
         )}>
           <Select
             value={String(abcMinNotePercent(user))}
-            options={MIN_NOTE_PERCENTS.map(p => ({ value: String(p), label: p === 100 ? t('fileViewer.abc.minNote.never') : `${p} %` }))}
+            options={MIN_NOTE_PERCENTS.map(p => ({ value: String(p), label: p === 100 ? t('fileViewer.abc.minNote.never') : p === 0 ? t('fileViewer.abc.minNote.always') : `${p} %` }))}
             onChange={(v) => void mutate(st => { st.abcMinNotePercent = parseInt(v, 10); }).then(() => onApply())}
           />
         </PrefRow>

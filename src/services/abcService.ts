@@ -891,15 +891,28 @@ export function abcPaperSetting(user: { abcPaper?: AbcPaper }): string {
  *  5,5 mm. Below, the sizes of a conductor's dense score (rastral 8, 3,7 mm,
  *  ~55 %), meant to be read more than played from. Measured the same day on a
  *  390 px phone (the test page): jigs kept whole from 70 %, most reels only
- *  near 55 %, which is TheSession's size there. */
-export const MIN_NOTE_PERCENTS = [100, 90, 80, 70, 60, 55, 50];
+ *  near 55 %, which is TheSession's size there.
+ *
+ *  40 added on 2026-12-22, below any engraver's size, for the reels written
+ *  five bars to a line (a first ending and the second on the same line, as in
+ *  the Wissahickon Drive, thesession.org/tunes/1769): those need ~44 % to stay
+ *  whole on a phone. 30 and 0 the same day, the user's: 0 for "always keep
+ *  the lines whole", at whatever size that takes — an ABC with a whole part
+ *  on one line is then drawn tiny, which is what was chosen. A bundle without
+ *  them reads a stored 40, 30 or 0 as the default. 55 taken out the same day
+ *  (the user), with that much room below it. */
+export const MIN_NOTE_PERCENTS = [100, 90, 80, 70, 60, 50, 40, 30, 0];
 export const DEFAULT_MIN_NOTE_PERCENT = 80;
 
 export function abcMinNotePercent(user: { abcMinNotePercent?: number }): number {
   const stored = user.abcMinNotePercent;
   // Clamped against the offered values: this comes back from a synced blob
-  // another bundle may have written.
-  return typeof stored === 'number' && MIN_NOTE_PERCENTS.includes(stored) ? stored : DEFAULT_MIN_NOTE_PERCENT;
+  // another bundle may have written. A size no longer offered (55, chosen
+  // between 2026-12-17 and 12-22) reads as the nearest one above it: never
+  // smaller than its user accepted. Read so, not rewritten: the stored choice
+  // stays theirs.
+  if (typeof stored !== 'number' || !(stored >= 0 && stored <= 100)) return DEFAULT_MIN_NOTE_PERCENT;
+  return MIN_NOTE_PERCENTS.filter(p => p >= stored).at(-1)!;
 }
 
 /** Paper colour, ink colour, and the colours the playback cursor and the

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import abcjs from 'abcjs';
-import { sourceMeasures, sourceQuavers, scoreLineBreaks, cappedStaffWidth, wholeLinesWidth, type MeasuredSection } from './abcLineBreaks';
+import { sourceMeasures, sourceQuavers, scoreLineBreaks, cappedStaffWidth, shrunkStaffWidth, type MeasuredSection, type SourceMeasures } from './abcLineBreaks';
 
 // Muireann's, setting 1902 on TheSession — the tune of the report (2026-10-23).
 const MUIREANNS = `X:1
@@ -132,21 +132,51 @@ describe('the widest staff worth drawing on', () => {
   });
 });
 
-describe('the narrowest staff that keeps every line whole', () => {
+describe('the staff a score shrinks onto', () => {
   // What a score is laid out on when it shrinks rather than cut (engraveScore's
-  // minScale): every line of the ABC must fit there, and no narrower staff.
-  const whole = wholeLinesWidth(structure, MEASURED, 1.3)!;
+  // minScale), in a box of 300.
   const asWritten = [[4, 8, 13, 17, 22, 27, 32]];
+  const whole = shrunkStaffWidth(structure, MEASURED, 1.3, 300, 0.01);
 
-  it('keeps Muireann\'s lines as written on that staff', () => {
-    expect(scoreLineBreaks(structure, MEASURED, Math.ceil(whole), 1.3)).toEqual(asWritten);
+  it('keeps all Muireann\'s lines as written when it may shrink enough', () => {
+    expect(whole).toBeGreaterThan(300);
+    expect(scoreLineBreaks(structure, MEASURED, whole, 1.3)).toEqual(asWritten);
   });
 
   it('cuts one of them on a staff a pixel narrower', () => {
-    expect(scoreLineBreaks(structure, MEASURED, Math.floor(whole) - 1, 1.3)).not.toEqual(asWritten);
+    expect(scoreLineBreaks(structure, MEASURED, whole - 2, 1.3)).not.toEqual(asWritten);
   });
 
-  it('gives up when the widths do not match the structure', () => {
-    expect(wholeLinesWidth(structure, [], 1.3)).toBeNull();
+  it('stops at the smallest size allowed', () => {
+    expect(shrunkStaffWidth(structure, MEASURED, 1.3, 300, 300 / whole + 0.01)).toBeLessThan(whole);
+  });
+
+  // Two ABC lines of bars 100 wide after a clef of 50, at a spacing of 1: one
+  // of three bars, whole from a staff of 350, one of six, whole from 650.
+  const uneven: SourceMeasures = [[[true, true, true], [true, true, true, true, true, true]]];
+  const widths: MeasuredSection[] = [{ left: 50, measureWidths: Array(9).fill(100) as number[] }];
+
+  it('keeps whole the lines it can when another is too long for it', () => {
+    // The Wissahickon Drive at 50 % (2026-12-22) was drawn at full size, all
+    // its lines cut, for its lines of five bars.
+    expect(shrunkStaffWidth(uneven, widths, 1, 300, 0.5)).toBe(350);
+    expect(scoreLineBreaks(uneven, widths, 350, 1)).toEqual([[2, 5]]);
+  });
+
+  it('takes every line whole once it may shrink enough for the longest', () => {
+    expect(shrunkStaffWidth(uneven, widths, 1, 300, 0.4)).toBe(650);
+    expect(scoreLineBreaks(uneven, widths, 650, 1)).toEqual([[2]]);
+  });
+
+  it('counts the drawing\'s margins, which shrink with the rest', () => {
+    // At 0.47 the staff of 650 alone needs 305,5 of a box of 300; drawn with
+    // margins of 50, 700 × 0.47 = 329 of 350.
+    expect(shrunkStaffWidth(uneven, widths, 1, 300, 0.47)).toBe(350);
+    expect(shrunkStaffWidth(uneven, widths, 1, 300, 0.47, 50)).toBe(650);
+  });
+
+  it('leaves the box alone when no line gains', () => {
+    expect(shrunkStaffWidth(uneven, widths, 1, 300, 0.9)).toBe(300);
+    expect(shrunkStaffWidth(structure, [], 1.3, 300, 0.5)).toBe(300);
   });
 });

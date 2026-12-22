@@ -13,6 +13,8 @@ import { sanitizeAudioPresets } from './audioPresets';
 import { buildZipBlob, readZipBlob, isZipBlob, type ZipBlobEntry } from './zip';
 import { buildBackup } from './fullBackup';
 import { isNote, noteText, takeTextNotes } from './notes';
+import { isTuneset } from './cardTypeService';
+import { TYPE_GROUP, tagAncestors, tagLabel } from './tagGroups';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -748,6 +750,11 @@ export function parseCardPackageFromText(text: string): Card[] {
 // TXT and CSV carry the SAME fields, which is why they share `cardFacts` below
 // rather than each reaching into the card themselves. Two independent readers
 // drift the moment a field is added to one of them; one reader cannot.
+//
+// No review history in either (2026-12-22, the user): these files are what
+// goes to people who do not run Cadence — a session's or a festival's list of
+// tunes — and someone's ratings have no business there. A backup or a package
+// is where reviews travel.
 
 interface CardFacts {
   name: string;
@@ -758,13 +765,10 @@ interface CardFacts {
   importances: string;
   tunes: string;
   notes: string;
-  reviewCount: string;
-  reviews: string;
 }
 
 function cardFacts(card: Card, user: AppState): CardFacts {
   const cardDecks = Object.values(user.decks).filter(d => d.entries.some(e => e.cardId === card.id));
-  const history = user.cardWorks[`${user.currentProfileId}:${card.id}`]?.history ?? [];
   return {
     name: card.name,
     aliases: cardAliases(card).join('; '),
@@ -783,8 +787,6 @@ function cardFacts(card: Card, user: AppState): CardFacts {
     // The notes' texts (services/notes.ts), those in hand: one outside the
     // blob would have to come down first, which a report does not wait for.
     notes: card.content.attachments.filter(isNote).map(noteText).filter(t => t.trim()).join('\n\n'),
-    reviewCount: String(history.length),
-    reviews: history.map(e => `${new Date(e.ts).toISOString().slice(0, 10)}:${e.rating}`).join('; '),
   };
 }
 
@@ -795,29 +797,63 @@ function csvEscape(v: string): string {
   return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-/** CSV export — read-only, no reimport intended. */
-export function exportCardsCSV(cards: Card[], user: AppState): void {
+/** A file's name: the deck's when the export is one (2026-12-22), else the
+ *  library's dated default. downloadBlob makes either safe for a file. */
+function exportFileName(deckName: string | undefined, ext: string): string {
+  return deckName ? `${deckName}.${ext}` : `cadence-cards-${toDateStr(new Date())}.${ext}`;
+}
+
+/** The deck an export is made of, as the package carries it: its name, and
+ *  its notes among its attachments. */
+export type ExportedDeck = Pick<PackageDeck, 'name' | 'attachments'>;
+
+/** What the export says about itself, above its cards: the detailed TXT's
+ *  header and a deck CSV's leading block, from this one reader so the two
+ *  cannot drift — analysisExport.ts's analysisFacts, which the user asked
+ *  these to follow (2026-12-22). The day it was made and how many cards; a
+ *  deck's notes, those in hand, as a card's are (cardFacts), and none says
+ *  nothing. The name is not here: each format places it its own way. */
+function exportFacts(cards: readonly Card[], deck?: ExportedDeck): Array<[label: string, value: string]> {
+  const notes = (deck?.attachments ?? []).filter(isNote).map(noteText).filter(t => t.trim()).join('\n\n');
+  return [
+    ['Exported', toDateStr(new Date())],
+    ['Cards', String(cards.length)],
+    ...(notes ? [['Notes', notes] as [string, string]] : []),
+  ];
+}
+
+/** CSV export — read-only, no reimport intended. A deck's opens on a small
+ *  label/value block, then an empty row, as an analysis's does. */
+export function exportCardsCSV(cards: Card[], user: AppState, deck?: ExportedDeck): void {
+  downloadTextFile('﻿' + cardsCsv(cards, user, deck), exportFileName(deck?.name, 'csv'), 'text/csv;charset=utf-8');
+}
+
+/** The CSV's text. */
+export function cardsCsv(cards: Card[], user: AppState, deck?: ExportedDeck): string {
   const rows: string[][] = [
-    ['Name', 'Aliases', 'Type', 'Tags', 'Decks', 'Importance per deck', 'Tunes', 'Notes', 'Review count', 'Reviews'],
+    ...(deck ? [['Deck', deck.name], ...exportFacts(cards, deck), []] : []),
+    ['Name', 'Aliases', 'Type', 'Tags', 'Decks', 'Importance per deck', 'Tunes', 'Notes'],
   ];
   for (const card of cards) {
     const f = cardFacts(card, user);
-    rows.push([f.name, f.aliases, f.type, f.tags, f.decks, f.importances, f.tunes, f.notes, f.reviewCount, f.reviews]);
+    rows.push([f.name, f.aliases, f.type, f.tags, f.decks, f.importances, f.tunes, f.notes]);
   }
-  const csv = rows.map(row => row.map(csvEscape).join(',')).join('\r\n');
-  // BOM: without it Excel reads the file as the system codepage and mangles
-  // every accented card name.
-  downloadTextFile('﻿' + csv, `cadence-cards-${toDateStr(new Date())}.csv`, 'text/csv;charset=utf-8');
+  // BOM (added by the caller): without it Excel reads the file as the system
+  // codepage and mangles every accented card name.
+  return rows.map(row => row.map(csvEscape).join(',')).join('\r\n');
 }
 
 /** Plain-text export — the same fields as the CSV, laid out to be read rather
  *  than parsed. Labels are English literals like the CSV's headers: an exported
  *  file travels outside the app and is usually read somewhere other than the
- *  exporting device's locale. */
-export function cardsTextReport(cards: Card[], user: AppState): string {
+ *  exporting device's locale. Headed as an analysis's detailed TXT: the name
+ *  (the deck's) alone, then exportFacts, "Label:" padded to one column and a
+ *  note's further lines under its first. */
+export function cardsTextReport(cards: Card[], user: AppState, deck?: ExportedDeck): string {
   const out: string[] = [
-    `Cadence — cards export — ${toDateStr(new Date())}`,
-    `${cards.length} card${cards.length === 1 ? '' : 's'}`,
+    deck?.name ?? 'Cadence — cards export',
+    ...exportFacts(cards, deck).flatMap(([label, value]) => value.split(/\r\n|\r|\n/)
+      .map((line, i) => `${(i ? '' : `${label}:`).padEnd(10)}${line}`.trimEnd())),
   ];
 
   for (const card of cards) {
@@ -838,7 +874,6 @@ export function cardsTextReport(cards: Card[], user: AppState): string {
       }).join('; ')
       : '');
     field('Tunes', f.tunes);
-    field('Reviews', f.reviewCount === '0' ? '' : `${f.reviewCount} — ${f.reviews}`);
     if (f.notes.trim()) {
       out.push('  Notes:');
       for (const line of f.notes.split(/\r?\n/)) out.push(`    ${line}`);
@@ -848,8 +883,32 @@ export function cardsTextReport(cards: Card[], user: AppState): string {
   return out.join('\r\n');
 }
 
-/** The same report, as a downloaded file. */
-export function exportCardsTXT(cards: Card[], user: AppState): void {
-  downloadTextFile(cardsTextReport(cards, user),
-    `cadence-cards-${toDateStr(new Date())}.txt`, 'text/plain;charset=utf-8');
+/** The short list (2026-12-22, the user: the analysis export's two TXT, the
+ *  short one by default — a deck's, then the library selection's too): what a
+ *  session or a festival hands to people who do not run Cadence. One line per
+ *  card in the order given, its tune type in brackets ("- Cooley's (reel)");
+ *  a set's tunes under it, indented, each with its own type and how many
+ *  times it goes round. The type is what the imports file under the "type"
+ *  tag group; a card without one has no brackets. `all` resolves a set's
+ *  tunes to their cards. Headed by the deck's name, or as the report is. */
+export function cardListText(cards: Card[], all: Record<string, Card>, deckName?: string): string {
+  const typeOf = (card: Card | null) => {
+    const types = (card?.tags ?? []).filter(tag => tagAncestors(tag)[0] === TYPE_GROUP).map(tagLabel);
+    return types.length ? ` (${types.join(', ')})` : '';
+  };
+  const out: string[] = [deckName ?? `Cadence — cards export — ${toDateStr(new Date())}`, ''];
+  for (const card of cards) {
+    out.push(`- ${card.name || '(untitled)'}${isTuneset(card) ? '' : typeOf(card)}`);
+    if (!isTuneset(card)) continue;
+    for (const ref of card.tunes ?? []) {
+      const tune = resolveCardRef(ref, all);
+      out.push(`    ${tune?.name || ref.title}${typeOf(tune)}${ref.repeat && ref.repeat > 1 ? ` ×${ref.repeat}` : ''}`);
+    }
+  }
+  return out.join('\r\n');
+}
+
+/** A text export as a downloaded file — the report, or the short list. */
+export function exportCardsTXT(text: string, deckName?: string): void {
+  downloadTextFile(text, exportFileName(deckName, 'txt'), 'text/plain;charset=utf-8');
 }

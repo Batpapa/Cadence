@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { zendSort } from './zendSort';
 import { settingsInApiOrder, type OrderedSetting } from './theSessionOffline';
 
-// ── PHP's sort, and the order TheSession's API gives with it ─────────────────
+// ── PHP's sort, and the order TheSession's API gives (an ORDER BY in SQL,
+//    which this sort happens to imitate) ─────────────────────────────────────
 
 describe('zendSort', () => {
   // The two shapes that gave the algorithm away: three and four settings with

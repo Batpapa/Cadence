@@ -1,11 +1,13 @@
 // ── PHP's sort, reproduced (2026-12-21) ──────────────────────────────────────
-// TheSession's API orders a tune's settings (`orderby=popular`) with PHP's
-// sort, and settings with the same popularity come out in the order THAT
-// algorithm leaves them in — not by id, not by date. Reproducing the order
-// offline (theSessionOffline.ts) therefore means running the same algorithm on
-// the same input: a stable sort gets 93 tunes of 131 right, this one 130 (the
-// last one explained by a week's drift in the counts), measured against the
-// live API.
+// TheSession's API orders a tune's settings (`orderby=popular`) with an
+// ORDER BY in SQL (Jeremy, 2026-12-22), and settings with the same popularity
+// come out in an order the database leaves them in — not by id, not by date,
+// and nowhere specified. This algorithm, run on the settings in date order,
+// happens to give that order: a stable sort gets 93 tunes of 131 right, this
+// one 130 (the last one explained by a week's drift in the counts), and the
+// first setting of 650 more, measured against the live API. It is an
+// imitation, not the same code: a change on TheSession's side (database
+// version, query plan) can change the order of equal counts without notice.
 //
 // A port of zend_sort() from php-src, Zend/zend_sort.c (PHP-7.4 branch),
 // whose own hybrid part is derived from LLVM's libc++ std::sort: an insertion
