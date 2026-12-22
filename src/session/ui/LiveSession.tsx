@@ -28,6 +28,7 @@ import { showDetectionTempo } from './LiveTempo';
 import { generatedSessionName } from '../sessionNaming';
 import { setActiveLive, lastLiveDump } from './sessionStore';
 import { fmtDateTime } from '../../services/dateFormat';
+import { Snowfall, isJingleBells } from './Snowfall';
 
 // ── Screen: live recording ───────────────────────────────────────────────────
 // Uses <DetectionCard> directly as JSX, never the detectionCard()
@@ -426,6 +427,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
       {/* No room kept for them while they say nothing (the user, 2026-12-06). */}
       {stateZoneText && <p class="text-xs text-dim mt-3 text-center">{stateZoneText}</p>}
       {abcTickerText && <p class="text-2xs font-mono text-dim/60 text-center truncate mt-1">{abcTickerText}</p>}
+      <Snowfall falling={phase === 'recording' && annotations.some(a => a.end === null && isJingleBells(a))} />
     </>
   );
 }
