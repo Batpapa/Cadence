@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rankDetectedTunes, occurrencesOf, sortTuneRows, TUNE_SORT_DEFAULT_ASC, filterByFacets, passesChips, passesChipsAll, detectedRangeFacet, heardFacts, type PassFacet } from './tuneRanking';
+import { rankDetectedTunes, occurrencesOf, sortTuneRows, TUNE_SORT_DEFAULT_ASC, filterByFacets, passesChips, passesChipsAll, detectedRangeFacet, heardFacts, playedModeOf, type PassFacet } from './tuneRanking';
 import type { FilterState } from '../../types';
 import type { Analysis, Detection } from '../model';
 
@@ -496,5 +496,28 @@ describe('detectedRangeFacet ("detected between")', () => {
   });
   it('a garbled day is no bound, never an empty list', () => {
     expect(detectedRangeFacet('not-a-day', '')).toBeNull();
+  });
+});
+
+describe('playedModeOf — the key a pass says in the chips and the export', () => {
+  const written = (id: string) => (id === '1' ? 'Dmajor' : id === '2' ? 'Gmajor' : undefined);
+
+  it('the setting heard, moved by the key it was heard in', () => {
+    expect(playedModeOf(det({ tuneId: 'a' }), written)).toBe('Dmajor');
+    const up = det({ tuneId: 'a' });
+    up.viterbiPick = { ...up.viterbiPick, transpose: 2 };
+    expect(playedModeOf(up, written)).toBe('Emajor');
+  });
+
+  it('none for a tune named by hand, added or ticked: nobody heard its setting (2026-12-23)', () => {
+    expect(playedModeOf(det({ tuneId: 'a', manual: true }), written)).toBeUndefined();
+    // "Another tune…" ticked: tune b, in TheSession's first setting, scored nowhere.
+    const ticked = det({ tuneId: 'a' });
+    Object.assign(ticked, { tuneId: 'b', settingId: '2', userConfirmed: true });
+    expect(playedModeOf(ticked, written)).toBeUndefined();
+  });
+
+  it('none when the index has no mode for the setting', () => {
+    expect(playedModeOf(det({ tuneId: 'a', settingId: '3', viterbiPick: { tuneId: 'a', settingId: '3', dance: 'reel', meter: '4/4', meanScore: 1 } }), written)).toBeUndefined();
   });
 });

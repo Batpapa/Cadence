@@ -1,7 +1,7 @@
 import type { Detection, DetectionAlternate, DetectionEvent, TunesetRecord } from './model';
 import { reconcileTunesets } from './tunesets';
 import { chainsOf } from './ui/timelineModel';
-import { withManualAlternate } from './model';
+import { viterbiPickOf, withManualAlternate } from './model';
 import { alignKey, alignedBounds } from './boundSuggest';
 
 // ── The detection list both engines keep ─────────────────────────────────────
@@ -93,15 +93,34 @@ function overlap(c: { start: number; end: number }, d: Detection): number {
   return Math.max(0, Math.min(cEnd, provisionalEnd(d)) - Math.max(c.start, d.start));
 }
 
+/** The version a confirmation shows its tune in. A confirmation vouches for a
+ *  TUNE, not for a version of it (the user, 2026-12-23): a tune the decoder
+ *  scored over the range is shown in the setting it heard there NOW — the one
+ *  its pick or alternates carry, with the key keyOffsetOf reads off them. The
+ *  setting stored with the pick is the one shown when it was given; once the
+ *  decoder hears that range in another setting (the span grew, a re-analysis
+ *  made since the recording-wide setting was fixed, viterbiSegmenter.ts's
+ *  spanSetting), keeping it matched nothing: no key, no audio sync, the score
+ *  in its written key. A tune named by hand keeps its own setting, which says
+ *  nothing about what was heard (hasRecognisedSetting). */
+function shownVersion(base: Detection, c: DetectionConfirmation): DetectionAlternate {
+  const { tuneId, settingId } = c.pick;
+  const byHand = !!c.last.manual
+    || (c.manualAlternates ?? []).some(o => o.tuneId === tuneId && o.settingId === settingId);
+  if (byHand) return c.pick;
+  return [viterbiPickOf(base), ...(base.alternates ?? [])].find(o => o.tuneId === tuneId) ?? c.pick;
+}
+
 function confirmedView(base: Detection, c: DetectionConfirmation): Detection {
+  const shown = shownVersion(base, c);
   const view: Detection = {
     ...base,
     id: c.id,
     tuneId: c.pick.tuneId,
-    settingId: c.pick.settingId,
-    title: c.pick.title,
-    dance: c.pick.dance,
-    meter: c.pick.meter,
+    settingId: shown.settingId,
+    title: shown.title ?? c.pick.title,
+    dance: shown.dance,
+    meter: shown.meter,
     userConfirmed: true,
     liked: c.liked,
     manualAlternates: c.manualAlternates,

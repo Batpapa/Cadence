@@ -1,5 +1,6 @@
 import type { TuneSort, FilterState } from '../../types';
-import type { Analysis, Detection } from '../model';
+import { hasRecognisedSetting, keyOffsetOf, type Analysis, type Detection } from '../model';
+import { transposeMode } from '../keyName';
 import { titleOrUnnamed } from '../unnamedTune';
 import { chainsOf } from './timelineModel';
 import { localDayRange } from '../../services/reviewRange';
@@ -426,4 +427,17 @@ export function heardFacts(hearings: readonly Detection[][], keyOf: (d: Detectio
     if (hearing.length > 0 && hearing.every(d => d.userConfirmed)) confirmed++;
   }
   return { dances: [...dances], keys: [...keys], confirmed };
+}
+
+/** The key a pass was PLAYED in: its setting's written mode (`writtenMode`,
+ *  from the recognition index, which only the view holds), moved by the key it
+ *  was heard in (keyOffsetOf) — the key the detection cards say. None for a
+ *  tune named by hand (2026-12-23): its setting is TheSession's first one for
+ *  want of any, which nobody heard, and no key is said for it anywhere else
+ *  (hasRecognisedSetting, the user's rule of 2026-10-15). Before, the chips and
+ *  the TXT/CSV export gave it that setting's written key. */
+export function playedModeOf(d: Detection, writtenMode: (settingId: string) => string | undefined): string | undefined {
+  if (!hasRecognisedSetting(d)) return undefined;
+  const mode = writtenMode(d.settingId);
+  return mode ? transposeMode(mode, keyOffsetOf(d) ?? 0) : undefined;
 }

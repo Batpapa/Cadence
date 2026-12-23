@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Detection, DetectionAlternate, DetectionEvent } from './model';
+import { hasRecognisedSetting, keyOffsetOf, type Detection, type DetectionAlternate, type DetectionEvent } from './model';
 import { DetectionTracker, provisionalEnd } from './detectionState';
 
 const KESH: DetectionAlternate = { tuneId: '1', settingId: '1', title: 'the kesh', dance: 'jig', meter: '6/8', meanScore: .8 };
@@ -427,5 +427,53 @@ describe('DetectionTracker.carryOver — a re-analysis keeps what the user put o
     t.finish([open(det('x', { start: 11, end: 61 })), open(det('y', { start: 61, end: 111 }, MORRISON))]);
     const sets = t.finalSets(() => 'fresh');
     expect(sets?.map(s => [s.id, s.detectionIds, s.liked, s.notes])).toEqual([['set', ['x', 'y'], true, 's']]);
+  });
+});
+
+describe('DetectionTracker — a confirmation vouches for the tune, not for its version (2026-12-23)', () => {
+  // The Kesh heard in another of its settings, 5 above it as written: what the
+  // decoder now gives a tune replayed in another key (viterbiSegmenter.ts's
+  // spanSetting).
+  const KESH_IN_G: DetectionAlternate = { ...KESH, settingId: '1b', transpose: 5 };
+  const shownAs = (d: Detection | undefined) => d && [d.tuneId, d.settingId, keyOffsetOf(d), hasRecognisedSetting(d)];
+
+  it('a re-analysis: a rated detection takes the setting heard there now, with its key', () => {
+    const t = new DetectionTracker();
+    // Stored with the recording-wide setting, before the decoder was fixed.
+    t.carryOver({ annotations: [det('old')] }, d => d.id === 'old');
+    t.finish([open(det('new', {}, KESH_IN_G))]);
+    expect(shownAs(t.get('old'))).toEqual(['1', '1b', 5, true]);
+  });
+
+  it('live: a tune confirmed early follows the setting the growing span is heard in', () => {
+    const t = new DetectionTracker();
+    t.apply([open(det('a', { end: null, finalized: false, heardTo: 30 }))]);
+    t.confirm('a', KESH);
+    t.apply([update(det('a', { end: null, finalized: false, heardTo: 50 }, KESH_IN_G))]);
+    expect(shownAs(t.get('a'))).toEqual(['1', '1b', 5, true]);
+  });
+
+  it('an alternate confirmed: in the setting the alternates now carry it in', () => {
+    const t = new DetectionTracker();
+    t.apply([open(det('a', { alternates: [MORRISON] }))]);
+    t.confirm('a', MORRISON);
+    t.apply([update(det('a', { alternates: [{ ...MORRISON, settingId: '99b', transpose: -2 }] }))]);
+    expect(shownAs(t.get('a'))).toEqual(['99', '99b', -2, true]);
+  });
+
+  it('a tune named by hand keeps its own setting, scored since or not: nothing heard it in that one', () => {
+    const t = new DetectionTracker();
+    t.apply([open(det('a'))]);
+    t.addManualAlternate('a', MORRISON);
+    t.confirm('a', MORRISON);
+    t.apply([update(det('a', { alternates: [{ ...MORRISON, settingId: '99b', transpose: -2 }] }))]);
+    expect(shownAs(t.get('a'))).toEqual(['99', '99', null, false]);
+  });
+
+  it('a detection added by hand keeps its setting through a re-analysis that hears the tune there', () => {
+    const t = new DetectionTracker();
+    t.carryOver({ annotations: [det('old', { manual: true, userConfirmed: true })] }, () => false);
+    t.finish([open(det('new', {}, KESH_IN_G))]);
+    expect(t.get('old')?.settingId).toBe('1');
   });
 });

@@ -18,8 +18,7 @@ import { indexOfId, theSessionNumberOf } from '../recognition/indexedId';
 import { externalIndexOf, tuneLinkOf } from '../recognition/externalIndex';
 import type { TuneSort } from '../../types';
 import { matchesSearch } from '../../services/nameSearch';
-import { keyOffsetOf, type Analysis, type Detection } from '../model';
-import { transposeMode } from '../keyName';
+import type { Analysis, Detection } from '../model';
 import { getSettingAbcMeta, getSettingAbcMetaSync, onTuneIndexCached } from '../recognition/indexStore';
 import { loadSessionAudio } from '../db';
 import { tuneName } from './tuneNames';
@@ -28,7 +27,7 @@ import { prepareClip, fileClip, isClipAttached, type PreparedClip } from './clip
 import { showBatchProgress, type BatchStep, type BatchCommit, type StepOutcome } from './batchRunner';
 import { deckGain } from './tuneBatch';
 import { PassRow, useSlicePlayer } from './PassRow';
-import { rankDetectedTunes, occurrencesOf, sortTuneRows, filterByFacets, passesChips, passesChipsAll, detectedRangeFacet, rankDetectedSets, tuneIdsOfSetKey, heardFacts, type PassFacet } from './tuneRanking';
+import { rankDetectedTunes, occurrencesOf, sortTuneRows, filterByFacets, passesChips, passesChipsAll, detectedRangeFacet, rankDetectedSets, tuneIdsOfSetKey, heardFacts, playedModeOf, type PassFacet } from './tuneRanking';
 import { showExportDetectionsModal } from './ExportDetectionsModal';
 import type { DetectedTuneLine } from '../../services/analysisExport';
 import { CARD_TYPE_TUNE, CARD_TYPE_TUNESET, cardTypeLabelKey } from '../../services/cardTypeService';
@@ -286,12 +285,9 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
     load();
     return onTuneIndexCached(load);
   }, []);
-  // The key PLAYED (keyOffsetOf): the chips, the CSV and the text report say
+  // The key PLAYED (playedModeOf): the chips, the CSV and the text report say
   // the key the tune was heard in, as the detection cards do.
-  const modeOf = (d: Detection): string | undefined => {
-    const mode = getSettingAbcMetaSync(d.settingId)?.mode;
-    return mode ? transposeMode(mode, keyOffsetOf(d) ?? 0) : undefined;
-  };
+  const modeOf = (d: Detection): string | undefined => playedModeOf(d, id => getSettingAbcMetaSync(id)?.mode);
 
   /** The three sections that read a value off each pass — which analysis it is
    *  in, its tune type, its key — and so filter passes rather than tunes. */
