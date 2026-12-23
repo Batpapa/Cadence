@@ -1,4 +1,4 @@
-import type { WindowResult, Detection, DetectionAlternate, DetectionEvidence, DetectionEvent } from '../model';
+import type { WindowResult, WindowCandidate, Detection, DetectionAlternate, DetectionEvidence, DetectionEvent } from '../model';
 import { StreamingViterbiDecoder, cutSegment, filterShortSegments, hideUnclearTail, mergeNearbySameTune, type DetectedTuneSegment } from './viterbiDetector';
 import { pitchCuts, segmentPitch } from './pitchSplit';
 import { IncrementalTimelineBuilder, UNKNOWN_STATE } from './temporalObservationBuilder';
@@ -106,25 +106,51 @@ function computeAlternates(
   // array, index-aligned with the timeline (both pre-Viterbi filters map
   // one-to-one and preserve order).
   let totalWindows = 0;
-  const stats = new Map<string, { settingId: string; title?: string; dance: string; meter: string; sum: number }>();
+  const sums = new Map<string, number>();
   for (let i = firstWindowIndex; i < firstWindowIndex + windowCount; i++) {
     const w = windows[i];
     if (!w) continue;
     totalWindows++;
     for (const c of w.candidates) {
       if (c.tuneId === tuneId) continue;
-      const s = stats.get(c.tuneId);
-      if (s) { s.sum += c.score; }
-      else stats.set(c.tuneId, { settingId: c.settingId, title: c.title, dance: c.dance, meter: c.meter, sum: c.score });
+      sums.set(c.tuneId, (sums.get(c.tuneId) ?? 0) + c.score);
     }
   }
-  return [...stats.entries()]
-    .map(([id, s]) => withKey(
-      { tuneId: id, settingId: s.settingId, title: s.title, dance: s.dance, meter: s.meter, meanScore: s.sum / totalWindows },
+  return [...sums.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, cfg.maxAlternates)
+    // Each in the setting ITS windows heard, as the pick (spanSetting) — no
+    // longer the first window's, which withKey could then find nowhere else.
+    .map(([id, sum]) => withKey(
+      { tuneId: id, ...spanSetting(windows, id, firstWindowIndex, windowCount)!, meanScore: sum / totalWindows },
       windows, firstWindowIndex, windowCount,
-    ))
-    .sort((a, b) => b.meanScore - a.meanScore)
-    .slice(0, cfg.maxAlternates);
+    ));
+}
+
+/** The setting a tune was heard in over a span, with the name, dance and metre
+ *  its index entry gives: the one its windows found it in, each window weighing
+ *  its score — a tie keeps the first heard. Null when no window carries it.
+ *
+ *  Per span, not per recording (2026-12-23). The timeline names one setting per
+ *  tune for the whole recording (temporalObservationBuilder.ts's `meta`, the
+ *  best window anywhere), and the engine keeps one setting per tune per window.
+ *  A tune played again in another key, cut off by the pitch split, is mostly
+ *  found there in ANOTHER setting, written in that key: its detection still
+ *  named the first one, withKey found that setting in none of its windows, and
+ *  both detections opened the same score in the same key. */
+function spanSetting(windows: readonly WindowResult[], tuneId: string, first: number, count: number): Pick<WindowCandidate, 'settingId' | 'title' | 'dance' | 'meter'> | null {
+  const weight = new Map<string, { c: WindowCandidate; w: number }>();
+  for (let i = first; i < first + count; i++) {
+    const c = windows[i]?.candidates.find(x => x.tuneId === tuneId);
+    if (!c) continue;
+    const s = weight.get(c.settingId);
+    if (s) s.w += c.score; else weight.set(c.settingId, { c, w: c.score });
+  }
+  let best: { c: WindowCandidate; w: number } | null = null;
+  for (const s of weight.values()) if (!best || s.w > best.w) best = s;
+  if (!best) return null;
+  const { settingId, title, dance, meter } = best.c;
+  return { settingId, title, dance, meter };
 }
 
 /** The key a tune was heard in over a span (DetectionAlternate.transpose): the
@@ -231,13 +257,16 @@ export class IncrementalViterbiSegmenter {
       const c = w.candidates.find(cand => cand.tuneId === seg.tuneId);
       evidence.push({ t: w.tWindowStart, tEnd: w.tWindowStart + this.hopS, score: c?.score ?? 0, margin: 0 });
     }
+    // The setting THIS detection heard, not the recording's (spanSetting).
+    const heard = spanSetting(this.windows, seg.tuneId, seg.firstWindowIndex, seg.windowCount)
+      ?? { settingId: seg.settingId, title: seg.title, dance: seg.dance, meter: seg.meter };
     return {
       id,
       tuneId: seg.tuneId,
-      settingId: seg.settingId,
-      title: seg.title,
-      dance: seg.dance,
-      meter: seg.meter,
+      settingId: heard.settingId,
+      title: heard.title,
+      dance: heard.dance,
+      meter: heard.meter,
       start: seg.startTime,
       // Still the last thing Viterbi decided AND we might still hear more of
       // it — keep the "..." live-growing display. Once finalized (whether by
@@ -251,8 +280,8 @@ export class IncrementalViterbiSegmenter {
       evidence,
       alternates,
       viterbiPick: withPitch(withKey({
-        tuneId: seg.tuneId, settingId: seg.settingId, title: seg.title,
-        dance: seg.dance, meter: seg.meter, meanScore: seg.averageProbability,
+        tuneId: seg.tuneId, settingId: heard.settingId, title: heard.title,
+        dance: heard.dance, meter: heard.meter, meanScore: seg.averageProbability,
       }, this.windows, seg.firstWindowIndex, seg.windowCount), segmentPitch(this.windows, seg.tuneId, seg.firstWindowIndex, seg.windowCount)),
       // Always false straight out of the segmenter — it never decides an
       // identity override itself, only the orchestrators' applyEvents()

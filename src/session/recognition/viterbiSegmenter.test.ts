@@ -3,7 +3,7 @@ import { IncrementalViterbiSegmenter } from './viterbiSegmenter';
 import { runViterbiDetection, filterShortSegments, mergeNearbySameTune } from './viterbiDetector';
 import { buildTemporalTimeline, filterFlatWindows, filterByTempoSpread, UNKNOWN_STATE } from './temporalObservationBuilder';
 import type { DetectionTemporalConfig } from './detectionTemporalConfig';
-import type { WindowResult, WindowCandidate, Detection, DetectionEvent } from '../model';
+import { keyOffsetOf, type WindowResult, type WindowCandidate, type Detection, type DetectionEvent } from '../model';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -474,5 +474,58 @@ describe('IncrementalViterbiSegmenter', () => {
     for (const w of windows) apply(storeWith, withFilter.step(w));
     apply(storeWith, withFilter.finalize());
     expect([...storeWith.values()]).toHaveLength(0);
+  });
+
+  describe('a tune played again in another key (pitch split): each detection names the setting ITS windows heard (2026-12-23)', () => {
+    const cfg: DetectionTemporalConfig = { ...TEST_CFG, pitchSplitLambda: 0.6, pitchSplitTolerance: 0.5 };
+    /** Tune A in one of its settings, `pitch` semitones above its main setting
+     *  as written, found `transpose` above this setting as written. */
+    const heardAs = (settingId: string, pitch: number, score: number, transpose?: number): WindowCandidate => ({
+      ...cand('A', score), settingId, pitch, ...(transpose !== undefined ? { transpose } : {}),
+    });
+    const run = (windows: WindowResult[]) => {
+      const seg = new IncrementalViterbiSegmenter(HOP, cfg);
+      const store = new Map<string, Detection>();
+      for (const w of windows) apply(store, seg.step(w));
+      apply(store, seg.finalize());
+      return [...store.values()].sort((a, b) => a.start - b.start);
+    };
+
+    it('found in another setting, written in the new key: that setting, as written — not the first detection\'s, which would show its score in the first key', () => {
+      // In D, setting "A-D" (best score of the recording); then in G, where the
+      // engine keeps the setting written in G ("A-G"), as written. Before, the
+      // second detection named "A-D" too, found it in none of its windows, and
+      // opened it as written: in D, like the first.
+      const windows = [
+        ...[0.95, 0.94, 0.95, 0.94, 0.95, 0.94].map((s, i) => win(i, [heardAs('A-D', 0, s)])),
+        ...[0.9, 0.9, 0.9, 0.9, 0.9, 0.9].map((s, i) => win(6 + i, [heardAs('A-G', 5, s)])),
+      ];
+      const anns = run(windows);
+      expect(anns.map(a => a.settingId)).toEqual(['A-D', 'A-G']);
+      expect(anns.map(a => a.viterbiPick.settingId)).toEqual(['A-D', 'A-G']);
+      expect(anns.map(keyOffsetOf)).toEqual([0, 0]);
+    });
+
+    it('found in the same setting, transposed: that setting, in the key played', () => {
+      const windows = [
+        ...[0.95, 0.94, 0.95, 0.94, 0.95, 0.94].map((s, i) => win(i, [heardAs('A-D', 0, s)])),
+        ...[0.9, 0.9, 0.9, 0.9, 0.9, 0.9].map((s, i) => win(6 + i, [heardAs('A-D', 5, s, 5)])),
+      ];
+      const anns = run(windows);
+      expect(anns.map(a => a.settingId)).toEqual(['A-D', 'A-D']);
+      expect(anns.map(keyOffsetOf)).toEqual([0, 5]);
+    });
+
+    it('an alternate is named in the setting its windows heard most, and in that setting\'s key', () => {
+      // B under A throughout: once in "B-1", then five times in "B-2", 3 above.
+      const windows = [0.9, 0.9, 0.9, 0.9, 0.9, 0.9].map((s, i) => win(i, [
+        heardAs('A-D', 0, s),
+        { ...cand('B', 0.4), settingId: i === 0 ? 'B-1' : 'B-2', ...(i === 0 ? {} : { transpose: 3 }) },
+      ]));
+      const b = run(windows)[0]!.alternates.find(a => a.tuneId === 'B')!;
+      expect(b.settingId).toBe('B-2');
+      expect(b.transpose).toBe(3);
+      expect(b.meanScore).toBeCloseTo(0.4, 6);
+    });
   });
 });
