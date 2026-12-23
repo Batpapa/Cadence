@@ -567,8 +567,8 @@ describe('the read-only text exports', () => {
         'Cards,1',
         'Notes,"Tuesdays, 9 pm\\nBring the D whistle"',
         '',
-        'Name,Aliases,Type,Tags,Decks,Importance per deck,Tunes,Notes',
-        'The Kesh,,tune,type::jig,,,,',
+        'Name,Aliases,Link,Type,Tags,Decks,Importance per deck,Tunes,Notes',
+        'The Kesh,,,tune,type::jig,,,,',
       ]);
       expect(cardsTextReport([kesh], user, deck).split('\r\n').slice(0, 7)).toEqual([
         'Session',
@@ -583,10 +583,30 @@ describe('the read-only text exports', () => {
       expect(cardsCsv([], user, { name: 'Session' }).split('\r\n').slice(0, 4)).toEqual(['Deck,Session', 'Exported,2026-12-22', 'Cards,0', '']);
       // The library's selection: the report's name, the same facts; the CSV the table alone.
       expect(cardsTextReport([], user).split('\r\n')).toEqual(['Cadence — cards export', 'Exported: 2026-12-22', 'Cards:    0']);
-      expect(cardsCsv([], user).split('\r\n')[0]).toBe('Name,Aliases,Type,Tags,Decks,Importance per deck,Tunes,Notes');
+      expect(cardsCsv([], user).split('\r\n')[0]).toBe('Name,Aliases,Link,Type,Tags,Decks,Importance per deck,Tunes,Notes');
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("gives an imported card's page in the CSV and the report, never in the short list", () => {
+    const user = { decks: {}, cardWorks: {}, currentProfileId: 'p' } as unknown as AppState;
+    const imported = { ...cooley, externalId: 'thesession:1' } as Card;
+    const fromIti = { ...kesh, externalId: 'irishtuneinfo:1022' } as Card;
+    const setOf = { ...set, externalId: 'thesession-set:12-345' } as Card;
+    const rows = cardsCsv([imported, fromIti, setOf, mine], user).split('\r\n');
+    expect(rows.slice(1).map(r => r.split(',')[2])).toEqual([
+      'https://thesession.org/tunes/1',
+      'https://www.irishtune.info/tune/1022/',
+      'https://thesession.org/members/12/sets/345',
+      // Made by hand: an empty cell.
+      '',
+    ]);
+    const report = cardsTextReport([imported, mine], user).split('\r\n');
+    expect(report).toContain('  Link:     https://thesession.org/tunes/1');
+    expect(report.filter(l => l.includes('Link:'))).toHaveLength(1);
+    // The short list stays names only (2026-12-23, the user).
+    expect(cardListText([imported], { ...all, c1: imported })).not.toContain('thesession.org');
   });
 
   it('keeps no review history in the report', () => {

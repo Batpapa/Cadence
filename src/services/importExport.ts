@@ -1,5 +1,5 @@
 import type { AppState, Attachment, Card, DeckEntry } from '../types';
-import { toDateStr, generateId } from '../utils';
+import { toDateStr, generateId, externalSourceLink } from '../utils';
 import { arrayBufferToBase64, downloadTextFile, downloadCadenceFile } from './fileTransfer';
 import { SCHEMA_VERSION, stampTuneType, settleImportTags } from './migration';
 import { NewerVersionError } from './updateRequired';
@@ -758,6 +758,7 @@ export function parseCardPackageFromText(text: string): Card[] {
 interface CardFacts {
   name: string;
   aliases: string;
+  link: string;
   type: string;
   tags: string;
   decks: string;
@@ -771,6 +772,13 @@ function cardFacts(card: Card, user: AppState): CardFacts {
   return {
     name: card.name,
     aliases: cardAliases(card).join('; '),
+    // The page the card was imported from (2026-12-23, the user), as the
+    // card page's pin opens it: rebuilt from `externalId`, which the app
+    // writes, not from a tag or the ABC's S: line, which are the owner's.
+    // Where someone without Cadence finds the tune's settings and their keys
+    // — the key itself stays out, as the dance, tempo and metre do. A card
+    // made by hand has none, and says nothing.
+    link: externalSourceLink(card.externalId)?.url ?? '',
     type: card.type ?? '',
     tags: (card.tags ?? []).join('; '),
     decks: cardDecks.map(d => d.name).join('; '),
@@ -831,11 +839,11 @@ export function exportCardsCSV(cards: Card[], user: AppState, deck?: ExportedDec
 export function cardsCsv(cards: Card[], user: AppState, deck?: ExportedDeck): string {
   const rows: string[][] = [
     ...(deck ? [['Deck', deck.name], ...exportFacts(cards, deck), []] : []),
-    ['Name', 'Aliases', 'Type', 'Tags', 'Decks', 'Importance per deck', 'Tunes', 'Notes'],
+    ['Name', 'Aliases', 'Link', 'Type', 'Tags', 'Decks', 'Importance per deck', 'Tunes', 'Notes'],
   ];
   for (const card of cards) {
     const f = cardFacts(card, user);
-    rows.push([f.name, f.aliases, f.type, f.tags, f.decks, f.importances, f.tunes, f.notes]);
+    rows.push([f.name, f.aliases, f.link, f.type, f.tags, f.decks, f.importances, f.tunes, f.notes]);
   }
   // BOM (added by the caller): without it Excel reads the file as the system
   // codepage and mangles every accented card name.
@@ -862,6 +870,7 @@ export function cardsTextReport(cards: Card[], user: AppState, deck?: ExportedDe
     // harder to skim than one that simply omits them.
     const field = (label: string, value: string) => { if (value) out.push(`  ${(label + ':').padEnd(10)}${value}`); };
     field('Aliases', f.aliases);
+    field('Link', f.link);
     field('Type', f.type);
     field('Tags', f.tags);
     // The CSV keeps decks and their importances in two columns because a
