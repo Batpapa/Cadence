@@ -54,12 +54,24 @@ export class FollowedTunes {
 
 /** `candidates` re-scored by other opinions (each: tune -> its score there): each tune at the
  *  mean of its scores; a tune an opinion did not score, at the lowest that opinion gave. An
- *  opinion that scored nothing is left out. Best first. */
+ *  opinion that scored nothing is left out. Best first.
+ *
+ *  A tune's other keys (`otherPitches`, the pitch split's "soft" cost weighs its score against
+ *  them) are moved by the same factor (2026-12-23): the opinions score the tune, not each of its
+ *  keys, and left as they were they stood on another scale than the score. Measured on the pitch
+ *  split's benches through the current engine (recognition-research/JOURNAL.md 23, outside the
+ *  repo): the factor is 1.00 at the median, 0.80-1.08 at q05-q95, and no cut moves at λ 0.5-0.8 —
+ *  kept for the two to be the same scale, not for a gain. Rounded as playedPitch.ts writes them. */
 export function rescored(candidates: WindowCandidate[], opinions: Map<string, number>[]): WindowCandidate[] {
   const heard = opinions.filter(o => o.size);
   if (!heard.length) return candidates;
   const floors = heard.map(o => Math.min(...o.values()));
   return candidates
-    .map(c => ({ ...c, score: heard.reduce((s, o, i) => s + (o.get(c.tuneId) ?? floors[i]!), c.score) / (heard.length + 1) }))
+    .map(c => {
+      const score = heard.reduce((s, o, i) => s + (o.get(c.tuneId) ?? floors[i]!), c.score) / (heard.length + 1);
+      if (!c.otherPitches || !(c.score > 0)) return { ...c, score };
+      const k = score / c.score;
+      return { ...c, score, otherPitches: c.otherPitches.map(([p, s]): [number, number] => [p, Math.round(s * k * 1e4) / 1e4]) };
+    })
     .sort((p, q) => q.score - p.score);
 }

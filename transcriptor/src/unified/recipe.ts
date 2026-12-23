@@ -6,7 +6,8 @@
 // repo, measured in its journals; the reading itself: onelane/, JOURNAL-onelane.md).
 //
 // The reading: nothing read past the frame, every statistic since the start (the user's words: a
-// human decodes a note given the past and a short future). A note's start and pitch are final
+// human decodes a note given the past and a short future) — but the tuning, which follows the sound
+// over ~60 s (TUNING_FOLLOW_S, 23-12-2026). A note's start and pitch are final
 // ~0.16 s after it starts, its end ~0.15 s after it ends (the decision of a candidate boundary waits
 // for its radius; the programme commits as soon as its paths agree). Measured against the files'
 // reading it replaced (60 s of past, 2 s ahead), within the noise on every judge (onelane, 09-12):
@@ -53,6 +54,23 @@ export const LEVEL_PRIOR = { K: 50, fallbackDb: 24, below: 12, overFloor: 30 } a
  *  measured against the last 60 s under rising pub talk, 3-5 % fewer junk notes, the music's alike. */
 export const MUSIC_HOLD = { theta: 5, W: 40, m: 20, overBg: 30, gate: true } as const;
 
+/** The running tuning's memory (s): each long frame, the sums of the peaks heard so far are
+ *  multiplied by exp(-hop / this), so that the tuning FOLLOWS the sound (23-12-2026) — the one
+ *  recording-wide statistic not over everything since the start. The notes are picked partly
+ *  against the tuning (the salience, 56 %) and partly against A = 440 itself (the autocorrelation
+ *  and the view): a mean since the start lagged half a drift behind (a flute warming up over a
+ *  session, a band tuned off A = 440 after another), and once the sound was a quarter tone off,
+ *  the notes moved up a semitone with the reported tuning still the other side: the recognition's
+ *  played pitch (transpose + tuning) jumped by a semitone and the pitch split cut a tune in one key
+ *  (6 of 16 tunes drifting 0 -> 60 cents). Following over 60 s: 0 of 16 (30 s: 0, 120 s: 3); the
+ *  notes alike (119 flute recordings f -0.08 +- 0.06 point, 170 session extracts +0.02, the tune
+ *  sets, dotted dances and the golden signals' notes unchanged); the 18 sessions' recognition
+ *  within its noise (found 691 / 703, 8 FP, 22 flashes against 693 / 9 / 20). A window's own
+ *  tuning instead (as the FolkFriend engine gave): worse, 9 of 16 — it wraps at the quarter tone
+ *  where the notes, half on A = 440, do not. Measured in recognition-research/pitchsplit2
+ *  (JOURNAL.md 23, outside the repo). */
+export const TUNING_FOLLOW_S = 60;
+
 /** Our autocorrelation view of the classes, read at a uniform weight (it replaced FolkFriend's
  *  cleaned view at the same place in the frame scores). */
 export const VIEW_WEIGHT = 0.2;
@@ -69,7 +87,8 @@ export const F5 = { temp: 0.3, w: 0.5, latAdj: 0.5 } as const;
  *  known, a note's last frame left silent (`gap`) so that a repeated note rises again. */
 export const BPM_FEED = { lag: 8, gap: 1 } as const;
 
-/** How the front reads (recipe.ts' reading: nothing past the frame, every statistic since the start). */
+/** How the front reads (recipe.ts' reading: nothing past the frame, every statistic since the start
+ *  but the tuning). */
 export interface FrontConfig {
   /** Weight of our autocorrelation view in the main reading (0: not computed). */
   viewWeight: number;

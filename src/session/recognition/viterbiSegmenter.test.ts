@@ -157,6 +157,30 @@ describe('IncrementalViterbiSegmenter', () => {
     expect(b.meanScore).not.toBeCloseTo(0.8, 6); // the sparse-average bug's answer
   });
 
+  it('the pick\'s meanScore is read off the same raw windows as the alternates\', flat windows included (2026-12-23)', () => {
+    // Window 2 is flat (A, B, C within the margin): emptied before Viterbi, but
+    // its raw scores still count — for A as for B. Before, A counted 0 there
+    // and B 0.6: not the same metric. The emptied window is a gap Viterbi reads
+    // as nothing, bridged back into one detection as in production.
+    const cfg = { ...TEST_CFG, flatWindowMarginThreshold: 0.05, sameTuneMergeGapWindows: 10 };
+    const seg = new IncrementalViterbiSegmenter(HOP, cfg);
+    const store = new Map<string, Detection>();
+    const windows = sequence([
+      { A: 0.9, B: 0.3, C: 0.1 }, { A: 0.9, B: 0.3, C: 0.1 },
+      { A: 0.62, B: 0.6, C: 0.59 },
+      { A: 0.9, B: 0.3, C: 0.1 }, { A: 0.9, B: 0.3, C: 0.1 },
+    ]);
+    for (const w of windows) apply(store, seg.step(w));
+    apply(store, seg.finalize());
+
+    expect([...store.values()].map(a => a.tuneId)).toEqual(['A']);
+    const ann = [...store.values()][0]!;
+    expect(ann.evidence).toHaveLength(5);
+    expect(ann.meanScore).toBeCloseTo((0.9 * 4 + 0.62) / 5, 6);
+    expect(ann.viterbiPick.meanScore).toBeCloseTo(ann.meanScore, 9);
+    expect(ann.alternates.find(a => a.tuneId === 'B')!.meanScore).toBeCloseTo((0.3 * 4 + 0.6) / 5, 6);
+  });
+
   it('finalizes as soon as the Viterbi decode provably converges — not after a fixed time lag (2026-08-21, replaces the old finalizationLagSeconds heuristic)', () => {
     const seg = new IncrementalViterbiSegmenter(HOP, TEST_CFG); // sameTuneMergeGapWindows: 0
     const store = new Map<string, Detection>();

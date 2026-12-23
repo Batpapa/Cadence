@@ -42,6 +42,15 @@ describe('rescored', () => {
     expect(out.map(c => [c.tuneId, +c.score.toFixed(3)])).toEqual([['2', 0.6], ['1', 0.5], ['3', 0.4]]);
   });
 
+  it('moves a tune\'s other keys by the same factor as its score, keeping their pitches (2026-12-23)', () => {
+    const c = { ...cand('1', 0.8), pitch: 0, otherPitches: [[5, 0.7], [-2, 0.4]] as [number, number][] };
+    const out = rescored([c, cand('2', 0.5)], [new Map([['1', 0.6], ['2', 0.5]])]);
+    const one = out.find(x => x.tuneId === '1')!;
+    expect(+one.score.toFixed(3)).toBe(0.7);
+    expect(one.otherPitches).toEqual([[5, 0.6125], [-2, 0.35]]);
+    expect(out.find(x => x.tuneId === '2')).not.toHaveProperty('otherPitches');
+  });
+
   it('leaves the candidates as they are without a second opinion', () => {
     const c = [cand('1', 0.6)];
     expect(rescored(c, [])).toBe(c);

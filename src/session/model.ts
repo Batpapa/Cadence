@@ -69,9 +69,13 @@ export interface Detection {
   end: number | null;  // null = still open (live)
   confidence: number;  // [0,1] — consistency-weighted (win rate over the detection's span), NOT comparable to alternates' meanScore below
   bucket: ConfidenceBucket;
-  /** Mean raw match score whenever this tune appeared as a window candidate —
-   *  same metric as `alternates[].meanScore`, so the two are directly comparable
-   *  in the detection-options panel (unlike `confidence`, which only this tune has). */
+  /** Mean raw match score over every window of the detection, 0 where the
+   *  tune was not a candidate — same metric, same windows as
+   *  `alternates[].meanScore`, so the two are directly comparable (unlike
+   *  `confidence`, which only this tune has). On analyses made before
+   *  2026-12-23 it was read off the decoder's timeline, where flat windows
+   *  count 0 (viterbiSegmenter.ts's toDetection): lower by up to ~0.2 there,
+   *  which the certainty reads the same way (certainty.ts). */
   meanScore: number;
   evidence: DetectionEvidence[];
   /** Up to detectionTemporalConfig.ts's maxAlternates other tunes seen as

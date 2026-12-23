@@ -88,9 +88,9 @@ function computeAlternates(
   // meanScore must be DENSE — averaged over every window in [start, end),
   // treating a window where this tune wasn't even a top-N candidate as a 0
   // for it — to stay the metric Detection.meanScore's own doc
-  // promises it's "directly comparable" to (extractSegments/viterbiDetector.ts
-  // computes the WINNING tune's own meanScore the same dense way, off a
-  // zero-filled observations array). A 2026-08-25 bug (reported by the user
+  // promises it's "directly comparable" to (toDetection computes the WINNING
+  // tune's own meanScore the same dense way, off the same raw windows — since
+  // 2026-12-23, see there). A 2026-08-25 bug (reported by the user
   // eyeballing an implausibly high alternate: a tune that only spiked in 2-3
   // windows out of a 27-window span showed as if it had been a consistently
   // strong ~47% match) divided by how many windows the tune actually
@@ -260,6 +260,19 @@ export class IncrementalViterbiSegmenter {
     // The setting THIS detection heard, not the recording's (spanSetting).
     const heard = spanSetting(this.windows, seg.tuneId, seg.firstWindowIndex, seg.windowCount)
       ?? { settingId: seg.settingId, title: seg.title, dance: seg.dance, meter: seg.meter };
+    // The pick's mean score off the SAME raw windows as the alternates'
+    // (computeAlternates), dense the same way. Until 2026-12-23 it was Viterbi's
+    // averageProbability, read off the timeline, whose flat windows
+    // (filterFlatWindows; filterByTempoSpread when on) are emptied: there the
+    // pick counted 0 and its rivals their score — not the metric
+    // Detection.meanScore says it is. Measured on the 702 judged detections
+    // of the current engine, the certainty reads it as before (Brier 0.0075
+    // both, refit weights -4.44 / 6.88 / 2.55 against the shipped -4.5 / 7 /
+    // 2.5; incremental-decoder/certainty3, outside the repo): kept for being
+    // the right metric, not for a gain.
+    const meanScore = evidence.length > 0
+      ? evidence.reduce((s, e) => s + e.score, 0) / evidence.length
+      : seg.averageProbability;
     return {
       id,
       tuneId: seg.tuneId,
@@ -276,12 +289,12 @@ export class IncrementalViterbiSegmenter {
       confidence: seg.confidence,
       // LEGACY until 2027-01-11 — Detection.bucket, not read since 2026-12-11 (display reads certaintyOf): stop writing it.
       bucket: bucketOf(seg.confidence, this.cfg),
-      meanScore: seg.averageProbability,
+      meanScore,
       evidence,
       alternates,
       viterbiPick: withPitch(withKey({
         tuneId: seg.tuneId, settingId: heard.settingId, title: heard.title,
-        dance: heard.dance, meter: heard.meter, meanScore: seg.averageProbability,
+        dance: heard.dance, meter: heard.meter, meanScore,
       }, this.windows, seg.firstWindowIndex, seg.windowCount), segmentPitch(this.windows, seg.tuneId, seg.firstWindowIndex, seg.windowCount)),
       // Always false straight out of the segmenter — it never decides an
       // identity override itself, only the orchestrators' applyEvents()

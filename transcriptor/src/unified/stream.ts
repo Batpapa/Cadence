@@ -1,7 +1,7 @@
 // The unified decoder: ONE analysis of the sound, ONE reading of it (recipe.ts: nothing read past
-// the frame, every statistic since the start), the same for every use — Play-along, live BPM, live
-// recognition, imports, card recordings, sync, bounds, transcription (09-12-2026, « une seule
-// lecture, avance 0, partout »). What it hands out:
+// the frame, every statistic since the start but the tuning), the same for every use — Play-along,
+// live BPM, live recognition, imports, card recordings, sync, bounds, transcription (09-12-2026,
+// « une seule lecture, avance 0, partout »). What it hands out:
 //   notes          as known now (settled, then the provisional path to the last known frame) or as
 //                  they settle (final); the recognition's second opinion beside them;
 //   Play-along     the F5 feed (salience rows and class posteriors per follower frame);

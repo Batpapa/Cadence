@@ -15,8 +15,14 @@ import { viterbiPickOf, type Detection } from '../model';
 //   P = sigmoid(-4.5 + 7 gap + 2.5 ln n)
 //   gap = meanScore - alternates[0].meanScore, n = evidence.length (at least 1)
 //
-// `meanScore`, not `confidence`: the same metric as the alternates' (today they
-// are equal; before 2026-08-15 `confidence` was another number). Of everything
+// `meanScore`, not `confidence`: meant as the same metric as the alternates'.
+// It is, since 2026-12-23: the pick's was Viterbi's mean, read off the timeline,
+// where flat windows count 0 while the alternates keep their score there (the
+// weights below were fit on that); it is now read off the same raw windows as
+// theirs (viterbiSegmenter.ts's toDetection). Re-read on the 702 judged
+// detections of the engine of 2026-12-18, the weights hold: Brier 0.0075 both
+// ways, refit -4.44 / 6.88 / 2.55; the levels that move are 9 right detections,
+// up (incremental-decoder/certainty3, outside the repo). Of everything
 // stored, the window count and the gap to the best other tune told the wrong
 // detections apart best (AUC 0.92 / 0.91); held out between the two halves of
 // the corpus (fit on one, read on the other) gap + ln n beat every other mix
@@ -39,8 +45,9 @@ import { viterbiPickOf, type Detection } from '../model';
 // Older stored shapes read conservatively, never better: before 2026-08-15 the
 // evidence held only the windows won (n smaller), and before 2026-08-25 the
 // alternates' meanScore was over the windows present only (higher, the gap
-// smaller). Transferred to analyses read the FolkFriend way: Brier 0.0140
-// (base 0.0156), green right 99.7 %.
+// smaller), and before 2026-12-23 the pick's meanScore counted its flat windows
+// as 0 (lower, the gap smaller). Transferred to analyses read the FolkFriend
+// way: Brier 0.0140 (base 0.0156), green right 99.7 %.
 
 export type CertaintyLevel = 'high' | 'medium' | 'low';
 

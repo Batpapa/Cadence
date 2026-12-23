@@ -5,9 +5,11 @@
 //
 // It is decoder.ts' prepare() + decode()'s per-frame part, every recording-wide statistic made
 // causal (the research front, incremental-decoder/onelane/lib/front.mjs frontOf in its look-ahead-0
-// regime, outside the repo, of which this is a port that gives bit-identical numbers): nothing is
-// read past the frame, every statistic over what has been heard since the start —
-//   tuning                circular mean of the peaks since the start
+// regime with its tuningTau at TUNING_FOLLOW_S, outside the repo, of which this is a port that
+// gives bit-identical numbers): nothing is
+// read past the frame, every statistic over what has been heard since the start but the tuning —
+//   tuning                circular mean of the peaks, the older ones fading (over ~60 s: it follows
+//                         the sound, recipe.ts TUNING_FOLLOW_S)
 //   salience floor        99th percentile of the peaks' magnitudes since the start, -50 dB
 //   sustained sound       each note's median over the 10 s up to its block
 //   onset local medians   over the 2 x span frames ending at t
@@ -24,7 +26,7 @@
 import { DEFAULTS, ANALYSIS_DEFAULTS } from '../decoder.ts';
 import { pitchChange } from '../onsets.ts';
 import type { PeaksChunk } from '../spectrum.ts';
-import { RATE, SHORT_SIZE, HOP, LONG_SIZE, LONG_HOP, MUSIC_HOLD, type FrontConfig } from './recipe.ts';
+import { RATE, SHORT_SIZE, HOP, LONG_SIZE, LONG_HOP, MUSIC_HOLD, TUNING_FOLLOW_S, type FrontConfig } from './recipe.ts';
 import { FrameRows, RunningQuantile, RunningMean, LocalMedian, SustainRemover, f32, f64, type Scalars } from './stats.ts';
 
 /** Salience range (MIDI) and the notes in it, as salience.ts' defaults. */
@@ -33,6 +35,8 @@ const LOW = 40, HIGH = 100, NS = HIGH - LOW + 1;
 const ACF_LOW = 40, ACF_N = 61, VIEW_LOW = 48, VIEW_N = 48;
 /** The view's strongest classes kept per frame. */
 const KEEP = 5;
+/** The running tuning's sums, per long frame: the past's weight (recipe.ts TUNING_FOLLOW_S). */
+const TUNING_DECAY = Math.exp(-LONG_HOP / RATE / TUNING_FOLLOW_S);
 /** Ten seconds in short and long frames (the view's drone median, the sustain span). */
 const TEN_S = Math.round((10 * RATE) / HOP);
 
@@ -113,7 +117,7 @@ export class StreamFront {
   private readonly pSpan = new FrameRows(2, f64);
   private gPeaks = 0;
   private tc = 0; private ts = 0;
-  /** Running tuning: per frame tu (circular mean so far). */
+  /** Running tuning: per frame tu (circular mean so far, the older peaks fading). */
   private readonly tu = new FrameRows(1, f32);
   private readonly rqFloor = new RunningQuantile();
   private readonly fl = new FrameRows(1, f32);
@@ -255,7 +259,9 @@ export class StreamFront {
       for (let p = a; p < b; p++) { this.pFreq.push(); this.pFreq.data[this.pFreq.at(g0 + p - a)] = c.freq[p]!; this.pMag.push(); this.pMag.data[this.pMag.at(g0 + p - a)] = c.mag[p]!; }
       this.gPeaks += b - a;
       this.pSpan.push(); const sp = this.pSpan.at(t); this.pSpan.data[sp] = g0; this.pSpan.data[sp + 1] = this.gPeaks;
-      // running tuning: every 4th peak (as tuningOf samples), by its index in the whole stream
+      // running tuning: every 4th peak (as tuningOf samples), by its index in the whole stream, the
+      // sums of the peaks before this frame multiplied by TUNING_DECAY (the tuning follows the sound)
+      this.tc *= TUNING_DECAY; this.ts *= TUNING_DECAY;
       for (let g = g0 + ((4 - (g0 % 4)) % 4); g < this.gPeaks; g += 4) {
         const f = c.freq[a + g - g0]!, m = c.mag[a + g - g0]!;
         const midi = 69 + 12 * Math.log2(f / 440);
@@ -332,7 +338,7 @@ export class StreamFront {
     this.forget();
   }
 
-  /** salience.ts salience() on one long frame, with that frame's tuning and floor (since the start). */
+  /** salience.ts salience() on one long frame, with that frame's tuning (running) and floor (since the start). */
   private salience(j: number): void {
     const tuning = this.tu.data[this.tu.at(j)]!, floorT = this.fl.data[this.fl.at(j)]!;
     this.tap?.tuning?.(j, tuning);
