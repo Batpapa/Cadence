@@ -59,7 +59,7 @@ import { transcribeFromOffered } from '../../services/extensions';
 import { useMediaVolume } from '../../components/useMediaVolume';
 import { returningToOffset } from '../../components/scrollRestoration';
 import { generateId } from '../../utils';
-import { getContext, leaveDeletedPage, navEntry } from '../../store';
+import { getContext, leaveDeletedPage, navEntry, recallPlace, rememberPlace } from '../../store';
 import { tunesetsOf, sameTunesets, chainSpan, setCardFor } from '../tunesets';
 import { TunesetDetectionCard, chainPlayId, type TunesetCardOptions } from './TunesetDetectionCard';
 import { repinSetReview, recutSetClip, setReviewId, type Span } from './tunesetShared';
@@ -175,7 +175,27 @@ interface SessionSummaryProps {
   annotationId?: string;
 }
 
+/** What this page leaves on its history entry (store.ts rememberPlace): the
+ *  head, and the two answers drawn from it that the head alone cannot give
+ *  back — which of two tunes lit across a join the Focus view showed, and the
+ *  mark of a pick still standing. */
+interface PlayPlace {
+  t: number;
+  focusId: string | null;
+  targetId: string | null;
+}
+
 export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotationId }: SessionSummaryProps) {
+  // The entry this page was drawn on: read now, at mount, because by the time
+  // it is left the signal already names the next one.
+  const navIdRef = useRef(navEntry.peek());
+  // Where it stood when it was last left, coming back to it (a back from a
+  // card, a forward, a Drive apply redrawing it): the head goes back there,
+  // PAUSED (the user's call, 2026-12-27): a recording that was playing
+  // stopped when the page was left, and is not started again unasked.
+  const backRef = useRef<PlayPlace | null | undefined>(undefined);
+  if (backRef.current === undefined) backRef.current = recallPlace<PlayPlace>(navIdRef.current, session.id);
+  const back = backRef.current;
   const listWrapRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   // At the app's playback volume (Settings → Misc., per device).
@@ -332,7 +352,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   //
   // It also has to survive with NO audio: sessions sync between devices, their
   // recordings do not, so the mark cannot be something the play head sets.
-  const [targetId, setTargetId] = useState<string | null>(annotationId ?? null);
+  const [targetId, setTargetId] = useState<string | null>(back ? back.targetId : annotationId ?? null);
   const dropTarget = () => setTargetId(id => (id === null ? id : null));
   // The last reading, as a key, so the list only re-renders when the answer
   // actually changes — a couple of times a tune, not four times a second.
@@ -340,7 +360,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   // The one detection the Focus view shows when the head lights several — the
   // one it already showed, as long as it is still lit, so that crossing a join
   // does not flick between the two. See focusSpot below.
-  const focusIdRef = useRef<string | null>(annotationId ?? null);
+  const focusIdRef = useRef<string | null>(back ? back.focusId : annotationId ?? null);
 
   /** Moves the head to `tSec` and re-reads what it covers. The single place
    *  the head is written, whether the audio drove it or a pointer did — with
@@ -792,7 +812,13 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   //
   // Except for the scroll on a back: the link stays in the route, and the
   // reader had left the page somewhere else since.
+  //
+  // And not at all when this page is come back to with a place of its own
+  // (`back`): the link is the way the page was first reached, the place is
+  // where it was left, and the mark comes back only if it still stood then.
+  // Not moving the list: the offset is restored as on any back.
   useEffect(() => {
+    if (back) { seekTo(back.t, false); return; }
     const ann = annotationId ? session.annotations.find(a => a.id === annotationId) : undefined;
     if (ann) goToAnn(ann, returningToOffset() ? null : 'auto');
     // eslint-disable-next-line
@@ -801,8 +827,18 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   // already is. Without this, pressing play after following a link would start
   // from the top while the head says otherwise. Only while the mark still
   // stands: past the first gesture the head belongs to the user.
+  //
+  // Come back to, the head is where it was put — back there, or moved by a
+  // gesture since (the strip works without the recording) — and the element
+  // goes there, whatever the mark. Unless it is playing: a recording kept here
+  // while the visit's copy plays (`temp`) changes this URL, not the element's.
   useEffect(() => {
-    if (!audioUrl || targetId === null) return;
+    if (!audioUrl) return;
+    if (back) {
+      if (audioRef.current?.paused !== false) seekTo(headTimeRef.current, false);
+      return;
+    }
+    if (targetId === null) return;
     const ann = session.annotations.find(a => a.id === targetId);
     if (ann) seekTo(ann.start, false);
     // eslint-disable-next-line
@@ -1008,6 +1044,17 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     const floor = seekFloorRef.current;
     return floor !== null && a.currentTime < floor ? floor : a.currentTime;
   };
+
+  // Left, the page leaves its place on its entry, for when it is come back to
+  // (`back`). Through refs: the cleanup is the first render's.
+  const targetIdRef = useRef(targetId);
+  targetIdRef.current = targetId;
+  useEffect(() => () => {
+    rememberPlace<PlayPlace>(navIdRef.current, session.id, {
+      t: headNow(), focusId: focusIdRef.current, targetId: targetIdRef.current,
+    });
+    // eslint-disable-next-line
+  }, []);
 
   /** A passage of the recording into the Transcription module (2026-11-28):
    *  a detection's — its tune's card along, when the library has it — or a

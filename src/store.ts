@@ -192,6 +192,28 @@ export function recallScroll(navId: number): number {
   return _scrollByNav.get(navId) ?? 0;
 }
 
+// ── Where a page's player stood, for when it is come back to (2026-12-27) ──
+// The offset brings a list back to where it was; it cannot bring back a play
+// head, which is what a page showing one thing at a time stands on (an
+// analysis's Focus view: a tester came back from a tune's card to its first
+// tune). Kept like the offsets — by entry, in memory, for this run only —
+// and tagged with what drew it (`owner`): the entry is the same after a page
+// swapped in place for a sibling, the place is not.
+
+const _placeByNav = new Map<number, { owner: string; place: unknown }>();
+
+export function rememberPlace<T>(navId: number, owner: string, place: T): void {
+  _placeByNav.delete(navId);   // re-inserted last: the cap drops the oldest
+  _placeByNav.set(navId, { owner, place });
+  if (_placeByNav.size > MAX_SCROLL_MEMORY) _placeByNav.delete(_placeByNav.keys().next().value!);
+}
+
+/** What `owner` left on entry `navId`, null when it left nothing there. */
+export function recallPlace<T>(navId: number, owner: string): T | null {
+  const kept = _placeByNav.get(navId);
+  return kept?.owner === owner ? kept.place as T : null;
+}
+
 const stateFor = (route: Route): NavState =>
   ({ cadence: true, idx: _idx, nav: _currentNav, route, userId: _userId });
 
