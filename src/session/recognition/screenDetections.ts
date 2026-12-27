@@ -75,6 +75,14 @@ export class ScreenDetections {
     return [...this.shown.values()].sort((a, b) => a.start - b.start);
   }
 
+  /** The tunes of the detections on the screen that are still open (the live searches between
+   *  windows wait while one of them is still heard: unifiedRecognition.ts). */
+  openTuneIds(): string[] {
+    const out: string[] = [];
+    for (const d of this.shown.values()) if (!d.finalized) out.push(d.tuneId);
+    return out;
+  }
+
   /** The id the tune the trackers named before the segmenter is shown under, null when none —
    *  told to the page beside the list (LiveLook), never written on the detection: the page's
    *  draft stores the list it shows. */

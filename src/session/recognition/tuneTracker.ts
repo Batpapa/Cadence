@@ -45,6 +45,36 @@ import type { WindowCandidate } from '../model';
 //     three tempi around the window's own (eight fixed tempi and five tunes a
 //     window: the same ranking every second, ten times the cost).
 
+// Since 2026-12-27, two more ways to the tune playing now, measured on the 18
+// annotated sessions replayed live and on 703 tunes cut from their start (the
+// cold bench), outside the repo (coldstart/, cadence-transitions-branche-2026-12-23.html):
+//   - a calibrated chance that the first tune is the one playing (TuneTrackerOptions
+//     .fast): a logistic regression on what a look knows (its evidence, its lead,
+//     the lead over the evidence, its last search score, how many looks in a row
+//     it has been first, its evidence's slope), fitted on half the recordings and
+//     judged on the other half; the tune is named at a chance of 0.98;
+//   - at the end of a pass of the tune heard (its score with the repeats unfolded,
+//     AABB), a branch (TuneTrackerOptions.branch): the user's idea — near the end
+//     of a round the ear expects a change and listens afresh, and drops the idea
+//     as soon as the A part comes back. The boundary is foreseen when the follower
+//     comes into the last half bar (at its tempo): waiting for it to wrap to the
+//     top missed the changes, where it loses the tune instead (55 % of the changes
+//     on a boundary seen, 85 % foreseen, 5 to 7 % by chance). For 10 s the tunes
+//     are compared on their evidence since the boundary alone (the old tune's ten
+//     seconds no longer count for it); another tune is named when
+//     w x its lead there + ln(P(n) / (1 - P(n))) >= margin, P(n) = 1 - (1 - p)^n the
+//     chance of a change at the end of the n-th pass — the user's law, the same for
+//     every music: each pass adds a share p of what is left, no number of passes
+//     favoured (fitted, the counts would have learnt that Irish tunes go three
+//     times). The branch closes as soon as the old tune leads there again.
+//   With the live searches between windows (unifiedRecognition.ts), what is saved
+//   unchanged (the same lists, 406 / 8 false positives and 286 / 2): changes of
+//   tune named within 10 s 27 -> 50 % (ours) and 44 -> 72 % (13th Moon), tunes
+//   named in 8 s or less from cold 0 -> 175 / 416, no wrong name shown more than
+//   before once the annotations' gaps are set aside (each checked against
+//   independent recognitions; the ones added last 1 to 4 s); +12 % of live
+//   recognition's computing (41 -> 46 s for 36 min of sound on a desktop).
+
 /** The followers' frames: this many decoder frames (1024 samples at 48 kHz) summed into one — a
  *  follower costs about the square of its frame rate (VersionWatch's merge). */
 const MERGE = 4;
@@ -74,6 +104,34 @@ export interface TuneTrackerOptions {
   nameOn: number;
   nameMargin: number;
   nameOff: number;
+  /** The tune playing now on a calibrated chance too: named when sigmoid(b + a . x) >= p, x = [ln(1 + e1),
+   *  ln(1 + lead), s1, ln k, slope / 10, lead / (|e1| + 5)] — e1 the first tune's evidence, lead its lead over
+   *  the second, s1 its last search score, k the looks in a row it has been first, slope its evidence's rise
+   *  over the last three looks (clipped to -10..30). Null: none. */
+  fast: { b: number; a: number[]; p: number } | null;
+  /** The branch at the end of a pass of the tune heard (see the header). Null: none. */
+  branch: BranchOptions | null;
+}
+
+export interface BranchOptions {
+  /** The tune heard: first, with at least this. */
+  minEv: number;
+  /** The boundary foreseen when its follower comes into the last `endQ` quavers of the pass. */
+  endQ: number;
+  /** Seconds a branch lasts at most. */
+  spanS: number;
+  /** Another tune is named `minS` seconds after the boundary at the earliest, first on its evidence
+   *  since the boundary with at least `on`, when w x its lead there (the tune that came to its end
+   *  included) + ln(P(n) / (1 - P(n))) >= margin, P(n) = 1 - (1 - p)^n at the end of the n-th pass. */
+  minS: number;
+  on: number;
+  w: number;
+  p: number;
+  margin: number;
+  /** The branch closes `closeAfter` seconds after the boundary at the earliest, once the tune that
+   *  came to its end leads there by `closeLead`. */
+  closeAfter: number;
+  closeLead: number;
 }
 
 export const TUNE_TRACKER_DEFAULTS: TuneTrackerOptions = {
@@ -88,7 +146,19 @@ export const TUNE_TRACKER_DEFAULTS: TuneTrackerOptions = {
   nameOn: 40,
   nameMargin: 30,
   nameOff: 20,
+  // fitted on half A of the recordings (coldstart/fitp2.mjs); fitted on the whole corpus instead, the
+  // tunes were named later, cold and live alike
+  fast: { b: -4.895589088254681, a: [0.02934553586330026, 0.2738638758570033, 6.94188249329824, 0.6868293464963854, -0.028787995095786244, 3.4531635769300624], p: 0.98 },
+  // p, w and margin chosen on half A, judged on half B: no wrong name more on B, twice the time won
+  // that a plain lead (20) gave there
+  branch: { minEv: 20, endQ: 4, spanS: 10, minS: 2, on: 10, w: 0.1, p: 0.1, margin: 0.8, closeAfter: 1, closeLead: 10 },
 };
+
+/** The user's law: the chance that the music changes at the end of the n-th pass of a tune, each pass
+ *  adding a share p of what is left — P(n) = 1 - (1 - p)^n. */
+export function chanceOfChange(n: number, p: number): number {
+  return 1 - Math.pow(1 - p, n);
+}
 
 export interface TrackedNote { cls: number; onset: number; offset: number; power: number }
 
@@ -123,14 +193,31 @@ class Track {
   private readonly hn: Float64Array;
   private n = 0;
 
-  constructor(score: number[], options: Partial<LiveFollowOptions>, private readonly span: number) {
+  /** The frame (this track's count) its follower last went back from the end of the score to its
+   *  top, and the frame the end of the pass is foreseen at; -1: none. */
+  wrapAt = -1;
+  endAt = -1;
+  private lastQ: number | null = null;
+
+  constructor(score: number[], options: Partial<LiveFollowOptions>, private readonly span: number, private readonly endQ = 4) {
     this.follower = new LiveFollower(score, options);
     this.hv = new Float64Array(span + 1);
     this.hn = new Float64Array(span + 1);
   }
 
+  /** Frames pushed. */
+  get frames(): number { return this.n; }
+
   push(frame: Float32Array): void {
-    this.follower.push(frame);
+    const e = this.follower.push(frame);
+    const N = this.follower.quavers;
+    if (e.quaver !== null) {
+      // (the position is read 5 frames back: LiveFollowOptions.lagFrames)
+      if (this.lastQ !== null && this.lastQ >= 0.75 * N && e.quaver < 0.25 * N) this.wrapAt = this.n - 5;
+      if (N > 2 * this.endQ && this.lastQ !== null && this.lastQ < N - this.endQ && e.quaver >= N - this.endQ && e.quaver < N)
+        this.endAt = this.n - 5 + Math.round((N - e.quaver) / Math.max(0.5, e.rate) / FRAME_S);
+      this.lastQ = e.quaver;
+    }
     const i = this.n++ % (this.span + 1);
     this.hv[i] = this.follower.value;
     this.hn[i] = this.follower.nullValue;
@@ -139,8 +226,13 @@ class Track {
   /** The follower's log-likelihood against the null model over the last `span` frames (over
    *  what it heard, if less). */
   evidence(): number {
+    return this.evidenceOver(this.span);
+  }
+
+  /** The same over the last `frames` frames only (`span` at most). */
+  evidenceOver(frames: number): number {
     if (!this.n) return 0;
-    const ring = this.span + 1, last = (this.n - 1) % ring, back = (this.n - 1 - Math.min(this.span, this.n - 1)) % ring;
+    const ring = this.span + 1, last = (this.n - 1) % ring, back = (this.n - 1 - Math.min(frames, this.span, this.n - 1)) % ring;
     return this.hv[last]! - this.hv[back]! - (this.hn[last]! - this.hn[back]!);
   }
 }
@@ -214,7 +306,7 @@ export class TuneTracker {
         const score = contour ? scoreOfContour(contour, c.transpose ?? 0) : [];
         if (score.length) {
           // crotchets a minute: quavers a second x 30
-          const tr = new Track(score, { fps: 1 / FRAME_S, bpms: this.o.tempi.map(m => 30 * rate * m) }, this.span);
+          const tr = new Track(score, { fps: 1 / FRAME_S, bpms: this.o.tempi.map(m => 30 * rate * m) }, this.span, this.o.branch?.endQ ?? 4);
           for (const fr of this.ring) tr.push(fr);
           if (!t) this.tunes.set(c.tuneId, (t = { tracks: new Map(), candidate: c, seen: now }));
           t.tracks.set(key, tr);
@@ -234,6 +326,51 @@ export class TuneTracker {
     let best: number | null = null;
     for (const tr of t.tracks.values()) { const v = tr.evidence(); if (best === null || v > best) best = v; }
     return best;
+  }
+
+  /** The open branch: its boundary (a tracker frame), the tune that came to its end, which pass of it;
+   *  and the last one opened (a boundary seen twice opens one branch). */
+  private branch: { from: number; anchor: string; n: number } | null = null;
+  private lastBranch: { from: number; anchor: string; n: number } | null = null;
+
+  /** Seconds (the notes' time) the open branch starts at; null when none is open. */
+  get branchFromS(): number | null {
+    return this.branch ? this.branch.from * FRAME_S : null;
+  }
+
+  /** A tune's evidence since the open branch's boundary (its best setting's); null when it is not
+   *  followed or no branch is open. */
+  branchEvidence(tuneId: string): number | null {
+    const t = this.tunes.get(tuneId);
+    if (!t || !this.branch) return null;
+    const frames = this.next - this.branch.from;
+    let best: number | null = null;
+    for (const tr of t.tracks.values()) { const v = tr.evidenceOver(frames); if (best === null || v > best) best = v; }
+    return best;
+  }
+
+  /** The branch at the look: closed past its span; opened at a boundary of the tune heard (`r`: ranked()). */
+  private updateBranch(r: [string, number][]): void {
+    const B = this.o.branch;
+    if (!B) return;
+    if (this.branch && (this.next - this.branch.from) * FRAME_S > B.spanS) this.branch = null;
+    const top = r[0];
+    if (!top || top[1] < B.minEv) return;
+    let best: Track | null = null, bv = -Infinity;
+    for (const tr of this.tunes.get(top[0])!.tracks.values()) { const v = tr.evidence(); if (v > bv) { bv = v; best = tr; } }
+    if (!best) return;
+    // a track's frames against the tracker's: a track started later replayed the ring first
+    const own = best.frames;
+    const toTracker = (at: number): number => this.next - (own - at);
+    let from: number | null = null;
+    // the foreseen end once it has come (within a look), else the wrap
+    if (best.endAt >= 0 && toTracker(best.endAt) <= this.next && this.next - toTracker(best.endAt) <= 12) from = toTracker(best.endAt);
+    else if (best.wrapAt >= 0 && this.next - toTracker(best.wrapAt) <= 12) from = toTracker(best.wrapAt);
+    if (from === null) return;
+    // one boundary seen twice (foreseen, then the wrap): within 2 s of the last one of the same tune
+    const last = this.lastBranch;
+    if (last && last.anchor === top[0] && from <= last.from + Math.round(2 / FRAME_S)) return;
+    this.branch = this.lastBranch = { from, anchor: top[0], n: last && last.anchor === top[0] ? last.n + 1 : 1 };
   }
 
   /** The tunes followed, best evidence first. */
@@ -267,9 +404,54 @@ export class TuneTracker {
       if (v === null || v < this.o.nameOff) this.named = null;
     }
     const top = r[0];
-    if (top && top[0] !== this.named && top[1] >= this.o.nameOn && top[1] - Math.max(0, r[1]?.[1] ?? 0) >= this.o.nameMargin) this.named = top[0];
+    const fast = this.fastChance(r);
+    if (top && top[0] !== this.named && ((top[1] >= this.o.nameOn && top[1] - Math.max(0, r[1]?.[1] ?? 0) >= this.o.nameMargin) || fast)) this.named = top[0];
+    this.updateBranch(r);
+    const B = this.o.branch, br = this.branch;
+    if (B && br) {
+      const since = (this.next - br.from) * FRAME_S;
+      if (since >= B.minS) {
+        const ev = [...this.tunes.keys()].map(id => [id, this.branchEvidence(id) ?? 0] as [string, number]).sort((x, y) => y[1] - x[1]);
+        const b1 = ev[0];
+        if (b1 && b1[0] !== br.anchor && b1[0] !== this.named && b1[1] >= B.on) {
+          const P = chanceOfChange(br.n, B.p);
+          if (B.w * (b1[1] - Math.max(0, ev[1]?.[1] ?? 0)) + Math.log(P / (1 - P)) >= B.margin) this.named = b1[0];
+        }
+      }
+      if (since >= B.closeAfter) {
+        let a: number | null = null, other = 0;
+        for (const id of this.tunes.keys()) { const v = this.branchEvidence(id) ?? 0; if (id === br.anchor) a = v; else other = Math.max(other, v); }
+        if (a !== null && a >= other && a - Math.max(0, other) >= B.closeLead) this.branch = null;
+      }
+    }
     return this.named === null ? null : this.tunes.get(this.named)?.candidate ?? null;
   }
+
+  /** Whether the calibrated chance that the first tune is the one playing reaches `fast.p` (one call per look:
+   *  it counts the looks in a row a tune has been first, and its evidence three looks ago). */
+  private fastChance(r: [string, number][]): boolean {
+    const F = this.o.fast;
+    if (!F) return false;
+    const top = r[0];
+    let ok = false;
+    if (!top) { this.fastK = 0; this.fastTop = null; this.fastHist.push([null, 0]); }
+    else {
+      const e1 = top[1], lead = e1 - Math.max(0, r[1]?.[1] ?? 0);
+      const s1 = this.tunes.get(top[0])?.candidate.score ?? 0;
+      this.fastK = top[0] === this.fastTop ? this.fastK + 1 : 1;
+      this.fastTop = top[0];
+      const h = this.fastHist.length >= 3 ? this.fastHist[this.fastHist.length - 3]! : null;
+      const slope = h && h[0] === top[0] ? e1 - h[1] : e1;
+      this.fastHist.push([top[0], e1]);
+      const x = [Math.log1p(Math.max(0, e1)), Math.log1p(Math.max(0, lead)), s1, Math.log(this.fastK), Math.max(-10, Math.min(30, slope)) / 10, lead / (Math.abs(e1) + 5)];
+      ok = 1 / (1 + Math.exp(-(F.b + x.reduce((acc, v, i) => acc + v * (F.a[i] ?? 0), 0)))) >= F.p;
+    }
+    if (this.fastHist.length > 4) this.fastHist.shift();
+    return ok;
+  }
+  private fastK = 0;
+  private fastTop: string | null = null;
+  private readonly fastHist: [string | null, number][] = [];
 
   /** Settings followed now (the cost). */
   get followers(): number {

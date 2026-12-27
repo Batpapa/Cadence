@@ -57,6 +57,16 @@ import type { DetectionEvent, WindowCandidate, WindowResult } from '../model';
 // -> 86.5 %, a wrong one 8.5 -> 8.2 %, a tune named within 10 s of its start
 // 29 -> 38 % (mean 13.11 -> 12.68 s); ~15 followers, ~8 ms per second of
 // sound on a desktop.
+// Since 2026-12-27 the trackers search the index themselves between two
+// windows, live: every PROPOSE_EVERY_S, the last PROPOSE_SPAN_S of notes, their
+// first tunes offered to the trackers alone (never to the segmenter: what is
+// saved is the same) — while nothing still heard is shown (from cold, and when
+// the tune shown is no longer heard), and while a branch is open at the end of a
+// pass of the tune heard, on the notes since its boundary (tuneTracker.ts). Ten
+// seconds of notes mixed the tune ending and the one starting; searching all the
+// time cost 2.5 times live recognition's computing, the searches in branches that
+// closed at once most of it. Measured with the trackers' fast path and branch:
+// tuneTracker.ts's header.
 // The live BPM reads the decoder's own feed at look-ahead 0 (its notes, 8
 // frames behind the earliest moment they are known, a note's last frame
 // silent), into the same TempoTracker as before. Each detection's tempo, which
@@ -126,6 +136,16 @@ const LOOK_EVERY_S = 1;
  *  late, 99.83 % have the contour their final notes give (0.5 s: 99.98 %; at their end: 33 %); in
  *  the double lane (windowing/), 0.5 to 2 s bought no fewer wrong names on the screen. */
 export const FAST_READ_DELAY_S = 0.25;
+/** Live: the trackers' own searches between windows (see the header): this often, seconds of sound;
+ *  on this many seconds of notes (those since a branch's boundary when one is open, PROPOSE_MIN_S at
+ *  least); their first PROPOSE_TOP tunes offered; while no open detection's tune has at least
+ *  ALIVE_MIN of evidence, or a branch is open. Every second instead: as fast, +45 % of computing
+ *  instead of +12. */
+const PROPOSE_EVERY_S = 2;
+const PROPOSE_SPAN_S = 5;
+const PROPOSE_MIN_S = 2.5;
+const PROPOSE_TOP = 3;
+const ALIVE_MIN = 20;
 
 type WindowNotes = [number, number, number][];
 
@@ -226,6 +246,8 @@ export class UnifiedRecognition {
   private readonly screen: ScreenDetections | null;
   private readonly tracker: TuneTracker | null;
   private lastLook = 0;
+  /** The sound heard at the trackers' last own search (PROPOSE_EVERY_S). */
+  private lastPropose = 0;
   private readonly roll = new NotesRoll();
   private readonly rollTempo: RollTempo | null;
   private readonly bpmTempo: RollTempo | null;
@@ -363,10 +385,29 @@ export class UnifiedRecognition {
   private track(): void {
     if (!this.tracker || !this.screen) return;
     this.tracker.advance(this.dec.notes(this.tracker.notesFrom), this.heard);
+    this.propose();
     if (this.heard - this.lastLook < LOOK_EVERY_S) return;
     const events = this.screen.relook(this.look()!);
     this.tellLook();
     if (events.length) this.o.out.events?.(events);
+  }
+
+  /** Live: the trackers' own search between windows (PROPOSE_EVERY_S), its first tunes offered to them. */
+  private propose(): void {
+    const tr = this.tracker, screen = this.screen;
+    if (!tr || !screen || this.heard - this.lastPropose < PROPOSE_EVERY_S) return;
+    this.lastPropose = this.heard;
+    const branchFrom = tr.branchFromS;
+    if (branchFrom === null && screen.openTuneIds().some(id => (tr.evidence(id) ?? -Infinity) >= ALIVE_MIN)) return;
+    const T = this.heard - FAST_READ_DELAY_S;
+    if (T <= 0) return;
+    const span = branchFrom === null ? PROPOSE_SPAN_S : Math.min(PROPOSE_SPAN_S, Math.max(PROPOSE_MIN_S, T - branchFrom));
+    const notes = windowNotes(this.dec.notes(T - span), T, span);
+    const main = contourOf(notes);
+    if (!main.length) return;
+    const candidates = this.o.query.query(main, Number.isFinite(this.lastTuning) ? this.lastTuning : undefined);
+    if (!candidates.length) return;
+    tr.offer(candidates.slice(0, PROPOSE_TOP), main.length, heardSeconds(notes), this.heard, this.followed.tunes(Math.max(0, this.next - 1)));
   }
 
   /** What the look said, for the page's cards (RecognitionOutput.look). */
