@@ -67,15 +67,28 @@ const STAMPED_URL = new URL('./pcmStamped.worklet.js', import.meta.url).href;
  *  sample frame just after the last of them. */
 export interface StampedChunk { pcm: Float32Array; end: number }
 
+/** The processor's module, loaded once a context: a live's context lends
+ *  itself to every Play-along opened during the live (liveTap.ts). */
+const stampedLoaded = new WeakMap<BaseAudioContext, Promise<void>>();
+
 /** Attaches a worklet posting `chunkSize`-sample mono chunks of `input`,
- *  stamped (StampedChunk), straight to `workerPort`. */
+ *  stamped (StampedChunk), straight to `workerPort`. Posting `{ stop: true }`
+ *  to the node's port ends its processor — for a context that goes on
+ *  without it. */
 export async function attachStampedPcmWorklet(
   audioContext: AudioContext,
   input: AudioNode,
   workerPort: MessagePort,
   chunkSize: number,
 ): Promise<AudioWorkletNode> {
-  await audioContext.audioWorklet.addModule(STAMPED_URL);
+  let loaded = stampedLoaded.get(audioContext);
+  if (!loaded) {
+    loaded = audioContext.audioWorklet.addModule(STAMPED_URL);
+    stampedLoaded.set(audioContext, loaded);
+    // Refused (an engine that will not load it): asked again next time.
+    loaded.catch(() => stampedLoaded.delete(audioContext));
+  }
+  await loaded;
   const node = new AudioWorkletNode(audioContext, STAMPED_NAME, {
     numberOfInputs: 1,
     numberOfOutputs: 0,

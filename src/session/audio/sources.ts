@@ -4,6 +4,7 @@ import { FILE_CHUNK_S, ANALYSIS_SAMPLE_RATE, DEBUG_LIVE_AUDIO, FF_SAMPLE_RATE_MI
 import { beginCaptureSession, endCaptureSession } from '../../services/audioSession';
 import { isAppleTouchDevice } from '../../services/device';
 import { isNative, hasNativePlugin } from '../../native/platform';
+import { lendLiveTap } from './liveTap';
 
 // ── PCM source abstraction ────────────────────────────────────────────────────
 // The recognition pipeline consumes a stream of mono PCM chunks and its own
@@ -83,6 +84,13 @@ async function startContext(ctx: AudioContext): Promise<void> {
   }
 }
 
+/** A track's input latency in seconds, as Chrome says it
+ *  (`getSettings().latency`); null where the browser does not. */
+function latencyOf(track: MediaStreamTrack | undefined): number | null {
+  const settings = (track?.getSettings?.() ?? {}) as MediaTrackSettings & { latency?: number };
+  return typeof settings.latency === 'number' && settings.latency >= 0 ? settings.latency : null;
+}
+
 /** Everything a live MediaStream needs, whatever produced it: the Web Audio
  *  graph, the VU meter, the recording tap and the worklet feed are identical
  *  for a microphone and for captured device audio. Subclasses differ by exactly
@@ -101,6 +109,15 @@ export abstract class LiveStreamSource implements PcmSource {
    *  pause can unplug them and plug a new stream in their place. */
   private recordInput: MediaStreamAudioSourceNode | null = null;
   private workletInput: MediaStreamAudioSourceNode | null = null;
+  /** A borrower's way in (liveTap.ts): a node of the graph's own, fed by
+   *  `recordInput` — by whichever stream is plugged in (plugIn) — so a
+   *  borrower plugged in before a released pause or a lost microphone hears
+   *  the next one. Pulled by nothing until one plugs into it. */
+  private tapInput: GainNode | null = null;
+  /** The current track's input latency (latencyOf), for a borrower's timing
+   *  — the Play-along's cursor. Kept while no track is plugged in. */
+  private trackLatency: number | null = null;
+  private lent: { withdraw(): void } | null = null;
   private stopping = false;
   private capturing = false;
   private released = false;
@@ -109,6 +126,9 @@ export abstract class LiveStreamSource implements PcmSource {
   protected abstract openStream(): Promise<MediaStream>;
   /** Tag for debug logging. */
   protected abstract get label(): string;
+  /** What is recorded, as chosen in the UI — what a borrower asks before
+   *  borrowing the sound (the Play-along: PlayAlongView.tsx). */
+  abstract readonly kind: LiveSourceKind;
   /** Whether a pause gives the microphone back — see suspend(). */
   protected get releasesOnPause(): boolean { return false; }
 
@@ -218,6 +238,40 @@ export abstract class LiveStreamSource implements PcmSource {
     this.recordingDest.channelCountMode = 'explicit';
     this.recordingDest.channelInterpretation = 'speakers';
     src.connect(this.recordingDest);
+    this.trackLatency = latencyOf(track);
+  }
+
+  /** Lends this source's sound (liveTap.ts) until withdraw() or stop():
+   *  whoever borrows it meanwhile hears it instead of asking for a second
+   *  microphone — the Play-along, for now (2026-12-27). The analyser's live
+   *  alone lends (LiveSession.ts), once opened: the other recordings made of
+   *  this class — a card's, the transcription's, the widget's — lend nothing,
+   *  and are refused while a capture runs. Nothing after a stop: a source
+   *  stopped while it was opening would otherwise lend a graph nobody will
+   *  ever end. */
+  lend(): void {
+    if (this.stopping || this.lent || !this.audioContext || !this.recordingDest) return;
+    this.tapInput = this.audioContext.createGain();
+    this.recordInput?.connect(this.tapInput);
+    this.lent = lendLiveTap({
+      kind: this.kind,
+      context: this.audioContext,
+      input: this.tapInput,
+      recordingStream: this.recordingDest.stream,
+      recordingChannels: this.recordingChannels,
+      inputLatency: () => this.trackLatency,
+    });
+  }
+
+  /** Takes the sound back from its borrowers, which let go of it and finish
+   *  what they record — called as soon as the live starts stopping, so a
+   *  take's recorder has the seconds the context still runs to hand over its
+   *  last chunk (recordMicModal.tsx's Take.stop has the same rule). Twice is
+   *  once; stop() calls it too. */
+  withdraw(): void {
+    const lent = this.lent;
+    this.lent = null;
+    lent?.withdraw();
   }
 
   /** The source ending under us is a normal event for a captured surface (the
@@ -297,6 +351,8 @@ export abstract class LiveStreamSource implements PcmSource {
     this.recordInput = ctx.createMediaStreamSource(stream);
     if (this.analyser) this.recordInput.connect(this.analyser);
     if (this.recordingDest) this.recordInput.connect(this.recordingDest);
+    if (this.tapInput) this.recordInput.connect(this.tapInput);
+    this.trackLatency = latencyOf(stream.getAudioTracks()[0]);
     this.workletInput = ctx.createMediaStreamSource(stream);
     if (this.workletNode) this.workletInput.connect(this.workletNode);
   }
@@ -448,6 +504,11 @@ export abstract class LiveStreamSource implements PcmSource {
 
   stop(): void {
     this.stopping = true;
+    // First, while the context still runs: a borrower still on this sound
+    // (LiveSession withdraws it sooner) lets go of it before the context
+    // closes under it.
+    this.withdraw();
+    this.tapInput = null;
     this.onEnded = null;
     this.onMicLost = null;
     if (this.recovery) { clearTimeout(this.recovery); this.recovery = null; }
@@ -469,6 +530,7 @@ export abstract class LiveStreamSource implements PcmSource {
 
 /** Microphone: getUserMedia with music constraints. */
 export class MicSource extends LiveStreamSource {
+  readonly kind = 'mic';
   protected openStream(): Promise<MediaStream> { return openMicForMusic(); }
   protected get label(): string { return 'mic'; }
   /** iPhone and iPad only — see releaseMic(). Elsewhere the pause keeps the
@@ -489,6 +551,7 @@ export class MicSource extends LiveStreamSource {
 export class DeviceAudioSource extends LiveStreamSource {
   /** Ends the app's capture, which stopping the stream's track cannot reach. */
   private releaseNative: (() => void) | null = null;
+  readonly kind = 'device';
 
   protected async openStream(): Promise<MediaStream> {
     // The browser's branch first and without an await before it: the share

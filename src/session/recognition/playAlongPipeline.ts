@@ -65,6 +65,8 @@ export class PlayAlongPipeline {
   private score: number[] = [];
   /** The context's sample frame of the decoder's first sample; -1 before it. */
   private decOrigin = -1;
+  /** The context's sample frame the next chunk should start at. */
+  private nextFrame = 0;
   /** Samples (48 kHz) pushed; rows taken; the first row of this follower. */
   private samples = 0;
   private rows = 0;
@@ -104,16 +106,40 @@ export class PlayAlongPipeline {
   /** More of the microphone, at the context's rate; `end`: the context's
    *  sample frame just after its last sample. The estimates it led to. */
   push(pcm: Float32Array, end: number): PlayAlongEstimate[] {
-    if (this.decOrigin < 0) this.decOrigin = end - pcm.length;
-    const x = this.resampler ? this.resampler.push(pcm) : pcm;
     const out: PlayAlongEstimate[] = [];
+    const start = end - pcm.length;
+    if (this.decOrigin < 0) {
+      this.decOrigin = start;
+    } else if (start > this.nextFrame) {
+      // A stretch nothing fed the worklet, which then posts nothing while the
+      // context's clock runs on: a live's microphone lost and being taken
+      // back (sources.ts, recoverLostTrack). Heard as the silence it was —
+      // the stamps say exactly how long — the follower's clock stays the
+      // context's, as the recognition's does (ffWorker.ts, padToWallClock) —
+      // without it, every stamp after the hole was out by its length
+      // (playAlongPipeline.test.ts). A second at a time, as there. Of the
+      // estimates the silence leads to, the last alone goes on: minutes of a
+      // lost microphone were thousands of messages to the page at once.
+      const padded: PlayAlongEstimate[] = [];
+      for (let left = start - this.nextFrame; left > 0; left -= this.rate) {
+        this.hear(new Float32Array(Math.min(left, this.rate)), padded);
+      }
+      const last = padded.at(-1);
+      if (last) out.push(last);
+    }
+    this.nextFrame = end;
+    this.hear(pcm, out);
+    return out;
+  }
+
+  private hear(pcm: Float32Array, out: PlayAlongEstimate[]): void {
+    const x = this.resampler ? this.resampler.push(pcm) : pcm;
     for (let at = 0; at < x.length; at += PIECE) {
       const piece = x.subarray(at, Math.min(x.length, at + PIECE));
       this.measure(piece);
       this.dec.push(piece);
       this.follow(out);
     }
-    return out;
   }
 
   /** The take's level so far (micLevel.ts keeps it once long enough). */

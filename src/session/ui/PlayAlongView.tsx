@@ -2,9 +2,10 @@ import { signal, type Signal } from '@preact/signals';
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { SyncedScore, scoreContour, bareScore, meterOf, type LiveClock } from '../../components/syncedScore';
-import { startPlayAlong, playAlongOffset, setPlayAlongOffset, type PlayAlong, type PlayAlongStatus } from '../playAlongClient';
+import { startPlayAlong, borrowPlayAlong, playAlongOffset, setPlayAlongOffset, type PlayAlong, type PlayAlongStatus } from '../playAlongClient';
 import { beatOfDance, type Beat } from '../liveFollow';
 import { capturing } from '../../services/audioSession';
+import { liveTap } from '../audio/liveTap';
 import { devMode } from '../../services/devMode';
 import { qualityColour, LIVE_SCALE } from '../../components/followColour';
 import { CrossIcon, MinusIcon, PlusIcon, ExpandIcon, CollapseIcon, SaveIcon } from '../../components/icons';
@@ -57,6 +58,7 @@ const STATE_TEXT = {
   search: 'fileViewer.abc.playAlong.state.search',
   follow: 'fileViewer.abc.playAlong.state.follow',
   lost: 'fileViewer.abc.playAlong.state.lost',
+  held: 'fileViewer.abc.playAlong.state.held',
 } as const;
 
 /** The tempo's words, per beat (liveFollow.ts's beatOfDance) — whole keys. */
@@ -68,15 +70,22 @@ const TEMPO_TEXT: Record<Beat['unit'], 'fileViewer.abc.playAlong.tempo.minim' | 
   quaver: 'fileViewer.abc.playAlong.tempo.quaver',
 };
 
-/** Opens the microphone — from the tap that asked for it. Refused while a
- *  live recording holds it: the Play-along does not take it from under it. */
+/** Opens the microphone — from the tap that asked for it. During a live at
+ *  the microphone, borrows the live's sound instead (2026-12-27, the user,
+ *  on a tester's proposal: playing along while the analysis records,
+ *  without limit) — paused or not: a pause that gave an iPhone's microphone
+ *  back is a live still, whose next microphone the Play-along hears too
+ *  (liveTap.ts). Refused while anything else captures, never taken from
+ *  under it: a live of the device's sound (the microphone would be a second
+ *  stream, for a need not clear — the user), a card's recording. */
 function open(into: Signal<Source>, onEnded: () => void): void {
-  if (capturing()) {
+  const tap = liveTap();
+  if (tap ? tap.kind !== 'mic' : capturing()) {
     into.value = { kind: 'failed', message: t('fileViewer.abc.playAlong.error.busy') };
     return;
   }
   into.value = { kind: 'opening' };
-  startPlayAlong(onEnded).then(
+  (tap ? borrowPlayAlong(tap, onEnded) : startPlayAlong(onEnded)).then(
     (client) => {
       // Closed while it was opening.
       if (into.value.kind !== 'opening') { client.stop(); return; }
@@ -266,8 +275,10 @@ function PlayAlongPane({ version, index, versions, suggest, onShowVersion, face,
   // Every version of the file, to tell which one is played: their notes read
   // one after the other (each is engraved out of sight), then followed side
   // by side in a worker of their own. The versions with no notes stay out.
+  // Not on a live's sound (2026-12-27, the user): the analysis has found the
+  // version played already, and a third decoder would run beside its two.
   useEffect(() => {
-    if (!client || !suggest || versions.length < 2) return;
+    if (!client || client.borrowed || !suggest || versions.length < 2) return;
     let cancelled = false;
     let handle: ReturnType<PlayAlong['watchVersions']> | null = null;
     void (async () => {
@@ -388,7 +399,7 @@ function PlayAlongPane({ version, index, versions, suggest, onShowVersion, face,
   };
 
   const e = status?.estimate ?? null;
-  const state = src.kind === 'opening' ? 'opening' : e?.state ?? 'search';
+  const state = src.kind === 'opening' ? 'opening' : status?.held ? 'held' : e?.state ?? 'search';
   const following = state === 'follow';
   const { rate, match } = smooth.current;
   // The dance's beat (R:), else the tempo field's or the metre's (beatOfDance).
@@ -503,14 +514,19 @@ function PlayAlongPane({ version, index, versions, suggest, onShowVersion, face,
           {/* The take, on a line of its own (2026-11-01, the user): Record —
               again, a new take in place of the last — or ■ while it records;
               then the take's length and Keep. */}
-          {take && client && (
+          {/* Kept once the source is gone with a take in hand — the live
+              stopped, the microphone unplugged: stopped then (mountPlayAlong),
+              it can still be kept, not recorded again — through its naming
+              and its "added". */}
+          {take && (client || takePhase !== 'idle' || takeNote !== null) && (
             <div class="flex flex-col gap-1 border-t border-border pt-2">
               <RecorderRow
                 compact
                 phase={takePhase === 'keeping' ? 'stopped' : takePhase}
                 elapsedMs={() => take.elapsedMs()}
-                level={() => client.level()}
-                onStart={() => take.start(client)}
+                level={() => client?.level() ?? 0}
+                canStart={!!client}
+                onStart={() => { if (client) take.start(client); }}
                 onStop={() => void take.stop()}
                 after={(takePhase === 'stopped' || takePhase === 'keeping') && (
                   // The save icon, as the card's notes have it (2026-11-01,
@@ -574,7 +590,12 @@ export function mountPlayAlong(host: HTMLElement, opts: {
   const face = signal(opts.face);
   const transpose = signal(opts.transpose);
   const source = signal<Source>({ kind: 'opening' });
-  open(source, () => { source.value = { kind: 'failed', message: t('fileViewer.abc.playAlong.error.ended') }; });
+  open(source, () => {
+    // Stopped at once, still on the sound: a live stopping tells us before
+    // its context closes (liveTap.ts).
+    void take?.stop();
+    source.value = { kind: 'failed', message: t('fileViewer.abc.playAlong.error.ended') };
+  });
   render(
     <PlayAlongPane
       version={version} index={index} versions={opts.versions} suggest={opts.suggest} onShowVersion={opts.onShowVersion}

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { FileSource, MicSource, type RecognitionSink } from './sources';
+import { FileSource, MicSource, DeviceAudioSource, type RecognitionSink } from './sources';
 import { FILE_CHUNK_S } from '../sessionConfig';
+import { liveTap } from './liveTap';
 
 // ── FileSource emission logic (decoding is browser-only, PCM is injected) ─────
 
@@ -117,8 +118,9 @@ class FakeTrack {
   stopped = false;
   private ended: Array<() => void> = [];
   label = 'mic';
+  settings: object = {};
   addEventListener(_: string, fn: () => void): void { this.ended.push(fn); }
-  getSettings(): object { return {}; }
+  getSettings(): object { return this.settings; }
   stop(): void { this.stopped = true; }
   /** The system ending the track on its own. */
   end(): void { this.ended.forEach(fn => fn()); }
@@ -139,6 +141,7 @@ class FakeContext {
   createMediaStreamSource(s: FakeStream): FakeNode { return this.make('source', s); }
   createAnalyser(): FakeNode { return Object.assign(this.make('analyser'), { fftSize: 0 }); }
   createMediaStreamDestination(): FakeNode { return Object.assign(this.make('dest'), { stream: {} }); }
+  createGain(): FakeNode { return this.make('gain'); }
   private listeners: Array<() => void> = [];
   addEventListener(_: string, fn: () => void): void { this.listeners.push(fn); }
   private set(state: string): void { this.state = state; this.listeners.forEach(fn => fn()); }
@@ -492,5 +495,146 @@ describe('MicSource pause', () => {
     opened[0]!.track.end();
     expect(onEnded).toHaveBeenCalledTimes(1);
     mic.stop();
+  });
+
+  // ── Its sound lent to the Play-along (liveTap.ts, 2026-12-27) ──────────────
+  // One input for the whole live, whichever microphone feeds it: a Play-along
+  // plugged in before a released pause or a lost microphone hears the next.
+  // Lent only when asked (LiveSession): a card's recording lends nothing.
+
+  async function lendingMic(): Promise<MicSource> {
+    const mic = await recordingMic();
+    mic.lend();
+    return mic;
+  }
+
+  it('lends nothing unless asked: a card\'s or the transcription\'s recording is not a live', async () => {
+    onDevice(ANDROID, 5);
+    const mic = await recordingMic();
+    expect(liveTap()).toBeNull();
+    expect(node('gain')).toBeUndefined();
+    mic.stop();
+  });
+
+  it('a source stopped before it was asked lends nothing — no graph left lent that nobody will end', async () => {
+    onDevice(ANDROID, 5);
+    const mic = await recordingMic();
+    mic.stop();
+    mic.lend();
+    expect(liveTap()).toBeNull();
+  });
+
+  it('lends its sound once asked, to the stop: one input, the live\'s context, its recorded stream', async () => {
+    onDevice(ANDROID, 5);
+    expect(liveTap()).toBeNull();
+    const mic = await lendingMic();
+    const tap = liveTap()!;
+    expect(tap.kind).toBe('mic');
+    expect(tap.context).toBe(ctx);
+    expect(tap.input).toBe(node('gain'));
+    expect(tap.recordingStream).toBe(mic.recordingStream);
+    expect(feeding(node('gain'))).toEqual([opened[0]]);
+    mic.stop();
+    expect(liveTap()).toBeNull();
+  });
+
+  it('on an iPhone, the input is fed by the new microphone once the pause is over', async () => {
+    onDevice(IPHONE, 5);
+    const mic = await lendingMic();
+    const input = liveTap()!.input;
+    await mic.suspend();
+    expect(feeding(node('gain'))).toEqual([]);
+    expect(liveTap()?.input).toBe(input);           // still lent through the pause
+    await mic.resume();
+    expect(liveTap()!.input).toBe(input);
+    expect(feeding(node('gain'))).toEqual([opened[1]]);
+    mic.stop();
+  });
+
+  it('a microphone lost and taken back feeds the same input again', async () => {
+    vi.useFakeTimers();
+    onDevice(ANDROID, 5);
+    const mic = await lendingMic();
+    const input = liveTap()!.input;
+    opened[0]!.track.end();
+    expect(feeding(node('gain'))).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(liveTap()!.input).toBe(input);
+    expect(feeding(node('gain'))).toEqual([opened[1]]);
+    mic.stop();
+    vi.useRealTimers();
+  });
+
+  it('says the latency of the track plugged in now', async () => {
+    vi.useFakeTimers();
+    onDevice(ANDROID, 5);
+    const mic = await lendingMic();
+    opened[0]!.track.settings = { latency: 0.01 };   // read when plugged in
+    expect(liveTap()!.inputLatency()).toBeNull();
+    opened[0]!.track.end();
+    // The next microphone, with a latency of its own.
+    const next = vi.spyOn(FakeTrack.prototype, 'getSettings').mockReturnValue({ latency: 0.02 });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(liveTap()!.inputLatency()).toBe(0.02);
+    next.mockRestore();
+    mic.stop();
+    vi.useRealTimers();
+  });
+
+  it('stopping tells the borrower while the context still runs, then closes it — a borrower that throws stops nothing', async () => {
+    onDevice(ANDROID, 5);
+    const mic = await lendingMic();
+    const tap = liveTap()!;
+    const seen: string[] = [];
+    tap.onClose(() => { seen.push(ctx.state); throw new Error('borrower'); });
+    tap.onClose(() => { seen.push(ctx.state); });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mic.stop();
+    expect(seen).toEqual(['running', 'running']);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(ctx.state).toBe('closed');
+    expect(opened[0]!.track.stopped).toBe(true);
+    expect(liveTap()).toBeNull();
+  });
+
+  it('a borrower gone before the stop is not told', async () => {
+    onDevice(ANDROID, 5);
+    const mic = await lendingMic();
+    const told = vi.fn();
+    const unwatch = liveTap()!.onClose(told);
+    unwatch();
+    mic.stop();
+    expect(told).not.toHaveBeenCalled();
+  });
+
+  it('taken back as the live starts stopping: the borrower told once, the context still running for its take', async () => {
+    onDevice(ANDROID, 5);
+    const mic = await lendingMic();
+    const told = vi.fn(() => ctx.state);
+    liveTap()!.onClose(told);
+    mic.withdraw();
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(told.mock.results[0]!.value).toBe('running');
+    expect(liveTap()).toBeNull();
+    expect(opened[0]!.track.stopped).toBe(false);   // the live itself goes on stopping in its own time
+    mic.withdraw();
+    mic.stop();
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it('a live of the device\'s sound lends as one, for the Play-along to refuse', async () => {
+    onDevice(ANDROID, 5);
+    const nav = navigator as unknown as { mediaDevices: Record<string, unknown> };
+    nav.mediaDevices.getDisplayMedia = async () => {
+      const s = new FakeStream();
+      opened.push(s);
+      return Object.assign(s, { getVideoTracks: () => [] });
+    };
+    const device = new DeviceAudioSource();
+    await device.open();
+    device.lend();
+    expect(liveTap()?.kind).toBe('device');
+    device.stop();
+    expect(liveTap()).toBeNull();
   });
 });

@@ -10,6 +10,7 @@ import { ImportSession } from '../importSession';
 import { probeAudioDuration, canPlayFile, type LiveSourceKind } from '../audio/sources';
 import type { StreamProbe } from '../audio/streamingFileSource';
 import { NoCapturedAudioError, DisplayCaptureUnsupportedError } from '../audio/capture';
+import { capturing } from '../../services/audioSession';
 import { importWarnMinutes, wholeFileDecodeBytes, IMPORT_MIN_S } from '../sessionConfig';
 import { fileStartDate } from '../fileStartDate';
 import { readRecordingStart } from '../audio/recordingDate';
@@ -382,6 +383,14 @@ export function recognitionRunning(): boolean {
  *  from the user's click: capturing a tab needs transient user activation,
  *  which the browser spends on the first await — see openDeviceAudio(). */
 export function startLiveSession(ctx: AppContext, kind: LiveSourceKind = 'mic', folderId: string | null = null): void {
+  // One capture at a time in Cadence (2026-12-27, the user): every other way
+  // in refuses while one runs (recordMicModal.tsx's Take, the Play-along);
+  // here too, rather than counting on the others living in windows that end
+  // their capture when left. Synchronous: the click's activation is kept.
+  if (capturing()) {
+    alertModal(t('sessions.source'), t('sessions.captureBusy'));
+    return;
+  }
   const live = new LiveSession({}, kind);
   // The folder it starts in, for {folder}: read now and never again (the
   // user's rule, 2026-10-16) — see sessionNaming.ts.

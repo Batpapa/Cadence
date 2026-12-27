@@ -32,8 +32,10 @@ const CHUNK = 1024;
 interface Run { out: { e: PlayAlongEstimate; t: number }[]; pipeline: PlayAlongPipeline; ms: number; seconds: number }
 
 /** The first `seconds` of the signal through the pipeline, the score given
- *  after `scoreAt` s; each estimate with the moment it is for (s). */
-function run(pcm48: Float32Array, seconds: number, scoreAt = 0, onFrame?: (row: Float32Array, level: number) => void): Run {
+ *  after `scoreAt` s; each estimate with the moment it is for (s). `hole`:
+ *  from when to when (s) nothing reaches the worklet — no chunk posted, the
+ *  context's clock running on, as while a live's microphone is lost. */
+function run(pcm48: Float32Array, seconds: number, scoreAt = 0, onFrame?: (row: Float32Array, level: number) => void, hole?: [number, number]): Run {
   const r = createResampler(SYNTH_RATE, CONTEXT_RATE);
   const pcm = Float32Array.from([...r.push(pcm48.subarray(0, seconds * SYNTH_RATE)), ...r.finish()]);
   const pipeline = new PlayAlongPipeline({ rate: CONTEXT_RATE, analyser: wasmAnalyser(Analyzer), ...(onFrame ? { onFrame } : {}) });
@@ -44,6 +46,7 @@ function run(pcm48: Float32Array, seconds: number, scoreAt = 0, onFrame?: (row: 
   const t0 = performance.now();
   for (let at = 0; at + CHUNK <= pcm.length; at += CHUNK) {
     if (!scored && at >= scoreAt * CONTEXT_RATE) { pipeline.setScore(SCORE); scored = true; }
+    if (hole && at >= hole[0] * CONTEXT_RATE && at < hole[1] * CONTEXT_RATE) continue;
     for (const e of pipeline.push(pcm.slice(at, at + CHUNK), first + at + CHUNK)) {
       out.push({ e, t: (e.origin - first) / CONTEXT_RATE + e.estimate.at });
     }
@@ -100,6 +103,31 @@ describe('the Play-along on the unified decoder', () => {
     console.log(`[play-along pipeline] median stamp error ${(1000 * shift).toFixed(1)} ms`);
     expect(Math.abs(shift)).toBeLessThan(0.03);
   });
+
+  it('hears a hole in the chunks as the silence it was: the stamps stay right after it', () => {
+    // A live's microphone lost for a second and a half mid-reel, then back
+    // (sources.ts, recoverLostTrack): the worklet posted nothing meanwhile.
+    let rows = 0;
+    const holed = run(pcm48, 23, 0, () => { rows++; }, [10, 11.5]);
+    // Every frame there, the hole's heard as silence.
+    expect(Math.abs(rows - holed.seconds * PLAY_FPS)).toBeLessThan(10);
+    // Of the hole's ~70 estimates, a handful posted: the last of the padding,
+    // and the rows the decoder still owed for the silence (D0, a few frames
+    // late), which come with the next chunk — 6 measured on 2026-12-27.
+    const inHole = holed.out.filter(o => o.t > 10.2 && o.t < 11.4);
+    expect(inHole.length).toBeLessThan(10);
+    // And the stamps right: without the silence, all out by the hole's
+    // 1.5 s (measured 2026-12-27).
+    const after = holed.out.filter(o => o.t > 15.5 && o.t < T_END - 0.3 && o.e.estimate.quaver !== null);
+    expect(after.length).toBeGreaterThan(150);
+    const errs = after.map(o => {
+      let d = o.e.estimate.quaver! - truth(o.t)!;
+      if (d > SCORE.length / 2) d -= SCORE.length;
+      if (d < -SCORE.length / 2) d += SCORE.length;
+      return d * Q;
+    });
+    expect(Math.abs(median(errs))).toBeLessThan(0.03);
+  }, 60_000);
 
   it('lets the reel go once it stops', () => {
     const after = whole.out.filter(o => o.t > T_END + 2.5);

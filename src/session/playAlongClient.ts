@@ -8,6 +8,7 @@ import { WakeLockManager } from '../services/wakeLock';
 import { beginCaptureSession, endCaptureSession } from '../services/audioSession';
 import { MemoryRecorder } from '../thesessionEmbed/memoryRecorder';
 import { ANALYSIS_SAMPLE_RATE, FF_SAMPLE_RATE_MIN, FF_SAMPLE_RATE_MAX } from './sessionConfig';
+import type { LiveTap } from './audio/liveTap';
 
 // ── Play-along: the score following what is being played, live ──────────────
 // Since 2026-10-31 (the user; out of developer mode 2026-11-01). The microphone
@@ -25,6 +26,11 @@ import { ANALYSIS_SAMPLE_RATE, FF_SAMPLE_RATE_MIN, FF_SAMPLE_RATE_MAX } from './
 // the output's (`outputLatency`); Chrome says the input's
 // (`getSettings().latency`); the rest is the capture latency set by hand, kept on the
 // device, and one frame of the screen's.
+//
+// During a live at the microphone (2026-12-27, the user), the sound is the
+// live's, borrowed (borrowPlayAlong, liveTap.ts): no second microphone, and
+// nothing of the live's to end — its tracks, its context, its capture and
+// its device's learned level are the live's alone.
 
 /** What the diagnostic line shows. */
 export interface PlayAlongStatus {
@@ -35,14 +41,19 @@ export interface PlayAlongStatus {
   /** How far ahead of the last frame heard the cursor is drawn, seconds. */
   horizon: number | null;
   rate: number;
+  /** Nothing heard for now: the live whose sound is borrowed is paused with
+   *  the microphone given back (an iPhone), or the system holds its audio. */
+  held: boolean;
 }
 
 export interface PlayAlong {
+  /** On a live's sound (borrowPlayAlong) rather than a microphone of its own. */
+  readonly borrowed: boolean;
   /** What to follow: one MIDI pitch per quaver of a pass, as drawn — again
    *  for another version, the source kept. */
   setScore(score: number[]): void;
   /** Where the music is now: a quaver of one pass with its fraction, or
-   *  null — read by the score at every frame. */
+   *  null — read by the score at every frame. Null while held. */
   position(): number | null;
   status(): PlayAlongStatus;
   /** Every version of the file followed too, to tell which one is being
@@ -51,7 +62,8 @@ export interface PlayAlong {
   watchVersions(scores: number[][], shown: number, onOffer: (version: number | null) => void): VersionWatchHandle;
   /** A take of what the microphone hears, started now (2026-11-01, the
    *  user: the take kept on the card) — held in memory, on the stream the
-   *  follower listens to: no second microphone. It ends with the source. */
+   *  follower listens to: no second microphone; a live's recorded stream
+   *  when borrowed. It ends with the source. */
   recordTake(): MemoryRecorder;
   /** How loud the microphone is now, 0-1 — the take's level meter, scaled as
    *  the analyser's own (MicSource.getLevel). */
@@ -103,6 +115,22 @@ export function setPlayAlongOffset(ms: number): void {
   } catch { /* private mode: it lasts as long as the page */ }
 }
 
+/** Where the follower's sound comes from: a microphone of its own
+ *  (startPlayAlong), or a live's (borrowPlayAlong). */
+interface Feed {
+  ctx: AudioContext;
+  /** What the follower and the level meter plug into, and only unplug from. */
+  input: AudioNode;
+  /** Seconds; null when the browser does not say. */
+  inputLatency(): number | null;
+  /** What a take records. */
+  recordingStream: MediaStream;
+  recordingChannels: 1 | 2;
+  borrowed: boolean;
+  /** Gives back what the feed holds — of a borrowed one, only its watch. */
+  release(): void;
+}
+
 /** Starts listening to the microphone — following nothing until
  *  `setScore`. Call it from the tap: it is asked for before anything is
  *  awaited — an iPhone's audio session must allow recording first.
@@ -127,11 +155,65 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
     ctx = new AudioContext({ sampleRate: ANALYSIS_SAMPLE_RATE });
   }
   if (ctx.state === 'suspended') await ctx.resume().catch(() => { /* the next tap will */ });
-  const rate = ctx.sampleRate;
   const track = stream.getAudioTracks()[0];
   const settings = (track?.getSettings?.() ?? {}) as MediaTrackSettings & { latency?: number };
   const inputLatency = typeof settings.latency === 'number' && settings.latency >= 0 ? settings.latency : null;
+  const input = ctx.createMediaStreamSource(stream);
+  const wake = new WakeLockManager();
+  // Refused — an engine that will not load the worklet (the Fairphone 3's,
+  // 2026-12-10): the microphone given back, and the capture with it, which
+  // would otherwise hold a required update's screen for the page
+  // (services/updateRequired.ts) — release() is called then too.
+  const made = await follow({
+    ctx, input, inputLatency: () => inputLatency, recordingStream: stream, recordingChannels: 1, borrowed: false,
+    release: () => {
+      try { input.disconnect(); } catch { /* already gone */ }
+      stream.getTracks().forEach(trk => trk.stop());
+      void ctx.close().catch(() => { /* closing */ });
+      wake.stop();
+      endCaptureSession();
+    },
+  });
+  void wake.start();
+  track?.addEventListener('ended', () => { if (made.end()) onEnded(); });
+  return made.client;
+}
 
+/** Listens to a live recording's sound (liveTap.ts) — the live's own
+ *  graph, no microphone asked for. `onEnded`: the live stopped. Stopped, it
+ *  unplugs its own nodes and nothing else: the live goes on as if it had
+ *  never been there. */
+export async function borrowPlayAlong(tap: LiveTap, onEnded: () => void): Promise<PlayAlong> {
+  let made: Followed | null = null;
+  let gone = false;
+  const unwatch = tap.onClose(() => {
+    if (made) { if (made.end()) onEnded(); return; }
+    // While opening: told at once, and what was being opened let go below.
+    gone = true;
+    onEnded();
+  });
+  made = await follow({
+    ctx: tap.context, input: tap.input, inputLatency: tap.inputLatency,
+    recordingStream: tap.recordingStream, recordingChannels: tap.recordingChannels, borrowed: true,
+    release: unwatch,
+  });
+  if (gone) {
+    made.client.stop();
+    throw new Error('the live stopped');
+  }
+  return made.client;
+}
+
+interface Followed {
+  client: PlayAlong;
+  /** Stops it, if it was not already; whether it was not. */
+  end(): boolean;
+}
+
+/** The follower on `feed`: its worker, its worklet and its level meter. */
+async function follow(feed: Feed): Promise<Followed> {
+  const { ctx, input } = feed;
+  const rate = ctx.sampleRate;
   const worker = new Worker(new URL('./recognition/liveFollowWorker.ts', import.meta.url), { type: 'module' });
   const channel = new MessageChannel();
   let cursor: LiveCursor | null = null;
@@ -145,7 +227,9 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
       last = msg;
       cursor?.update(msg.estimate);
     } else if (msg.type === 'level') {
-      recordSoundLevel('mic', takeId, msg.take);
+      // Not of a live's sound: the live keeps its own take of it, and the
+      // same sound would count twice in the device's level.
+      if (!feed.borrowed) recordSoundLevel('mic', takeId, msg.take);
     } else if (msg.type === 'dump') {
       dumpWaiter?.(msg);
       dumpWaiter = null;
@@ -158,27 +242,18 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
   const start: LiveFollowRequest = { type: 'start', rate, port: channel.port2, level: learnedSoundLevel('mic') };
   worker.postMessage(start, [channel.port2]);
 
-  const input = ctx.createMediaStreamSource(stream);
-  // Refused — an engine that will not load the worklet (the Fairphone 3's,
-  // 2026-12-10): the microphone given back, and the capture with it, which
-  // would otherwise hold a required update's screen for the page
-  // (services/updateRequired.ts).
   let node: Awaited<ReturnType<typeof attachStampedPcmWorklet>>;
   try {
     node = await attachStampedPcmWorklet(ctx, input, channel.port1, CHUNK);
   } catch (err) {
-    stream.getTracks().forEach(trk => trk.stop());
-    void ctx.close().catch(() => { /* closing */ });
     worker.terminate();
-    endCaptureSession();
+    feed.release();
     throw err;
   }
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 1024;
   input.connect(analyser);
   const levelData = new Uint8Array(analyser.fftSize);
-  const wake = new WakeLockManager();
-  void wake.start();
 
   let watcher: Worker | null = null;
   const stopWatch = () => { watcher?.terminate(); watcher = null; };
@@ -188,14 +263,19 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
     if (stopped) return;
     stopped = true;
     stopWatch();
-    try { input.disconnect(); node.disconnect(); analyser.disconnect(); } catch { /* already gone */ }
-    stream.getTracks().forEach(trk => trk.stop());
-    void ctx.close().catch(() => { /* closing */ });
+    // Our own nodes only, one at a time: a borrowed input is the live's, to
+    // plug into again (liveTap.ts).
+    for (const n of [node, analyser]) {
+      try { input.disconnect(n); } catch { /* not connected, or the context gone */ }
+    }
+    node.port.postMessage({ stop: true });
     worker.terminate();
-    wake.stop();
-    endCaptureSession();
+    feed.release();
   };
-  track?.addEventListener('ended', () => { if (!stopped) { stop(); onEnded(); } });
+  /** A borrowed context running no more: a live's pause that gave the
+   *  microphone back, or the system's. Its clock stands still, and nothing
+   *  comes. */
+  const held = () => feed.borrowed && (ctx.state as string) !== 'running';
 
   const outputLatency = () => ctx.outputLatency || 0;
   /** The context's label of the sample the microphone hears now (above):
@@ -203,7 +283,7 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
    *  the context itself (audioOutputLag.ts) — `outputLatency` alone read 0
    *  for the first moments of a page (measured 2026-11-28), a cursor late by
    *  that much as play-along began. That sum is the time being rendered. */
-  const heardNow = (): number => ctx.currentTime + (inputLatency ?? 0);
+  const heardNow = (): number => ctx.currentTime + (feed.inputLatency() ?? 0);
   /** That moment, plus the screen's frame and the offset, on the follower's
    *  clock (seconds from its first sample). */
   const musicNow = (): number | null => {
@@ -211,7 +291,8 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
     return heardNow() + DISPLAY_S + playAlongOffset() / 1000 - last.origin / rate;
   };
 
-  return {
+  const client: PlayAlong = {
+    borrowed: feed.borrowed,
     setScore: (score) => {
       cursor = new LiveCursor(score.length);
       last = null;
@@ -219,6 +300,8 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
       worker.postMessage(req);
     },
     position: () => {
+      // Held, no cursor rather than one standing where it was.
+      if (held()) return null;
       const now = musicNow();
       return now === null || !cursor ? null : cursor.position(now);
     },
@@ -226,10 +309,11 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
       const now = musicNow();
       return {
         estimate: last?.estimate ?? null,
-        inputLatency,
+        inputLatency: feed.inputLatency(),
         outputLatency: outputLatency(),
         horizon: now === null || !last ? null : now - last.heard,
         rate,
+        held: held(),
       };
     },
     watchVersions: (scores, shown, onOffer) => {
@@ -260,7 +344,7 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
       return Math.min(1, Math.sqrt(sum / levelData.length) * 4);
     },
     recordTake: () => {
-      const recorder = new MemoryRecorder(stream);
+      const recorder = new MemoryRecorder(feed.recordingStream, feed.recordingChannels);
       recorder.start();
       return recorder;
     },
@@ -277,7 +361,7 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
           // samples at `rate` (48 kHz); `origin` in the context's sample
           // frames, at `contextRate`; the follower told `latencyFrames`.
           kind: 'cadence-play-along', version: 2, feed: 'unified-f5', rate: r.rate, contextRate: rate, score: r.score, origin: r.origin,
-          latencyFrames: r.latencyFrames, frames: r.levels.length, inputLatency, outputLatency: outputLatency(), offsetMs: playAlongOffset(),
+          latencyFrames: r.latencyFrames, frames: r.levels.length, inputLatency: feed.inputLatency(), outputLatency: outputLatency(), offsetMs: playAlongOffset(),
           userAgent: navigator.userAgent,
           // Little-endian Float32, base64: frames × 48 pitch energies, and
           // each frame's mean square.
@@ -289,4 +373,5 @@ export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
     }),
     stop,
   };
+  return { client, end: () => { if (stopped) return false; stop(); return true; } };
 }

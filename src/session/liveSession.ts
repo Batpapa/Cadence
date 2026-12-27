@@ -314,6 +314,9 @@ export class LiveSession {
         else if (!stalled && this.autoPaused && this.phase === 'paused') void this.resume();
       };
       await this.source.open();
+      // Lent from here on: a Play-along opened meanwhile hears this live
+      // rather than a second microphone (2026-12-27, the user; liveTap.ts).
+      this.source.lend();
 
       // Recognition worker: WASM + index (may trigger the big first download).
       // The novelty comes a frame per 1024 samples at 48 kHz, whatever the
@@ -623,6 +626,10 @@ export class LiveSession {
 
   /** Stops everything and persists the session (audio + annotations). */
   async stop(): Promise<Analysis> {
+    // The Play-along on this live ends now, not once the end is saved: what
+    // it follows was stopped, and its take is finished while the context
+    // still runs (sources.ts, withdraw).
+    this.source.withdraw();
     this.finishingFrom = this.aligner?.endedSoFar() ?? 0;
     // stopped while paused, or while pausing: that pause lasted until now
     if (this.pauseOpen) {
@@ -741,6 +748,7 @@ export class LiveSession {
    *  deletes whatever draft/chunks were already persisted. Unlike stop(),
    *  nothing is saved. */
   async cancel(): Promise<void> {
+    this.source.withdraw();   // as stop() does
     this.setPhase('stopping');
     try {
       await this.recorder?.stop(); // flushes pending writes

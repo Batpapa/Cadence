@@ -9,9 +9,16 @@ class PcmStamped extends AudioWorkletProcessor {
     this.buf = new Float32Array(this.chunkSize);
     this.fill = 0;
     this.out = this.port;
-    this.port.onmessage = (e) => { if (e.data && e.data.port) this.out = e.data.port; };
+    this.stopped = false;
+    // `stop`: the Play-along let go of a live's context, which goes on — a
+    // processor returning true would be kept running there for ever.
+    this.port.onmessage = (e) => {
+      if (e.data && e.data.port) this.out = e.data.port;
+      if (e.data && e.data.stop) this.stopped = true;
+    };
   }
   process(inputs) {
+    if (this.stopped) return false;
     const ch = inputs[0] && inputs[0][0];
     if (!ch) return true;
     let i = 0;

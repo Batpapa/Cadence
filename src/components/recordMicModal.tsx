@@ -258,8 +258,9 @@ export type RecorderPhase = 'idle' | 'opening' | 'recording' | 'stopping' | 'sto
  *  Play-along's take draw the same one (2026-11-01, the user: « for
  *  coherence »), the Play-along's a little lower (`compact`). Stopped, the
  *  same button reads Restart: a new take in place of the one held. `after`:
- *  what follows the button — the Play-along's save. */
-export function RecorderRow({ phase, elapsedMs, level, onStart, onStop, compact = false, after }: {
+ *  what follows the button — the Play-along's save. `canStart` false: Start
+ *  greyed — the Play-along's take held once its sound is gone. */
+export function RecorderRow({ phase, elapsedMs, level, onStart, onStop, compact = false, after, canStart = true }: {
   phase: RecorderPhase;
   elapsedMs: () => number;
   level: () => number;
@@ -267,6 +268,7 @@ export function RecorderRow({ phase, elapsedMs, level, onStart, onStop, compact 
   onStop: () => void;
   compact?: boolean;
   after?: ComponentChildren;
+  canStart?: boolean;
 }) {
   const chronoRef = useRef<HTMLSpanElement>(null);
   const vuFillRef = useRef<HTMLDivElement>(null);
@@ -307,7 +309,7 @@ export function RecorderRow({ phase, elapsedMs, level, onStart, onStop, compact 
         <button
           type="button"
           class={`btn-primary ${size} shrink-0 flex items-center gap-1.5`}
-          disabled={phase === 'opening'}
+          disabled={phase === 'opening' || !canStart}
           onClick={onStart}
         >
           <MicIcon size={compact ? 12 : 14} />
