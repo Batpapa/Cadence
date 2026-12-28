@@ -7,6 +7,7 @@ import { HeartIcon, HourglassIcon, ChevronDownIcon, PencilIcon, TrashIcon, Check
 import { RatingLabel } from '../../components/ratingLabel';
 import { showDetectionNotesModal, NotesShown } from './AnalysisNotesModal';
 import { IconButton } from '../../components/ui';
+import { PulseDot } from '../../components/pulseDot';
 import { indexOfId } from '../recognition/indexedId';
 import { externalIndexOf, tuneLinkOf } from '../recognition/externalIndex';
 import { hasLibrary } from '../../services/pageMode';
@@ -620,7 +621,7 @@ export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCa
         {/* Live, the trackers' evidence of the tune now (certainty.ts) in place
             of the dot that only said "playing". */}
         {isOpen && (look ? <EvidenceBars followed={look.followed} tuneId={ann.tuneId} />
-          : <span class="w-2 h-2 rounded-full bg-accent animate-pulse shrink-0" />)}
+          : <PulseDot class="w-2 h-2 bg-accent" />)}
         {pending && <span class="text-dim shrink-0" title={t('sessions.consolidating')}><HourglassIcon size={12} /></span>}
 
         {opts.onPlay && (() => {

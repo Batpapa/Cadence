@@ -1,5 +1,7 @@
 import { render } from 'preact';
 import type { ComponentType } from 'preact';
+import { useEffect, useRef } from 'preact/hooks';
+import { onLiveFrame } from './liveFrames';
 
 /** Renders a Preact icon component into a detached DOM element.
  *  For use in vanilla TS files that cannot use JSX syntax. */
@@ -18,12 +20,19 @@ export function RecordingPulseDot({ size = 12, onClick, title, class: className 
   const c = size / 2;
   const coreR = size * 0.22;
   const ringR = size * 0.36;
+  const ring = useRef<SVGCircleElement>(null);
   // Plain SVG, not stacked absolutely-positioned/translated <span>s: a circle's
-  // center is just its cx/cy, so animating only `r` (via SMIL, not a CSS
-  // transform) can never drift off-center. An earlier attempt centering
-  // divs via `translate(-50%,-50%)` broke because Tailwind's `animate-ping`
-  // keyframe hardcodes `transform: scale(2)`, which clobbers any translate
-  // sharing that same `transform` property mid-animation.
+  // center is just its cx/cy, so animating only `r` can never drift
+  // off-center. An earlier attempt centering divs via `translate(-50%,-50%)`
+  // broke because Tailwind's `animate-ping` keyframe hardcodes
+  // `transform: scale(2)`, which clobbers any translate sharing that same
+  // `transform` property mid-animation. By hand, not by SMIL, which draws at
+  // every frame of the screen (liveFrames.ts).
+  useEffect(() => onLiveFrame('dot', ms => {
+    const at = (ms % 1400) / 1400;
+    ring.current?.setAttribute('r', (ringR + (size * 0.62 - ringR) * at).toFixed(2));
+    ring.current?.setAttribute('opacity', (0.8 * (1 - at)).toFixed(3));
+  }), [size]);
   return (
     <span
       class={`inline-flex shrink-0 ${onClick ? 'pointer-events-auto cursor-pointer' : ''} ${className}`}
@@ -31,10 +40,7 @@ export function RecordingPulseDot({ size = 12, onClick, title, class: className 
       onClick={onClick}
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ overflow: 'visible' }}>
-        <circle cx={c} cy={c} r={ringR} class="fill-none stroke-danger" stroke-width="1">
-          <animate attributeName="r" values={`${ringR};${size * 0.62}`} dur="1.4s" repeatCount="indefinite" />
-          <animate attributeName="opacity" values="0.8;0" dur="1.4s" repeatCount="indefinite" />
-        </circle>
+        <circle ref={ring} cx={c} cy={c} r={ringR} class="fill-none stroke-danger" stroke-width="1" />
         <circle cx={c} cy={c} r={coreR} class="fill-danger" style={{ filter: 'drop-shadow(0 0 2px rgb(var(--color-danger-ch)))' }} />
       </svg>
     </span>

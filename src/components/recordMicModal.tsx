@@ -15,6 +15,8 @@ import { MemoryRecorder } from '../thesessionEmbed/memoryRecorder';
 import { appState } from '../store';
 import { showModal, closeModal, renderModalBody, askUnsavedChanges, MODAL_W } from './modal';
 import { MicIcon } from './icons';
+import { runLevelMeter } from './levelMeter';
+import { PulseDot } from './pulseDot';
 import { focusIfDesktop } from '../services/device';
 import { t } from '../services/i18nService';
 import { holdUpdateWhile } from '../services/updateRequired';
@@ -274,32 +276,25 @@ export function RecorderRow({ phase, elapsedMs, level, onStart, onStop, compact 
   const vuFillRef = useRef<HTMLDivElement>(null);
 
   // Chrono and meter written straight to the DOM, as on the live screen
-  // (LiveSession.tsx): sixty renders a second for a bar's width is not what
-  // a component is for.
+  // (LiveSession.tsx, levelMeter.ts).
   useEffect(() => {
     if (chronoRef.current) chronoRef.current.textContent = fmtTime(elapsedMs() / 1000);
-    if (phase !== 'recording') {
-      if (vuFillRef.current) vuFillRef.current.style.width = '0%';
-      return;
-    }
-    let rafId = requestAnimationFrame(function vuLoop() {
-      if (vuFillRef.current) vuFillRef.current.style.width = `${Math.round(level() * 100)}%`;
-      rafId = requestAnimationFrame(vuLoop);
-    });
+    if (phase !== 'recording') return;
+    const stopMeter = runLevelMeter(() => vuFillRef.current, level);
     const chronoId = window.setInterval(() => {
       if (chronoRef.current) chronoRef.current.textContent = fmtTime(elapsedMs() / 1000);
     }, 250);
-    return () => { clearInterval(chronoId); cancelAnimationFrame(rafId); };
+    return () => { clearInterval(chronoId); stopMeter(); };
   }, [phase]);
 
   const recording = phase === 'recording';
   const size = compact ? 'px-2.5 py-1 text-xs' : 'px-3';
   return (
     <div class={`flex items-center ${compact ? 'gap-2.5 px-2.5 py-1.5' : 'gap-3 p-3'} rounded-lg border border-border bg-bg`}>
-      <span class={`w-2.5 h-2.5 rounded-full shrink-0 ${recording ? 'bg-danger animate-pulse' : 'bg-dim'}`} />
+      <PulseDot pulsing={recording} class={`w-2.5 h-2.5 ${recording ? 'bg-danger' : 'bg-dim'}`} />
       <span ref={chronoRef} class={`${compact ? 'text-xs' : 'text-sm'} font-mono text-primary tabular-nums`}>0:00</span>
       <div class="flex-1 h-1.5 rounded-full bg-elevated overflow-hidden">
-        <div ref={vuFillRef} class="h-full bg-accent transition-[width] duration-75" style={{ width: '0%' }} />
+        <div ref={vuFillRef} class="h-full bg-accent" style={{ width: '0%' }} />
       </div>
       {recording || phase === 'stopping' ? (
         <button type="button" class={`btn-danger ${size} shrink-0`} disabled={phase === 'stopping'} onClick={onStop}>

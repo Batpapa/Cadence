@@ -28,6 +28,8 @@ import { showDetectionTempo } from './LiveTempo';
 import { generatedSessionName } from '../sessionNaming';
 import { setActiveLive, lastLiveDump } from './sessionStore';
 import { fmtDateTime } from '../../services/dateFormat';
+import { runLevelMeter } from '../../components/levelMeter';
+import { PulseDot } from '../../components/pulseDot';
 import { TuneEffects, playingEffect } from './tuneEffects/tuneEffects';
 
 // ── Screen: live recording ───────────────────────────────────────────────────
@@ -149,18 +151,12 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
   // pair being safe to call again on resume without leaking a second one.
   useEffect(() => {
     if (chronoRef.current) chronoRef.current.textContent = fmtLongTime(live.getElapsedMs() / 1000);
-    if (phase !== 'recording') {
-      if (vuFillRef.current) vuFillRef.current.style.width = '0%';
-      return;
-    }
-    let rafId = requestAnimationFrame(function vuLoop() {
-      if (vuFillRef.current) vuFillRef.current.style.width = `${Math.round(live.getLevel() * 100)}%`;
-      rafId = requestAnimationFrame(vuLoop);
-    });
+    if (phase !== 'recording') return;
+    const stopMeter = runLevelMeter(() => vuFillRef.current, () => live.getLevel());
     const chronoId = window.setInterval(() => {
       if (chronoRef.current) chronoRef.current.textContent = fmtLongTime(live.getElapsedMs() / 1000);
     }, 1000);
-    return () => { clearInterval(chronoId); cancelAnimationFrame(rafId); };
+    return () => { clearInterval(chronoId); stopMeter(); };
   }, [phase]);
 
   // #17: background warning, touch-primary devices only — see the original's
@@ -306,13 +302,13 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         <div class="flex items-center gap-3 p-3 mt-3 rounded-lg border border-border bg-bg">
           {/* Not REC before anything records (the index still downloading):
               the tester read « REC 0:00 » over a recording that had not begun. */}
-          <span class={`w-2.5 h-2.5 rounded-full shrink-0 ${paused || phase === 'initializing' ? 'bg-dim' : 'bg-danger animate-pulse'}`} />
+          <PulseDot pulsing={!paused && phase !== 'initializing'} class={`w-2.5 h-2.5 ${paused || phase === 'initializing' ? 'bg-dim' : 'bg-danger'}`} />
           <span class={`text-xs font-mono font-bold ${phase === 'initializing' ? 'text-dim' : 'text-danger'}`}>
             {phase === 'initializing' ? t('sessions.starting') : paused ? t('sessions.paused') : t('sessions.rec')}
           </span>
           <span ref={chronoRef} class="text-sm font-mono text-primary tabular-nums">0:00</span>
           <div class="flex-1 h-1.5 rounded-full bg-elevated overflow-hidden">
-            <div ref={vuFillRef} class="h-full bg-accent transition-[width] duration-75" style={{ width: '0%' }} />
+            <div ref={vuFillRef} class="h-full bg-accent" style={{ width: '0%' }} />
           </div>
           {/* The play disc of the whole app, a size up: the one control of
               the recording that is reached for while playing. */}

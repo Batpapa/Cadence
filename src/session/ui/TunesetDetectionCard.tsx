@@ -5,6 +5,7 @@ import { t } from '../../services/i18nService';
 import { HeartIcon, HourglassIcon, TuneSetIcon, NotesIcon } from '../../components/icons';
 import { showDetectionNotesModal, NotesShown } from './AnalysisNotesModal';
 import { IconButton } from '../../components/ui';
+import { PulseDot } from '../../components/pulseDot';
 import { fromAttrs } from '../../components/navOrigin';
 import { getContext } from '../../store';
 import { hasRecognisedSetting, keyOffsetOf, type Detection, type TunesetRecord } from '../model';
@@ -158,7 +159,7 @@ export function TunesetDetectionCard({ chain, opts, children }: {
       data-set-id={opts.record?.id}
     >
       <div class="flex items-center gap-1">
-        {open && <span class="w-2 h-2 rounded-full bg-accent animate-pulse shrink-0" />}
+        {open && <PulseDot class="w-2 h-2 bg-accent" />}
         {pending && <span class="text-dim shrink-0" title={t('sessions.consolidating')}><HourglassIcon size={12} /></span>}
 
         {/* No ▶ (2026-11-23, the user): a tune's plays on from there, so

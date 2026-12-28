@@ -4,6 +4,7 @@ import { t } from '../../services/i18nService';
 import { anyOverlayOpen } from '../../components/overlayStack';
 import { ArrowLeftIcon, ArrowRightIcon, SkipToEndIcon } from '../../components/icons';
 import { EmptyState } from '../../components/ui';
+import { PulseDot } from '../../components/pulseDot';
 import type { Detection } from '../model';
 import { fmtLongTime } from './sessionUiShared';
 import { tuneName } from './tuneNames';
@@ -229,7 +230,7 @@ function NavArrows({ prev, next, prevLabel, nextLabel, feed, keys }: {
       >
         {f.kind === 'live' ? (
           <>
-            <span class={`w-2.5 h-2.5 rounded-full shrink-0 bg-danger ${f.latest ? '' : 'animate-pulse'}`} />
+            <PulseDot pulsing={!f.latest} class="w-2.5 h-2.5 bg-danger" />
             <span class="whitespace-nowrap">{words === 'short' ? shortLive : longLive}</span>
           </>
         ) : (
