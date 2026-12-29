@@ -4,6 +4,7 @@ import { isTuneset } from '../services/cardTypeService';
 import { detectionTuneId, indexTuneId } from './detections';
 import { cardTuneId } from './recognition/cardIndex';
 import { chainsOf } from './timelineModel';
+import { knownPauses } from './pauses';
 import type { Analysis, Detection, TunesetRecord } from './model';
 
 // ── Sets heard in an analysis (2026-10-19) ───────────────────────────────────
@@ -112,7 +113,7 @@ export function recordOf(records: readonly TunesetRecord[] | undefined, chain: r
 
 /** The analysis's table, reconciled with its detections as they stand. */
 export function tunesetsOf(session: Analysis, newId: () => string): TunesetRecord[] {
-  return reconcileTunesets(session.tunesets, chainsOf(session.annotations, session.duration), newId);
+  return reconcileTunesets(session.tunesets, chainsOf(session.annotations, session.duration, knownPauses(session)), newId);
 }
 
 // ── Sets and cards ───────────────────────────────────────────────────────────
@@ -188,7 +189,7 @@ export function findSetHearings(set: Card, cards: Record<string, Card>, sessions
   const at = (s: Analysis) => { const ms = s.date ? Date.parse(s.date) : NaN; return Number.isNaN(ms) ? -Infinity : ms; };
   const ordered = Object.values(sessions).sort((a, b) => at(b) - at(a));
   for (const session of ordered) {
-    for (const chain of chainsOf(session.annotations ?? [], session.duration)) {
+    for (const chain of chainsOf(session.annotations ?? [], session.duration, knownPauses(session))) {
       if (chain.map(d => d.tuneId).join(',') === key) out.push({ session, chain });
     }
   }

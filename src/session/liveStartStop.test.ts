@@ -12,7 +12,9 @@ const log = vi.hoisted(() => ({
   /** What the recognition's stop answers; null: it fails. */
   last: { events: [], tFinal: 0 } as { events: unknown[]; tFinal: number } | null,
   detections: null as null | ((events: unknown[]) => void),
-  saved: null as null | { annotations: Array<{ end: number | null; finalized: boolean }> },
+  saved: null as null | { annotations: Array<{ end: number | null; finalized: boolean }>; pauses?: number[]; pauseDurations?: (number | null)[] },
+  /** The pauses told to the recognition. */
+  paused: [] as Array<{ at: number; lengthS: number }>,
 }));
 
 vi.mock('./recognitionClient', () => ({
@@ -21,6 +23,7 @@ vi.mock('./recognitionClient', () => ({
     constructor(_rate: number, cb: { onDetections: (e: unknown[]) => void }) { log.detections = cb.onDetections; }
     connectWorkletPort() {}
     notifyLiveResume() {}
+    notifyLivePause(p: { at: number; lengthS: number }) { log.paused.push(p); }
     stop() { return log.last ? Promise.resolve(log.last) : Promise.reject(new Error('no answer')); }
     dispose() {}
   },
@@ -83,7 +86,7 @@ let gate: Promise<void> | null;
 const openMicrophones = () => microphones.filter(m => !m.track.stopped).length;
 
 beforeEach(() => {
-  Object.assign(log, { recorders: 0, drafts: 0, backups: 0, audio: 0, last: { events: [], tFinal: 0 }, saved: null });
+  Object.assign(log, { recorders: 0, drafts: 0, backups: 0, audio: 0, last: { events: [], tFinal: 0 }, saved: null, paused: [] });
   context = new FakeContext();
   microphones = [];
   gate = null;
@@ -153,6 +156,20 @@ describe('resuming', () => {
     expect(openMicrophones()).toBe(0);
     const { capturing } = await import('../services/audioSession');
     expect(capturing()).toBe(false);
+  });
+
+  it('tells the recognition the very pause the analysis keeps', async () => {
+    const live = await recording();
+    at(600);
+    await live.pause();
+    at(900);
+    await live.resume();
+    at(960);
+    expect(log.paused).toHaveLength(1);
+    await live.stop();
+    expect(log.saved!.pauses).toEqual(log.paused.map(p => p.at));
+    expect(log.saved!.pauseDurations).toEqual(log.paused.map(p => p.lengthS));
+    expect(log.paused[0]!.lengthS).toBeCloseTo(300, 0);
   });
 
   it('dropped meanwhile, records no more and leaves no microphone open', async () => {

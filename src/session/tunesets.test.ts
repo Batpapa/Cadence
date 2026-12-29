@@ -2,10 +2,10 @@ import { describe, it, expect } from 'vitest';
 import type { Card } from '../types';
 import type { Analysis, Detection, TunesetRecord } from './model';
 import {
-  reconcileTunesets, sameTunesets, recordOf, setCardFor, setCardIndex, findSetHearings, isSettled, chainSpan,
+  reconcileTunesets, sameTunesets, recordOf, setCardFor, setCardIndex, findSetHearings, isSettled, chainSpan, tunesetsOf,
 } from './tunesets';
 import { buildTunesetCard } from '../services/tunesetCard';
-import { withChains, chainsOf } from './timelineModel';
+import { withChains, chainsOf, shortGapsOf } from './timelineModel';
 import { DetectionTracker } from './detectionState';
 
 function ann(id: string, start: number, end: number | null, tuneId = id, finalized = true): Detection {
@@ -40,6 +40,67 @@ describe('withChains', () => {
 
   it('overlapping detections are one chain', () => {
     expect(chainsOf([ann('a', 0, 100), ann('b', 90, 200)], 200).map(c => c.map(d => d.id))).toEqual([['a', 'b']]);
+  });
+});
+
+// (2026-12-29, the user) as if the recording had gone on through the pause
+describe('withChains — the pauses of the recording', () => {
+  const shape = (dets: Detection[], ...pauses: Array<[at: number, lengthS: number]>) =>
+    withChains(dets, 300, pauses.map(([at, lengthS]) => ({ at, lengthS }))).map(x =>
+      x.kind === 'chain' ? `(${x.rows.map(r => (r.kind === 'ann' ? r.ann.id : `_${r.pausedS}`)).join('')})`
+        : x.kind === 'ann' ? x.ann.id : `gap ${x.len}${x.pausedS ? `+${x.pausedS}` : ''}`);
+  const ab = [ann('a', 0, 100), ann('b', 100, 300)];
+
+  it('one of 15 s or more ends a set, a shorter one does not', () => {
+    expect(shape(ab)).toEqual(['(ab)']);
+    expect(shape(ab, [100, 14])).toEqual(['(ab)']);
+    expect(shape(ab, [100, 15])).toEqual(['a', 'gap 0+15', 'b']);
+  });
+
+  it('the silence beside it counts with it', () => {
+    const apart = [ann('a', 0, 100), ann('b', 110, 300)];
+    expect(shape(apart)).toEqual(['(ab)']);
+    expect(shape(apart, [104, 5])).toEqual(['a', 'gap 10+5', 'b']);
+  });
+
+  it('bounds a few seconds past the pause, or overlapping', () => {
+    expect(shape([ann('a', 0, 104), ann('b', 104, 300)], [99, 600])).toEqual(['a', 'gap 0+600', 'b']);
+    expect(shape([ann('a', 0, 104), ann('b', 98, 300)], [100, 600])).toEqual(['a', 'gap 0+600', 'b']);
+  });
+
+  it('inside a tune, or before the first: it ends nothing', () => {
+    expect(shape(ab, [50, 40])).toEqual(['(ab)']);
+    expect(shape(ab, [92, 40])).toEqual(['(ab)']);
+    expect(shape([ann('a', 10, 100), ann('b', 100, 300)], [8, 600])).toEqual(['(ab)']);
+  });
+
+  it('counts at one join only, each at its own', () => {
+    const dets = [ann('a', 0, 100), ann('b', 100, 110), ann('c', 110, 300)];
+    expect(shape(dets, [104, 60])).toEqual(['a', 'gap 0+60', '(bc)']);
+    const far = [ann('a', 0, 100), ann('b', 100, 200), ann('c', 200, 300)];
+    expect(shape(far, [200, 60], [100, 30])).toEqual(['a', 'gap 0+30', 'b', 'gap 0+60', 'c']);
+  });
+
+  it('a set linked across one by hand keeps it inside', () => {
+    expect(shape([ab[0]!, { ...ab[1]!, opensSet: false }], [100, 600])).toEqual(['(a_600b)']);
+  });
+
+  it('read off the analysis, the larger half keeping what the user put on the set', () => {
+    const session: Analysis = {
+      id: 's', name: '', date: null, duration: 300, mimeType: '', source: 'live',
+      annotations: [ann('a', 0, 100), ann('b', 100, 200), ann('c', 200, 300)],
+      tunesets: [{ id: 'set', detectionIds: ['a', 'b', 'c'], liked: true, notes: 'n' }],
+      pauses: [100], pauseDurations: [600],
+    };
+    expect(tunesetsOf(session, newId)).toEqual([{ id: 'set', detectionIds: ['b', 'c'], liked: true, notes: 'n' }]);
+    // a length not known counts for nothing
+    expect(tunesetsOf({ ...session, pauseDurations: [null] }, newId)).toEqual(session.tunesets);
+  });
+
+  it('takes the place of the short hole of that join', () => {
+    const apart = [ann('a', 0, 100), ann('b', 110, 300)];
+    expect(shortGapsOf(apart, 300).size).toBe(1);
+    expect(shortGapsOf(apart, 300, [{ at: 104, lengthS: 60 }]).size).toBe(0);
   });
 });
 

@@ -166,6 +166,15 @@ export function fmtLongTime(s: number): string {
   return fmtTime(s);
 }
 
+/** What a silence row says: how long nothing was detected, and how long the
+ *  recording was paused there (timelineModel.ts's withGaps). */
+export function gapText(gap: { len: number; pausedS?: number }): string {
+  const paused = gap.pausedS && t('sessions.gapPaused', { d: fmtLongTime(gap.pausedS) });
+  if (paused && gap.len < 1) return paused;
+  const silent = t('sessions.gap', { d: fmtLongTime(gap.len) });
+  return paused ? `${silent} · ${paused}` : silent;
+}
+
 /** ISO timestamp → 'YYYY-MM-DDTHH:mm' local time, what a datetime-local input shows/expects. */
 export function toLocalInput(iso: string): string {
   const d = new Date(iso);

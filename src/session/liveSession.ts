@@ -15,6 +15,7 @@ import { isReportedSaveError } from '../services/saveHealth';
 import { holdAnalysisLock } from './recovery';
 import type { Analysis, Detection, WindowResult, DetectionEvent, DetectionAlternate, TunesetRecord } from './model';
 import { withSets } from './tunesets';
+import { knownPauses } from './pauses';
 import { DetectionTracker } from './detectionState';
 import { generatedSessionName } from './sessionNaming';
 import type { IndexProgress } from './recognition/indexStore';
@@ -122,8 +123,8 @@ export class LiveSession {
   private pausedAccumMs = 0;
   /** Where the recording was paused, in its own seconds (Analysis.pauses), and
    *  how long each pause lasted, wall clock (Analysis.pauseDurations). */
-  private readonly pauses: number[] = [];
-  private readonly pauseDurations: (number | null)[] = [];
+  readonly pauses: number[] = [];
+  readonly pauseDurations: (number | null)[] = [];
   /** Raw per-window results with a wall-clock cross-reference — doubles as
    *  (a) a diagnostic dump for comparing the worker's sample-counted clock
    *  (tWindowStart/End) against real elapsed time during a LIVE recording,
@@ -501,7 +502,7 @@ export class LiveSession {
    *  asked for by the feed, and only with set detection on. Handed to
    *  the analysis when it is saved (see DetectionTracker.finalSets). */
   getTunesets(): TunesetRecord[] {
-    return this.tracker.setTable(() => crypto.randomUUID());
+    return this.tracker.setTable(() => crypto.randomUUID(), knownPauses(this));
   }
 
   /** Toggle "I liked this set". */
@@ -678,7 +679,10 @@ export class LiveSession {
     this.pausedAccumMs += Date.now() - this.pauseStartedAt;
     // at its own pause's index: a pause that never got its length (a suspend
     // that threw) leaves a hole, never shifts the later ones
-    this.pauseDurations[this.pauses.length - 1] = (Date.now() - this.pauseStartedAt) / 1000;
+    const lengthS = (Date.now() - this.pauseStartedAt) / 1000;
+    this.pauseDurations[this.pauses.length - 1] = lengthS;
+    // No window of what follows can have been read yet: the first takes seconds.
+    this.recognition?.notifyLivePause({ at: this.pauses[this.pauses.length - 1]!, lengthS });
     this.pauseOpen = false;
     this.setAutoPaused(false);
     this.setPhase('recording');
@@ -759,7 +763,7 @@ export class LiveSession {
         source,
         // Each tune's tempo. A crash recovery has no readings, and saves none.
         annotations: withTempo(this.getDetections(), this.novelty),
-        ...withSets(this.tracker.finalSets(() => crypto.randomUUID())),
+        ...withSets(this.tracker.finalSets(() => crypto.randomUUID(), knownPauses(this))),
         ...(this.pauses.length ? { pauses: [...this.pauses] } : {}),
         ...(this.pauseDurations.length ? { pauseDurations: Array.from(this.pauseDurations, d => d ?? null) } : {}),
       };

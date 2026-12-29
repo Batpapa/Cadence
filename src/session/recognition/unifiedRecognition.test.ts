@@ -5,6 +5,7 @@ import init, { TuneSearch } from '../../../vendor/cadence-transcriptor/cadence_t
 import { addAliases, addSettings, configureForQuery, settingsOf, TuneQuery } from './folkfriendQuery';
 import { PlayedPitch } from './playedPitch';
 import { UnifiedRecognition, FAST_READ_DELAY_S, type RecognitionOutput, type WindowQuery } from './unifiedRecognition';
+import type { RecordingPause } from '../pauses';
 import { decodeFile } from '../../../transcriptor/src/unified/index.ts';
 import { contourOf } from '../../../transcriptor/src/recognition.ts';
 import { resample } from '../../../transcriptor/src/decoder.ts';
@@ -97,8 +98,8 @@ class List {
 }
 
 /** `pcm` (at `rate`) through the recognition, in chunks of `size` samples (0: random sizes up to 20 000);
- *  `trackers`: the index gives its settings' contours (live, the tune trackers' look at the screen). */
-function run(pcm: Float32Array, live: boolean, size: number, seed0 = 3, rate = RATE, trackers = false): Run {
+ *  `pause`: one the recording had; `trackers`: the index gives its settings' contours (live, the tune trackers' look at the screen). */
+function run(pcm: Float32Array, live: boolean, size: number, seed0 = 3, rate = RATE, trackers = false, pause?: RecordingPause): Run {
   const list = new List(), kept: WindowResult[] = [], shown: WindowResult[] = [], novelty: number[] = [], readings: TempoReading[] = [], toldAt: number[] = [];
   let abcs = 0;
   const counted: WindowQuery = {
@@ -120,11 +121,13 @@ function run(pcm: Float32Array, live: boolean, size: number, seed0 = 3, rate = R
     tempo: r => readings.push(r),
     novelty: (v, at) => { for (let i = 0; i < v.length; i++) novelty[at + i] = v[i]!; },
   };
-  const rec = new UnifiedRecognition({ rate, live, query: counted, hopS: 5, windowS: 10, tempo: true, out });
-  let i = 0, seed = seed0;
+  const rec = new UnifiedRecognition({ rate, live, query: counted, hopS: 5, windowS: 10, tempo: true, out, ...(pause && !live ? { pauses: [pause] } : {}) });
+  let i = 0, seed = seed0, told = !live || !pause;
   while (i < pcm.length) {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    const n = Math.min(pcm.length - i, size || 1 + (seed % 20000));
+    // (live, the pause is told when it ends)
+    if (!told && i >= pause!.at * rate) { told = true; rec.pausedAt(pause!); }
+    const n = Math.min(pcm.length - i, size || 1 + (seed % 20000), told ? Infinity : pause!.at * rate - i);
     rec.push(pcm.slice(i, i + n));
     i += n;
   }
@@ -185,6 +188,19 @@ describe('the recognition on the unified decoder', () => {
     // a crash recovery replays the windows kept (recovery.ts): the same tunes over the same stretches
     const bounds = (ds: Detection[]) => ds.map(d => [d.tuneId, d.start, d.end, d.finalized]);
     expect(bounds(recomputeDetections([...live.kept], 5))).toEqual(bounds(fileRun.detections));
+  });
+
+  it('a long pause inside a tune: two detections, live, from the file and in a recovery alike', { timeout: 300_000 }, () => {
+    const pause = { at: 20, lengthS: 600 };
+    const bounds = (ds: Detection[]) => ds.map(d => [d.tuneId, d.start, d.end]);
+    const file = run(pcm, false, 0, 9, RATE, false, pause);
+    const live = run(pcm, true, 0, 5, RATE, false, pause);
+    expect(file.detections.map(d => d.tuneId)).toEqual(['1', '1', '39']);
+    expect(file.detections[0]!.end).toBe(20);
+    expect(file.detections[1]!.start).toBe(20);
+    expect(live.kept).toEqual(file.kept);
+    expect(strip(live.detections)).toEqual(strip(file.detections));
+    expect(bounds(recomputeDetections([...live.kept], 5, [], [pause]))).toEqual(bounds(file.detections));
   });
 
   it('live with the tune trackers: the screen names the tunes, what is kept is still the import', { timeout: 300_000 }, () => {

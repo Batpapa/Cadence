@@ -11,6 +11,7 @@ import type { Analysis, Detection, WindowResult, DetectionEvent, DetectionAltern
 import { withSets } from './tunesets';
 import { DetectionTracker } from './detectionState';
 import type { IndexProgress } from './recognition/indexStore';
+import { knownPauses } from './pauses';
 import type { BoundAligner } from './boundSuggestClient';
 import { FinishingSteps, type FinishingState } from './finishingSteps';
 import { clockOf, type SessionClock } from './reviewLink';
@@ -270,7 +271,7 @@ export class ImportSession {
         onNovelty: (values, at) => { this.novelty.write(at, values); },
         // A file: the same reading and windows as a live recording of the
         // same audio (unifiedRecognition.ts).
-      }, { hopS: HOP_S_IMPORT, tempo: true, file: true });
+      }, { hopS: HOP_S_IMPORT, tempo: true, file: true, pauses: knownPauses(this) });
       const version = await this.recognition.ready;
       console.debug(`[import] engine ready (index search: ${version})`);
 
@@ -496,7 +497,7 @@ export class ImportSession {
    *  asked for by the feed, and only with set detection on. Handed to
    *  the analysis when it is saved (see DetectionTracker.finalSets). */
   getTunesets(): TunesetRecord[] {
-    return this.tracker.setTable(() => crypto.randomUUID());
+    return this.tracker.setTable(() => crypto.randomUUID(), knownPauses(this));
   }
 
   /** Toggle "I liked this set". */
@@ -735,7 +736,7 @@ export class ImportSession {
       mimeType: this.playbackFile.type || 'application/octet-stream',
       source: this.sourceOverride ?? 'import',
       annotations: withTempo(this.getDetections(), this.novelty),
-      ...withSets(this.tracker.finalSets(() => crypto.randomUUID())),
+      ...withSets(this.tracker.finalSets(() => crypto.randomUUID(), knownPauses(this))),
       ...(this.previous ? carriedByReanalysis(this.previous) : {}),
       ...(this.pauses.length ? { pauses: [...this.pauses] } : {}),
       ...(this.pauseDurations.length ? { pauseDurations: [...this.pauseDurations] } : {}),

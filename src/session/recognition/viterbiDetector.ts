@@ -225,7 +225,7 @@ function extractSegments(
 
 const UNKNOWN_PROBABILITY_FIELDS = { confidence: 0, averageProbability: 0, minimumProbability: 0, maximumProbability: 0 };
 
-function asUnknown(s: DetectedTuneSegment): DetectedTuneSegment {
+export function asUnknown(s: DetectedTuneSegment): DetectedTuneSegment {
   return {
     ...s,
     tuneId: UNKNOWN_STATE,
@@ -414,11 +414,15 @@ function mergeTwoSameTune(a: DetectedTuneSegment, b: DetectedTuneSegment, timeli
  *  reads) — not a weighted average of the two original segments' stats —
  *  so a merged segment's numbers mean the same thing as any other
  *  segment's: "the tune's own observed scores across its actual window
- *  range," gap included. */
+ *  range," gap included.
+ *
+ *  `pausedWindows`: what the recording's pauses between the two add to that
+ *  gap, in windows (pauseSplit.ts) — the windows leave the pauses out. */
 export function mergeNearbySameTune(
   segments: DetectedTuneSegment[],
   timeline: TemporalTimeline,
   maxGapWindows: number,
+  pausedWindows: (a: DetectedTuneSegment, b: DetectedTuneSegment) => number = () => 0,
 ): DetectedTuneSegment[] {
   const result: DetectedTuneSegment[] = [];
   for (const s of segments) {
@@ -427,7 +431,7 @@ export function mergeNearbySameTune(
       if (idx >= 0) {
         const prevReal = result[idx]!;
         const gap = s.firstWindowIndex - (prevReal.firstWindowIndex + prevReal.windowCount);
-        if (prevReal.tuneId === s.tuneId && gap < maxGapWindows) {
+        if (prevReal.tuneId === s.tuneId && gap + pausedWindows(prevReal, s) < maxGapWindows) {
           result.length = idx; // drop prevReal and any UNKNOWN entry after it — both absorbed into the merge
           result.push(mergeTwoSameTune(prevReal, s, timeline));
           continue;

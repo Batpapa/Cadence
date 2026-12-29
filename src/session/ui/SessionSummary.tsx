@@ -35,7 +35,7 @@ import { showShareSessionModal } from './ShareSessionModal';
 import { showAnalysisNotesModal, NotesShown } from './AnalysisNotesModal';
 import { detectAudioFile } from '../audio/clipExtract';
 import { audioExtension } from '../../services/zip';
-import { fmtLongTime, TitleRow, DateRow, NotOnDriveBtn, driveAudioStateOf, confirmForgetHere, type DriveAudioState } from './sessionUiShared';
+import { fmtLongTime, gapText, TitleRow, DateRow, NotOnDriveBtn, driveAudioStateOf, confirmForgetHere, type DriveAudioState } from './sessionUiShared';
 import { ClipControls, recutAttachedClip } from './clips';
 import { repinReviewEntry, absorbReviewEntry, dropReviewEntry, repinSessionDate } from './reviewRetarget';
 import { clockOf } from '../reviewLink';
@@ -51,7 +51,8 @@ import { AnalysisViewBar } from './AnalysisViewBar';
 import { FocusView, type FocusSpot } from './FocusView';
 import { devMode } from '../../services/devMode';
 import { appState } from '../../store';
-import { headPosition, withChains, withGaps, chainsOf, shortGapsOf, type ListAnn, type ListChain, type ListGap, type ShortGap } from '../timelineModel';
+import { knownPauses } from '../pauses';
+import { headPosition, withChains, withGaps, chainsOf, shortGapsOf, GAP_MIN_S, type ListAnn, type ListChain, type ListGap, type ShortGap } from '../timelineModel';
 import { SetMarkButton, setRows, withCutMark, type SetOpens } from './setBreaks';
 import { setDetectionOn, sessionsOf, notesInAnalysis, cardOfTuneId } from '../detections';
 import { transcribeFromOffered } from '../../services/extensions';
@@ -369,7 +370,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     const s = sessionRef.current;
     headTimeRef.current = tSec;
     if (headRef.current) headRef.current.style.left = `${Math.min(100, (tSec / (s.duration || 1)) * 100)}%`;
-    const pos = headPosition(s.annotations, tSec, s.duration);
+    const pos = headPosition(s.annotations, tSec, s.duration, knownPauses(s));
     const key = `${pos.ids.join('|')}#${pos.gapFrom ?? ''}`;
     if (key !== litKeyRef.current) { litKeyRef.current = key; setLit({ ...pos, follow }); }
   };
@@ -967,7 +968,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   const editing = showsEditing(view);
   /** The holes under a silence row's length, and the overlaps — the editor
    *  view's (2026-10-31, the user: every hole shown there). */
-  const shortGaps = editing ? shortGapsOf(session.annotations, session.duration) : null;
+  const shortGaps = editing ? shortGapsOf(session.annotations, session.duration, knownPauses(session)) : null;
   const study = analysisStudy.value;
   const focusOn = showsFocus(view);
   /** Notes on the page (notesInAnalysis): the analysis's always, its tunes'
@@ -986,7 +987,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   const focusSpot = ((): FocusSpot => {
     const anns = session.annotations;
     if (lit.gapFrom !== null) {
-      const gap = withGaps(anns, session.duration).find((x): x is Extract<typeof x, { kind: 'gap' }> => x.kind === 'gap' && x.from === lit.gapFrom);
+      const gap = withGaps(anns, session.duration, knownPauses(session)).find((x): x is Extract<typeof x, { kind: 'gap' }> => x.kind === 'gap' && x.from === lit.gapFrom);
       if (gap) return { kind: 'gap', gap };
     }
     const held = focusIdRef.current;
@@ -1325,8 +1326,9 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     >
       <span class={`h-px flex-1 ${lit.gapFrom === item.from ? 'bg-accent/50' : 'bg-border'}`} />
       {/* Filled in the editor view only: outside it a silence
-          is read, not worked on (analysisView.ts). */}
-      {audioUrl && editing ? (
+          is read, not worked on (analysisView.ts). Nor can a pause be
+          filled, or the few seconds beside it: nothing of it was recorded. */}
+      {audioUrl && editing && !(item.pausedS && item.len < GAP_MIN_S) ? (
         <span class="shrink-0 inline-flex items-center gap-1">
           <button
             class="inline-flex items-center gap-1.5 rounded-full px-2 min-h-8 -my-1.5 tabular-nums hover:text-accent hover:bg-accent/10 transition-colors cursor-pointer"
@@ -1334,15 +1336,15 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
             onClick={() => addDetectionIn(item.from, item.len)}
           >
             <PlusIcon size={12} />
-            {t('sessions.gap', { d: fmtLongTime(item.len) })}
+            {gapText(item)}
           </button>
         </span>
       ) : (
-        <span class="shrink-0 tabular-nums">{t('sessions.gap', { d: fmtLongTime(item.len) })}</span>
+        <span class="shrink-0 tabular-nums">{gapText(item)}</span>
       )}
       {/* A silence can be a tune never recognised: transcribed from here
           too, in the views that show the clips (2026-11-28). */}
-      {details && (() => {
+      {details && !(item.pausedS && item.len < GAP_MIN_S) && (() => {
         const button = transcribeButton(item.from, item.from + item.len, () => ({
           name: t('transcription.from.gapName', { analysis: session.name || t('transcription.from.analysis'), time: fmtLongTime(item.from) }),
         }));
@@ -1758,7 +1760,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
             <FocusView
               anns={session.annotations}
               spot={focusSpot}
-              chains={setsOn ? chainsOf(session.annotations, session.duration) : []}
+              chains={setsOn ? chainsOf(session.annotations, session.duration, knownPauses(session)) : []}
               renderCard={(ann, note) => <DetectionCard key={ann.id} ann={ann} opts={{ ...cardOptsFor(ann, session.annotations.indexOf(ann)), focus: true, focusNote: note }} />}
               renderSet={(chain, card, position) => (
                 <TunesetDetectionCard key={`set-${chain[0]!.id}`} chain={chain} opts={{ ...setOptsFor(chain), position }}>{card}</TunesetDetectionCard>
@@ -1766,8 +1768,8 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
               onGo={focusGo}
             />
           ) : (setsOn
-            ? withChains(session.annotations, session.duration)
-            : withGaps(session.annotations, session.duration)
+            ? withChains(session.annotations, session.duration, knownPauses(session))
+            : withGaps(session.annotations, session.duration, knownPauses(session))
           ).map(listItem)}
         </div>
       </div>

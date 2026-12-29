@@ -1,6 +1,7 @@
 import type { Analysis, Detection } from '../session/model';
 import { toDateStr, csvField } from '../utils';
 import { downloadBlob, downloadTextFile } from './fileTransfer';
+import { knownPauses } from '../session/pauses';
 import { withChains } from '../session/timelineModel';
 import { inBeats } from '../session/tempoSummary';
 import type { Beat } from '../session/liveFollow';
@@ -87,7 +88,7 @@ const rawName: NameOf = titleOrUnnamed;
  *  the user's cuts and links included (2026-10-20). */
 function breaksBefore(dets: Detection[], session: Analysis): boolean[] {
   const opens = new Set<Detection>();
-  for (const x of withChains(dets, session.duration)) {
+  for (const x of withChains(dets, session.duration, knownPauses(session))) {
     if (x.kind === 'ann') opens.add(x.ann);
     else if (x.kind === 'chain') opens.add(x.members[0]!.ann);
   }

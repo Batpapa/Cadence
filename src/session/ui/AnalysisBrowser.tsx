@@ -21,6 +21,7 @@ import { collectFolderSessionIds, editSessionTree, selectionContent, sessionTree
 import { showExportAnalysesModal } from './ExportAnalysesModal';
 import { setDetectionOn } from '../detections';
 import { recordOf } from '../tunesets';
+import { knownPauses } from '../pauses';
 import { chainsOf } from '../timelineModel';
 
 // ── Browsing the analyses, one folder at a time ──────────────────────────────
@@ -72,7 +73,7 @@ const SOURCE_BADGE: Record<Analysis['source'], { icon: JSX.Element; title: strin
 function likedIn(session: Analysis, sets: boolean): number {
   const tunes = session.annotations.filter(a => a.liked).length;
   if (!sets || !session.tunesets?.length) return tunes;
-  return tunes + chainsOf(session.annotations, session.duration)
+  return tunes + chainsOf(session.annotations, session.duration, knownPauses(session))
     .filter(chain => recordOf(session.tunesets, chain)?.liked).length;
 }
 

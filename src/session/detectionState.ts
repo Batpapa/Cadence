@@ -1,6 +1,7 @@
 import type { Detection, DetectionAlternate, DetectionEvent, TunesetRecord } from './model';
 import { reconcileTunesets } from './tunesets';
 import { chainsOf } from './timelineModel';
+import type { RecordingPause } from './pauses';
 import { viterbiPickOf, withManualAlternate } from './model';
 import { alignKey, alignedBounds } from './boundSuggest';
 
@@ -366,12 +367,13 @@ export class DetectionTracker {
   private setsAsked = false;
 
   /** The table, brought in line with the detections as they stand. A set
-   *  still being decoded has an entry too (see reconcileTunesets). */
-  setTable(newId: () => string): TunesetRecord[] {
+   *  still being decoded has an entry too (see reconcileTunesets). `pauses`:
+   *  the recording's. */
+  setTable(newId: () => string, pauses: readonly RecordingPause[] = []): TunesetRecord[] {
     this.setsAsked = true;
     const dets = this.list();
     const duration = dets.reduce((m, d) => Math.max(m, d.end ?? d.start), 0);
-    this.sets = reconcileTunesets(this.sets, chainsOf(dets, duration), newId, { includeUnsettled: true });
+    this.sets = reconcileTunesets(this.sets, chainsOf(dets, duration, pauses), newId, { includeUnsettled: true });
     return this.sets;
   }
 
@@ -390,11 +392,11 @@ export class DetectionTracker {
 
   /** What the saved analysis carries: the settled sets, ids and hearts kept —
    *  or nothing at all when the table was never asked for. */
-  finalSets(newId: () => string): TunesetRecord[] | undefined {
+  finalSets(newId: () => string, pauses: readonly RecordingPause[] = []): TunesetRecord[] | undefined {
     if (!this.setsAsked) return undefined;
     const dets = this.list();
     const duration = dets.reduce((m, d) => Math.max(m, d.end ?? d.start), 0);
-    return reconcileTunesets(this.sets, chainsOf(dets, duration), newId);
+    return reconcileTunesets(this.sets, chainsOf(dets, duration, pauses), newId);
   }
 
   // ── Where sets open, in the user's word (2026-10-20) ──

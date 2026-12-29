@@ -396,7 +396,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         {(() => {
           // The sets as they form: readable and playable-as-a-score only — the
           // feed keeps no table, so nothing that needs the set's identity.
-          const feed = feedItems(annotations);
+          const feed = feedItems(annotations, live);
           // The table only when there is a set to show: never asked, nothing
           // is saved with the analysis (the sets off).
           const table = feed.items.some(x => x.kind === 'chain') ? live.getTunesets() : [];

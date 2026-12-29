@@ -2,6 +2,7 @@ import type { TuneSort, FilterState } from '../../types';
 import { hasRecognisedSetting, keyOffsetOf, type Analysis, type Detection } from '../model';
 import { transposeMode } from '../keyName';
 import { titleOrUnnamed } from '../unnamedTune';
+import { knownPauses } from '../pauses';
 import { chainsOf } from '../timelineModel';
 import { localDayRange } from '../../services/reviewRange';
 
@@ -365,7 +366,7 @@ export function rankDetectedSets(
   const byKey = new Map<string, { row: TuneRankRow; sessionIds: Set<string>; list: Array<SetOccurrence & { at: number | null }> }>();
   for (const session of sessions) {
     const sessionAt = sessionTime(session);
-    for (const chain of chainsOf(session.annotations ?? [], session.duration)) {
+    for (const chain of chainsOf(session.annotations ?? [], session.duration, knownPauses(session))) {
       if (!facets.every(f => chainPasses(chain.flatMap(d => f.valuesOf(d, session)), f))) continue;
       const key = setKeyOf(chain.map(d => d.tuneId));
       const at = heardAt(sessionAt, chain[0]!.start);

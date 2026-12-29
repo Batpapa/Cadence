@@ -1,6 +1,8 @@
 import type { WindowResult, WindowCandidate, Detection, DetectionAlternate, DetectionEvidence, DetectionEvent } from '../model';
 import { StreamingViterbiDecoder, cutSegment, filterShortSegments, hideUnclearTail, mergeNearbySameTune, type DetectedTuneSegment } from './viterbiDetector';
 import { pitchCuts, segmentPitch } from './pitchSplit';
+import { cutAtPauses, pauseEdges, pausedWindows } from './pauseSplit';
+import type { RecordingPause } from '../pauses';
 import { IncrementalTimelineBuilder, UNKNOWN_STATE, leadsAsGroup } from './temporalObservationBuilder';
 import { DETECTION_TEMPORAL_CONFIG, type DetectionTemporalConfig } from './detectionTemporalConfig';
 
@@ -202,11 +204,20 @@ export class IncrementalViterbiSegmenter {
   // same way — without this every recompute re-ran it over the whole history.
   // Rebuilt each recompute with the segments still standing.
   private pitchCutsMemo = new Map<string, number[]>();
+  /** Where the recording was paused, and how long (pauseSplit.ts). */
+  private readonly pauses: RecordingPause[];
 
-  constructor(hopS: number, cfg: DetectionTemporalConfig = DETECTION_TEMPORAL_CONFIG) {
+  constructor(hopS: number, cfg: DetectionTemporalConfig = DETECTION_TEMPORAL_CONFIG, pauses: readonly RecordingPause[] = []) {
     this.hopS = hopS;
     this.cfg = cfg;
     this.timelineBuilder = new IncrementalTimelineBuilder(cfg);
+    this.pauses = [...pauses];
+  }
+
+  /** Live: a pause just over, before any window of what follows it. Heeded from
+   *  the next window on. */
+  addPause(pause: RecordingPause): void {
+    this.pauses.push(pause);
   }
 
   step(win: WindowResult): DetectionEvent[] {
@@ -332,13 +343,19 @@ export class IncrementalViterbiSegmenter {
     // ...but it must first have named its tune clearly once (tailClearLead,
     // 2026-11-07): until then the screen names nothing rather than a guess.
     const { flatWindowGroup: group, flatWindowTopN: topN, flatWindowMarginThreshold: margin } = this.cfg;
-    const tailChecked = hideUnclearTail(result.segments, this.windows, this.cfg.tailClearLead, this.cfg.tailClearLeadOverThird,
+    // A tune that goes on past a long pause is two (2026-12-29, pauseSplit.ts):
+    // cut first, each part then held to the rules below on its own windows.
+    const edges = pauseEdges(this.pauses, this.windows);
+    const played = cutAtPauses(result.segments, edges, this.cfg.sameTuneMergeGapWindows * this.hopS, timeline, this.hopS);
+    const tailChecked = hideUnclearTail(played, this.windows, this.cfg.tailClearLead, this.cfg.tailClearLeadOverThird,
       group && (cs => leadsAsGroup(cs, topN, margin, group)));
     const filteredSegments = filterShortSegments(tailChecked, timeline, this.cfg.minSegmentWindows, true);
     // Bridges a brief UNKNOWN drop between two occurrences of the same tune
     // (e.g. a couple of quiet/noisy windows mid-performance) into one
     // continuous segment, instead of reporting two separate detections.
-    const merged = mergeNearbySameTune(filteredSegments, timeline, this.cfg.sameTuneMergeGapWindows);
+    // A pause in between counts for the time it lasted (pauseSplit.ts).
+    const merged = mergeNearbySameTune(filteredSegments, timeline, this.cfg.sameTuneMergeGapWindows,
+      (a, b) => pausedWindows(a, b, edges, timeline, this.hopS));
     // The same tune played again straight away at another pitch (another key) is
     // another detection (2026-11-08, pitchSplit.ts) — after the merge, so that one
     // bridged across a pause is cut too. Windows without a pitch (stored before)

@@ -21,6 +21,7 @@ import { SetClipControls, TunesetDeckButton, setReviewId } from './tunesetShared
 import { reviewEntryTs, type SessionClock } from '../reviewLink';
 import { TUNESET_NAME_SEPARATOR } from '../../services/stateNormalise';
 import { withChains, type ListAnn, type ListChain, type ListGap } from '../timelineModel';
+import { knownPauses } from '../pauses';
 import { FeedSilence, setRows, withCutMark, type SetOpens } from './setBreaks';
 // ── A set heard in an analysis (2026-10-19) ──────────────────────────────────
 // Shaped like a detection and holding its detections, shown as they are —
@@ -69,15 +70,16 @@ export interface TunesetCardOptions {
 /** A live or import feed's list: tunes alone and sets. The sets are the
  *  summary's very rule (withChains), measured against the furthest point heard
  *  so far. A feed never had silence rows: it shows only those a set could be
- *  carried on across — small, for the link (2026-10-20). */
+ *  carried on across — small, for the link (2026-10-20). `recording`: its
+ *  pauses, which count as in the analysis it will make. */
 type FeedItem = ListAnn | ListChain | ListGap;
 
-export function feedItems(anns: Detection[]): { duration: number; items: FeedItem[] } {
+export function feedItems(anns: Detection[], recording: Parameters<typeof knownPauses>[0]): { duration: number; items: FeedItem[] } {
   const duration = anns.reduce((m, a) => Math.max(m, a.end ?? a.start), 0);
   // With the sets turned off in the module's settings, the feed is the flat
   // list it always was.
   if (!setDetectionOn(getContext().user)) return { duration, items: anns.map((ann, i) => ({ kind: 'ann', ann, i, cut: false })) };
-  return { duration, items: withChains(anns, duration).filter(x => x.kind !== 'gap' || !!x.nextId) };
+  return { duration, items: withChains(anns, duration, knownPauses(recording)).filter(x => x.kind !== 'gap' || !!x.nextId) };
 }
 
 /** A feed, its marks and the controls that set them — the same for a live
@@ -91,7 +93,7 @@ export function FeedList({ feed, renderAnn, renderSet, onSetOpens }: {
   onSetOpens?: SetOpens;
 }) {
   const silence = (g: ListGap, linked: boolean) => (
-    <FeedSilence key={`gap-${g.from}`} len={g.len} linked={linked} onSetOpens={onSetOpens && ((o) => onSetOpens(g.nextId!, o))} />
+    <FeedSilence key={`gap-${g.from}`} gap={g} linked={linked} onSetOpens={onSetOpens && ((o) => onSetOpens(g.nextId!, o))} />
   );
   return (
     <>

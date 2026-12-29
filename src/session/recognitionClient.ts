@@ -8,6 +8,7 @@ import type { RecognitionSink } from './audio/sources';
 import { DEBUG_LIVE_AUDIO } from './sessionConfig';
 import type { CardIndexTune } from './recognition/cardIndex';
 import type { LiveLook } from './recognition/screenDetections';
+import type { RecordingPause } from './pauses';
 import { BUILT_IN_INDEXES, type ExternalIndexDescriptor } from './recognition/externalIndex';
 import { freshTheSessionIndex } from './recognition/theSessionRebuild';
 import { twinsSearchKey } from './recognition/twinsKey';
@@ -118,6 +119,8 @@ export interface RecognitionOptions {
   /** A file's samples (an import, a re-analysis); else a live recording —
    *  the same reading of the sound either way (unifiedRecognition.ts). */
   file?: boolean;
+  /** A live recording analysed again: its pauses (recognition/pauseSplit.ts). */
+  pauses?: RecordingPause[];
   /** The search alone, for the twins (twinsClient.ts): no recording, the
    *  copies kept as they are (nothing built or brought up to date first). */
   searchOnly?: boolean;
@@ -261,7 +264,7 @@ export class RecognitionClient implements RecognitionSink {
       ? twinsSearchKey({ cards, indexes, sourceOrder }, sources?.cardsKey).catch(() => null)
       : null));
     const initSent = this.searchKey.then(() => this.send({
-      type: 'init', sampleRate, hopS: options.hopS, tempo: options.tempo, file: options.file,
+      type: 'init', sampleRate, hopS: options.hopS, tempo: options.tempo, file: options.file, pauses: options.pauses,
       cards, indexes, sourceOrder, ...(this.searchOnly ? { searchOnly: true } : {}),
     }));
     if (!this.searchOnly) {
@@ -307,6 +310,12 @@ export class RecognitionClient implements RecognitionSink {
    *  correction (#16) doesn't mistake the pause itself for lost audio. */
   notifyLiveResume(): void {
     this.send({ type: 'live-resume', at: Date.now() });
+  }
+
+  /** The pause just over, once its length is known: the very numbers the
+   *  analysis keeps, so that a re-analysis reads the same. */
+  notifyLivePause(pause: RecordingPause): void {
+    this.send({ type: 'live-paused', pause });
   }
 
   /** Feed a PCM chunk; resolves once the worker has absorbed it (backpressure). */

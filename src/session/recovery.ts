@@ -7,6 +7,7 @@ import {
 import { saveFailure, isReportedSaveError, isQuotaError } from '../services/saveHealth';
 import { RECORDER_TIMESLICE_MS, ANALYSIS_HOP_S } from './sessionConfig';
 import { IncrementalViterbiSegmenter } from './recognition/viterbiSegmenter';
+import { knownPauses, type RecordingPause } from './pauses';
 import type { Analysis, Detection, WindowResult } from './model';
 import { DetectionTracker, type DetectionConfirmation } from './detectionState';
 
@@ -53,8 +54,9 @@ export function recomputeDetections(
   windows: WindowResult[],
   hopS: number = ANALYSIS_HOP_S,
   confirmations: readonly DetectionConfirmation[] = [],
+  pauses: readonly RecordingPause[] = [],
 ): Detection[] {
-  const segmenter = new IncrementalViterbiSegmenter(hopS);
+  const segmenter = new IncrementalViterbiSegmenter(hopS, undefined, pauses);
   const tracker = new DetectionTracker();
   tracker.restore(confirmations);
   tracker.apply(segmenter.feedAll(windows));
@@ -182,7 +184,7 @@ async function finalizeOrphan(session: Analysis): Promise<void> {
   const durationMs = await saveOrphanAudio(session, windows);
 
   const annotations = windows
-    ? recomputeDetections(windows, ANALYSIS_HOP_S, session.confirmations)
+    ? recomputeDetections(windows, ANALYSIS_HOP_S, session.confirmations, knownPauses(session))
     // Fallback for a draft persisted before this replay mechanism existed
     // (no windows dump to replay) — same as before: trust the snapshot,
     // just stamp it final so it doesn't reach the summary screen looking

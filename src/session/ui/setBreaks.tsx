@@ -1,7 +1,7 @@
 import type { ComponentChild } from 'preact';
 import { t } from '../../services/i18nService';
 import { LinkIcon, UnlinkIcon } from '../../components/icons';
-import { fmtLongTime } from './sessionUiShared';
+import { fmtLongTime, gapText } from './sessionUiShared';
 import type { ListAnn, ListChain, ListGap } from '../timelineModel';
 
 // ── Unjoining and joining sets by hand (2026-10-20) ──────────────────────────
@@ -104,8 +104,8 @@ export function SetMarkButton({ kind, active, onClick }: { kind: 'link' | 'unlin
 /** A silence on a live or import feed — which shows none otherwise: only where
  *  a set could be joined across it, small, and with no ⊕ (nothing can be
  *  added to a feed). `linked`: the silence inside a set. */
-export function FeedSilence({ len, linked, onSetOpens }: {
-  len: number;
+export function FeedSilence({ gap, linked, onSetOpens }: {
+  gap: ListGap;
   linked: boolean;
   /** The mark on the detection after it. Absent outside the editor view: the
    *  silence is only read. */
@@ -114,7 +114,7 @@ export function FeedSilence({ len, linked, onSetOpens }: {
   return (
     <div class="flex items-center gap-2 py-0.5 text-2xs text-dim">
       <span class="h-px flex-1 bg-border" />
-      <span class="shrink-0 tabular-nums">{fmtLongTime(len)}</span>
+      <span class="shrink-0 tabular-nums">{gap.pausedS ? gapText(gap) : fmtLongTime(gap.len)}</span>
       <span class="h-px flex-1 bg-border" />
       {onSetOpens && (
         // Its 32 px target overhangs the thin line rather than thickening it.

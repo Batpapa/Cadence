@@ -6,7 +6,7 @@ import { ArrowLeftIcon, ArrowRightIcon, SkipToEndIcon } from '../../components/i
 import { EmptyState } from '../../components/ui';
 import { PulseDot } from '../../components/pulseDot';
 import type { Detection } from '../model';
-import { fmtLongTime } from './sessionUiShared';
+import { fmtLongTime, gapText } from './sessionUiShared';
 import { tuneName } from './tuneNames';
 import type { ListGap } from '../timelineModel';
 
@@ -329,7 +329,7 @@ export function FocusView({ anns, spot, chains, renderCard, renderSet, onGo, fee
       ) : undefined)) : spot?.kind === 'gap' ? (
         // A silence the play head stands in — said as the list says it.
         <div class="p-6 rounded-xl border border-dashed border-border text-center space-y-1">
-          <p class="text-lg text-muted">{t('sessions.gap', { d: fmtLongTime(spot.gap.len) })}</p>
+          <p class="text-lg text-muted">{gapText(spot.gap)}</p>
           <p class="text-xs text-dim font-mono tabular-nums">
             {fmtLongTime(spot.gap.from)} – {fmtLongTime(spot.gap.from + spot.gap.len)}
           </p>

@@ -16,6 +16,7 @@ import { UnifiedRecognition } from './unifiedRecognition';
 import { twinsInSearch, type Twin } from './twins';
 import type { WindowResult, DetectionEvent } from '../model';
 import type { LiveLook } from './screenDetections';
+import type { RecordingPause } from '../pauses';
 import type { TempoReading } from '../liveTempo';
 import { ANALYSIS_HOP_S, ANALYSIS_WINDOW_S, DEBUG_LIVE_AUDIO } from '../sessionConfig';
 import { FETCH_FAILURE, HttpError, NetworkFailure, RequestTimeoutError } from '../../services/networkErrors';
@@ -80,12 +81,16 @@ export type FFWorkerRequest =
    *  sources in the order that wins ties. */
   /** `searchOnly`: the search alone, for the twins (recognitionClient.ts):
    *  no recording made, and TheSession's index never built here. */
-  | { type: 'init'; sampleRate: number; hopS?: number; tempo?: boolean; file?: boolean; cards: boolean; indexes: ExternalIndexDescriptor[]; sourceOrder: string[]; searchOnly?: boolean }
+  /** `pauses`: a live recording analysed again, where it was paused and how
+   *  long (pauseSplit.ts). */
+  | { type: 'init'; sampleRate: number; hopS?: number; tempo?: boolean; file?: boolean; pauses?: RecordingPause[]; cards: boolean; indexes: ExternalIndexDescriptor[]; sourceOrder: string[]; searchOnly?: boolean }
   /** The user's tune cards (cardIndex.ts), once the page has gathered them. */
   | { type: 'cards'; tunes: CardIndexTune[] }
   | { type: 'worklet-port'; port: MessagePort }
   | { type: 'pcm'; buffer: ArrayBuffer; ack?: boolean }
   | { type: 'live-resume'; at: number }
+  /** The pause just over, as the analysis keeps it (pauseSplit.ts). */
+  | { type: 'live-paused'; pause: RecordingPause }
   | { type: 'stop' }
   /** The twins of a tune's version in the loaded search (twins.ts) — never
    *  asked of a live recording's worker, which would hold its windows meanwhile. */
@@ -146,6 +151,8 @@ let hopS = ANALYSIS_HOP_S;
 /** What `init` asked for: a file (else a live recording), the tempo. */
 let fileMode = false;
 let tempoOn = false;
+/** What `init` said of the recording's pauses (a re-analysis). */
+let pauses: RecordingPause[] = [];
 /** The index search, made once the index is loaded; whether the WebAssembly analysis loaded. */
 let query: TuneQuery | null = null;
 /** The same search, for the twins (twins.ts). */
@@ -175,6 +182,7 @@ function newRecognition(): void {
     hopS,
     windowS: ANALYSIS_WINDOW_S,
     tempo: tempoOn,
+    pauses,
     ...(native ? { analyser: wasmAnalyser(Analyzer) } : {}),
     out: {
       window: (result, abc) => post({ type: 'window', result, abc }),
@@ -288,6 +296,7 @@ async function handleInit(msg: Extract<FFWorkerRequest, { type: 'init' }>): Prom
   hopS = msg.hopS ?? ANALYSIS_HOP_S;
   fileMode = msg.file === true;
   tempoOn = msg.tempo === true;
+  pauses = msg.pauses ?? [];
   searchOnly = msg.searchOnly === true;
   const { indexes, sourceOrder } = msg;
   // The decoder's analysis in WebAssembly where it loads (else in TypeScript),
@@ -398,6 +407,7 @@ function handleStop(): void {
   const tFinal = totalSamples / sampleRate;
   post({ type: 'stopped', events, tFinal });
   // A new recording for a potential next run (index + WASM stay loaded).
+  pauses = [];
   newRecognition();
 }
 
@@ -470,6 +480,9 @@ function onRequest(e: MessageEvent<FFWorkerRequest>): void {
           verboseChunks = 3;   // make the first arrivals after this visible
           post({ type: 'debug', line: `live-resume recu, total=${(totalSamples / sampleRate).toFixed(1)}s` });
         }
+        break;
+      case 'live-paused':
+        recognition?.pausedAt(msg.pause);
         break;
       case 'stop':
         handleStop();

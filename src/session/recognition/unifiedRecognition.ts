@@ -3,6 +3,7 @@ import { FOLLOW_HOP, LONG_HOP, LONG_SIZE } from '../../../transcriptor/src/unifi
 import { TakeLevelMeter, meterFront, type TakeLevel } from '../../../transcriptor/src/unified/takeLevel.ts';
 import { contourOf } from '../../../transcriptor/src/recognition.ts';
 import { IncrementalViterbiSegmenter } from './viterbiSegmenter';
+import type { RecordingPause } from '../pauses';
 import { FollowedTunes, rescored } from './followedTunes';
 import { ScreenDetections, type LiveLook, type ScreenLook } from './screenDetections';
 import { TuneTracker, contourSourceOf, type TuneTrackerOptions } from './tuneTracker';
@@ -110,6 +111,8 @@ export interface UnifiedRecognitionOptions {
   windowS: number;
   /** The tempo too (readings and the novelty). */
   tempo?: boolean;
+  /** A live recording read again: its pauses, all known (pauseSplit.ts). Live: pausedAt(). */
+  pauses?: readonly RecordingPause[];
   analyser?: AnalyserFactory;
   /** Live: the tune trackers' look at the screen (tuneTracker.ts; default on, when the query's
    *  index can give its settings' contours); false: none. */
@@ -267,7 +270,7 @@ export class UnifiedRecognition {
 
   constructor(o: UnifiedRecognitionOptions) {
     this.o = o;
-    this.seg = new IncrementalViterbiSegmenter(o.hopS);
+    this.seg = new IncrementalViterbiSegmenter(o.hopS, undefined, o.pauses);
     this.rollTempo = o.tempo ? new RollTempo() : null;
     this.bpmTempo = o.tempo && o.live ? new RollTempo() : null;
     this.meter = o.live ? new TakeLevelMeter() : null;
@@ -330,6 +333,11 @@ export class UnifiedRecognition {
    *  starts again (what is kept does not: the recording joins the two, as its file does). */
   restartTempo(): void {
     this.bpmTempo?.reset();
+  }
+
+  /** Live: a pause just over, for the segmenter (pauseSplit.ts). */
+  pausedAt(pause: RecordingPause): void {
+    this.seg.addPause(pause);
   }
 
   /** No more sound: the windows not read yet read on the final notes, the last seconds in a window

@@ -54,6 +54,7 @@ vi.mock('./recognitionClient', () => ({
     ready = Promise.resolve('v');
     constructor(_rate: number, cb: unknown) { h.cb = cb; }
     notifyLiveResume() {}
+    notifyLivePause() {}
     dispose() {}
     async stop() { return { events: h.segmenter.finalize(), tFinal: 100 }; }
   },

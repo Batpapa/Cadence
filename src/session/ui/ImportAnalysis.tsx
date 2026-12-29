@@ -266,7 +266,7 @@ export function ImportAnalysis({ imp, ctx, onOpenCard }: ImportAnalysisProps) {
       <div ref={feedAnchorRef} class="analysis-list mt-3 space-y-2">
         {(() => {
           // The sets as they form — see LiveSession's feed.
-          const feed = feedItems(shown);
+          const feed = feedItems(shown, imp);
           // The table only when there is a set to show: never asked, nothing
           // is saved with the analysis (the sets off).
           const table = feed.items.some(x => x.kind === 'chain') ? imp.getTunesets() : [];
