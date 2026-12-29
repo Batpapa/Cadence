@@ -135,6 +135,8 @@ function CreateStep({ record, onOpenCard }: { record: TranscriptionRecord; onOpe
         id="transcription-card-name"
         type="text"
         class="input"
+        // Not a bank card: see the same field in theSessionImport.tsx.
+        autocomplete="transaction-currency"
         placeholder={t('newCard.namePlaceholder')}
         value={name}
         onInput={(e) => setName((e.target as HTMLInputElement).value)}

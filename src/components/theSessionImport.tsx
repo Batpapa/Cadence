@@ -1115,6 +1115,10 @@ function CreateStep({ withDeckChoice, getChosenDeckIds, onOpenCard }: {
         ref={inputRef}
         type="text"
         class="input"
+        // Chrome reads "Card name" as the name on a BANK card and offers one.
+        // It overlooks "off" there, but a standard value wins over its guess,
+        // and this one has nothing to offer.
+        autocomplete="transaction-currency"
         aria-label={t('newCard.nameLabel')}
         placeholder={t('newCard.namePlaceholder')}
         value={name}
