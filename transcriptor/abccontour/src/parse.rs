@@ -1216,18 +1216,16 @@ impl Abc {
                 self.decorators_passback[i] = 0;
             }
         }
-        while in_set(DECORATIONS, at(ln, *p)) || self.is_trillh(at(ln, *p)) {
-            if *p >= ln.len() {
-                // abc2midi reads on past the end of its line buffer here: what it finds is not known
-                return;
-            }
+        // (the end of the line ends them: abc2midi reads on past it, into what an earlier, longer line left or a
+        // comment, and takes that for music)
+        while at(ln, *p) != 0 && (in_set(DECORATIONS, at(ln, *p)) || self.is_trillh(at(ln, *p))) {
             let c = at(ln, *p);
             // when the ornaments are played, each decoration numbered in the order it is written: of two ornaments
             // on a note, abcjs plays the last (store.rs ornament_of)
             let mark = if self.ornaments_played { self.next_decoration() } else { 1 };
             if self.is_trillh(c) {
                 decorators[TRILLH] = mark;
-            } else if c != 0 {
+            } else {
                 let t = DECORATIONS.iter().position(|&d| d == c).unwrap();
                 decorators[t] = mark;
             }

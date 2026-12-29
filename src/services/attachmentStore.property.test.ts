@@ -72,6 +72,10 @@ vi.mock('./driveService', () => ({
   },
   downloadCompanionFile: (id: string) =>
     (drive.connected ? Promise.resolve(drive.files.get(id) ?? null) : Promise.reject(new Error('offline'))),
+  findCompanionPath: () => (drive.connected ? Promise.resolve('folder') : Promise.reject(new Error('offline'))),
+  listCompanionChildren: () => Promise.resolve([...drive.files].map(([id, b]) => ({ id, name: id, mimeType: '', size: String(b.size) }))),
+  companionFileSize: (id: string) =>
+    (drive.connected ? Promise.resolve(drive.files.get(id)?.size ?? 'gone') : Promise.reject(new Error('offline'))),
   trashCompanionFile: (id: string) => {
     if (!drive.connected) return Promise.resolve(false);
     drive.files.delete(id);
@@ -104,7 +108,7 @@ const savedByOtherTab = vi.hoisted(() => ({ state: undefined as AppState | undef
 vi.mock('../db', () => ({ loadUser: () => Promise.resolve(savedByOtherTab.state) }));
 
 const snaps = vi.hoisted(() => ({ states: [] as AppState[] }));
-vi.mock('./snapshotService', () => ({ snapshotStates: () => Promise.resolve(snaps.states) }));
+vi.mock('./snapshotService', () => ({ snapshotStates: async function* () { yield* snaps.states; } }));
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 

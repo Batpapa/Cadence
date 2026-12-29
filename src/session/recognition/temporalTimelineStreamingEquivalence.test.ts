@@ -63,7 +63,7 @@ function randomWindows(rng: () => number, T: number, numTunes: number, tieProne:
  *  applies the SAME two pre-filters IncrementalTimelineBuilder applies
  *  internally, then buildTemporalTimeline (the oracle). */
 function referenceTimelineFor(rawWindows: WindowResult[], cfg: DetectionTemporalConfig): TemporalTimeline {
-  const margin = filterFlatWindows(rawWindows, cfg.flatWindowTopN, cfg.flatWindowMarginThreshold);
+  const margin = filterFlatWindows(rawWindows, cfg.flatWindowTopN, cfg.flatWindowMarginThreshold, cfg.flatWindowGroup);
   const filtered = filterByTempoSpread(margin, cfg.tempoSpreadThreshold);
   return buildTemporalTimeline(filtered, cfg);
 }

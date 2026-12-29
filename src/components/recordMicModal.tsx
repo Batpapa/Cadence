@@ -10,8 +10,9 @@ import { audioExtension } from '../services/zip';
 import { createLiveSource, type LiveSourceKind, type LiveStreamSource } from '../session/audio/sources';
 import { NoCapturedAudioError, DisplayCaptureUnsupportedError } from '../session/audio/capture';
 import { WakeLockManager } from '../services/wakeLock';
+import { startLiveForeground, stopLiveForeground } from '../native/liveForeground';
 import { pickRecorderMime } from '../session/audio/recorder';
-import { MemoryRecorder } from '../thesessionEmbed/memoryRecorder';
+import { MemoryRecorder } from '../session/audio/memoryRecorder';
 import { appState } from '../store';
 import { showModal, closeModal, renderModalBody, askUnsavedChanges, MODAL_W } from './modal';
 import { MicIcon } from './icons';
@@ -81,19 +82,36 @@ export class Take {
       // an iPhone): what was recorded until then is kept, as a stopped take.
       source.onEnded = () => void this.stop();
       source.onStall = (stalled) => { if (stalled) void this.stop(); };
-      this.recorder = new MemoryRecorder(source.recordingStream, source.recordingChannels);
-      this.recorder.start();
+      const recorder = new MemoryRecorder(source.recordingStream, source.recordingChannels);
+      recorder.start();
+      this.recorder = recorder;
       this.startedAt = Date.now();
       void this.wake.start();
       this.phase.value = 'recording';
-    }, (err: unknown) => {
-      if (this.source !== source) return;
+      // The Android app: a capture of the phone's sound runs in the live's
+      // foreground service, which its own end does not stop — the
+      // notification stayed, the phone awake, and a Stop pressed on it was
+      // kept for the next live, stopped as it began (2026-12-29). So this
+      // take holds it as a live does, its Stop button included, and gives it
+      // back (leaveForeground). A take cannot pause.
+      if (this.kind === 'device') {
+        void startLiveForeground(
+          () => ({ elapsedMs: this.elapsedMs(), paused: false, detections: [] }),
+          { onPause: () => {}, onResume: () => {}, onStop: () => void this.stop() },
+        );
+      }
+    }).catch((err: unknown) => {
+      // The source refused, or a recorder that would not start on it.
+      // Closed while opening: the consent given after that started the
+      // service all the same.
+      if (this.source !== source) { this.leaveForeground(); return; }
       this.source = null;
       source.stop();
+      this.leaveForeground();
       const name = err instanceof Error ? err.name : '';
       this.phase.value = 'idle';
       // The device's sound, as the analyser's live screen answers it
-      // (sessionModule.ts startLiveSession): the share picker dismissed is a
+      // (sessionModule.tsx startLiveSession): the share picker dismissed is a
       // decision, said nothing of.
       if (this.kind === 'device') {
         if (name === 'NotAllowedError' || name === 'AbortError' || name === 'NotFoundError') return;
@@ -124,9 +142,14 @@ export class Take {
     this.stopping = (async () => {
       // The recorder first: closing the source's context before it has
       // handed over its last chunk would cut the end of the take.
-      await recorder!.stop();
-      const file = await recorder!.file();
-      source!.stop();
+      let file: Blob;
+      try {
+        await recorder!.stop();
+        file = await recorder!.file();
+      } finally {
+        source!.stop();
+        this.leaveForeground();
+      }
       if (this.recorder !== recorder) return;   // released meanwhile
       this.source = null;
       this.recorder = null;
@@ -135,6 +158,12 @@ export class Take {
       this.phase.value = 'stopped';
     })().finally(() => { this.stopping = null; });
     return this.stopping;
+  }
+
+  /** Ends the Android service this take started — unless something else
+   *  captures by now, which is the one holding it. Nothing in a browser. */
+  private leaveForeground(): void {
+    if (this.kind === 'device' && !capturing()) void stopLiveForeground();
   }
 
   /** The take, once any recording under way has stopped; null if there is none. */
@@ -169,6 +198,7 @@ export class Take {
     this.stopping = null;
     void recorder?.stop();
     source?.stop();
+    if (source) this.leaveForeground();
     this.phase.value = 'idle';
   }
 }
@@ -218,6 +248,7 @@ function TakeNameRow({ name, extension, onEnter }: { name: Signal<string>; exten
           ref={inputRef}
           type="text"
           class="input text-sm py-1.5 min-w-0 flex-1"
+          aria-label={t('fileViewer.record.name')}
           value={name.value}
           onInput={(e) => { name.value = (e.target as HTMLInputElement).value; }}
           onKeyDown={(e) => { if (e.key === 'Enter') onEnter(); }}
@@ -332,6 +363,7 @@ function RecordBody({ take, name }: { take: Take; name: Signal<string> }) {
           <input
             type="text"
             class="input text-sm py-1.5 min-w-0 flex-1"
+            aria-label={t('fileViewer.record.name')}
             value={name.value}
             onInput={(e) => { name.value = (e.target as HTMLInputElement).value; }}
           />
@@ -361,12 +393,23 @@ export function showRecordMicModal(onAdd: (a: Attachment) => void, onBack: () =>
   const { el, cleanup } = renderModalBody(<RecordBody take={take} name={name} />);
   const dispose = () => { take.release(); cleanup(); };
   const leave = () => { closeModal(); dispose(); };
-  const add = async () => {
-    const file = await take.settle();
-    const base = name.value.trim();
-    leave();
-    if (!file) return;
-    onAdd(await recordingAttachment(file, base));
+  /** The take being made into an attachment: this dialog stays until it is. */
+  let adding = false;
+  /** False when the take could not be added: it is still here, to try again. */
+  const add = async (): Promise<boolean> => {
+    if (adding) return false;
+    adding = true;
+    try {
+      const file = await take.settle();
+      const added = file && await recordingAttachment(file, name.value.trim());
+      leave();
+      if (added) onAdd(added);
+      return true;
+    } catch (e) {
+      console.warn('[attachments] the take could not be added', e);
+      take.error.value = t('fileViewer.record.error.add');
+      return false;
+    } finally { adding = false; }
   };
   /** A take is work, recording or stopped: leaving asks first, by the ✕,
    *  Escape, a click outside, the back gesture and the ←, as the paste dialog
@@ -377,7 +420,7 @@ export function showRecordMicModal(onAdd: (a: Attachment) => void, onBack: () =>
       message: t('unsaved.message.recording'),
       saveLabel: t('common.add'),
       canSave: !unnamed.value,
-      save: async () => { await add(); return afterAdd; },
+      save: async () => await add() && afterAdd,
       discard: () => {},
       proceed,
     });
@@ -397,7 +440,7 @@ export function showRecordMicModal(onAdd: (a: Attachment) => void, onBack: () =>
   ], {
     maxWidth: MODAL_W.s,
     onDismiss: dispose,
-    onBack: () => { if (!settle(back, false)) back(); },
-    guardDismiss: (dismiss) => settle(dismiss),
+    onBack: () => { if (!adding && !settle(back, false)) back(); },
+    guardDismiss: (dismiss) => adding || settle(dismiss),
   });
 }

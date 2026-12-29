@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { AppState, Card } from '../../types';
 import { applyOps, parseAnswer, prepare, hasDeletions, OPS_FORMAT, type ApplyContext } from './ops';
 import { isNote, noteFile, noteText } from '../notes';
+import { normaliseState } from '../stateNormalise';
 import type { Attachment } from '../../types';
 
 /** The texts of the notes of a list (services/notes.ts), in order. */
@@ -52,6 +53,14 @@ describe('reading the answer', () => {
     expect('ops' in r && r.ops).toEqual([{ op: 'deleteDeck', id: 'd1' }]);
   });
 
+  it('is not cut short by a block of code inside a note', () => {
+    const ops = [{ op: 'updateCard', id: 'c1', notes: 'Its start:\n```abc\nGAB|\n```\nslowly' }];
+    const answer = JSON.stringify({ format: 'cadence-smart-ops-1', operations: ops }, null, 1);
+    for (const end of ['\n```\nDone.', '\n  ```', '```']) {
+      expect(parseAnswer('Here:\n```json\n' + answer + end)).toEqual({ ops });
+    }
+  });
+
   it('takes bare JSON too', () => {
     expect('ops' in parseAnswer('{"format": "cadence-smart-ops-1", "operations": []}')).toBe(true);
   });
@@ -66,6 +75,36 @@ describe('reading the answer', () => {
     expect(parseAnswer('no json here')).toEqual({ error: { op: 0, code: 'noJson' } });
     expect('error' in parseAnswer('{"operations": [}') && (parseAnswer('{"operations": [}') as { error: { code: string } }).error.code).toBe('badJson');
     expect(parseAnswer('{"format": "cadence-smart-ops-1", "ops": []}')).toEqual({ error: { op: 0, code: 'noOperations' } });
+  });
+});
+
+describe('a set with an automatic name', () => {
+  const auto = () => { const s = state(); s.cards['s1']!.computedName = true; s.cards['s1']!.name = 'Cooley\'s / The Wise Maid'; return s; };
+  const renamed = (op: object) => {
+    const { s, errors } = run([{ op: 'updateCard', id: 's1', ...op }], auto());
+    expect(errors).toEqual([]);
+    normaliseState(s);
+    return s.cards['s1']!.name;
+  };
+
+  it('keeps the name an operation gives it', () => {
+    expect(renamed({ name: 'My set' })).toBe('My set');
+  });
+
+  it('goes on following its tunes when asked to, or when given the name it has', () => {
+    expect(renamed({ name: 'My set', computedName: true })).toBe('Cooley\'s / The Wise Maid');
+    const { s } = run([{ op: 'updateCard', id: 's1', name: 'Cooley\'s / The Wise Maid', tags: ['x'] }], auto());
+    expect(s.cards['s1']!.computedName).toBe(true);
+  });
+});
+
+describe('an importance of 0', () => {
+  it('leaves a card out of one deck, and is refused as its own', () => {
+    const { s, errors } = run([{ op: 'addToDeck', deckId: 'd1', cards: [{ cardId: 'c1', importance: 0 }] }]);
+    expect(errors).toEqual([]);
+    expect(s.decks['d1']!.entries[0]).toEqual({ cardId: 'c1', importance: 0 });
+    expect(run([{ op: 'addToDeck', deckId: 'd1', cards: [{ cardId: 'c1', importance: -1 }] }]).errors).toHaveLength(1);
+    expect(run([{ op: 'updateCard', id: 'c1', defaultImportance: 0 }]).errors).toHaveLength(1);
   });
 });
 

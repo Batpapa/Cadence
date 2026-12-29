@@ -21,7 +21,7 @@ import { collectFolderSessionIds, editSessionTree, selectionContent, sessionTree
 import { showExportAnalysesModal } from './ExportAnalysesModal';
 import { setDetectionOn } from '../detections';
 import { recordOf } from '../tunesets';
-import { chainsOf } from './timelineModel';
+import { chainsOf } from '../timelineModel';
 
 // ── Browsing the analyses, one folder at a time ──────────────────────────────
 // The folder browser (components/folderBrowser.tsx — this file's own code
@@ -49,7 +49,7 @@ function SelectionMore({ analyses, onReanalyze }: { analyses: SelectedAnalysis[]
   if (entries.length === 0) return null;
   return (
     <>
-      <IconButton label={t('sessions.folder.selectionMore')} onClick={(e) => menu.open(e.clientX, e.clientY)}>
+      <IconButton label={t('sessions.folder.selectionMore')} onClick={menu.openFrom}>
         <MoreHorizontalIcon size={14} />
       </IconButton>
       {menu.menu}

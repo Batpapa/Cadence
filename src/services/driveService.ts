@@ -14,7 +14,9 @@ import {
 import { driveFormatTooOld } from './driveFormat';
 import { SCHEMA_VERSION } from './schemaVersion';
 import { requireForData } from './updateRequired';
-import { HttpError, NetworkFailure, RequestTimeoutError, isOffline, readJson, timedFetch } from './networkRequest';
+import { userWindowLost, leaveToOtherWindow } from './userWindow';
+import { librarySaveFailing } from './saveHealth';
+import { DriveFullError, HttpError, NetworkFailure, RequestTimeoutError, isOffline, readJson, timedFetch } from './networkRequest';
 import { NEEDS_AUTH, AUTH_FAILED, isDriveAuthFailure } from './driveAuthFailure';
 
 export type DriveStatus = 'disconnected' | 'connecting' | 'pending' | 'syncing' | 'connected' | 'error';
@@ -49,9 +51,13 @@ const SCOPE         = 'https://www.googleapis.com/auth/drive.file';
  *  fires) — e.g. when the click that triggered it wasn't recognised as a
  *  fresh user gesture. Neither GIS's callback nor error_callback ever fires
  *  in that case, so without this the whole flow (and the calling UI) hangs
- *  forever. Generous on purpose — a real consent flow (picking an account,
- *  entering a password, 2FA) can legitimately take a while. */
+ *  forever. This one is for a renewal, where nothing is to be typed. */
 const OAUTH_TIMEOUT_MS = 60_000;
+/** The same for the explicit Connect, where an address, a password and a second
+ *  factor may all have to be typed: a minute was not enough (2026-12-29, on a
+ *  test account — Google said yes, the token was kept, and nothing was bound,
+ *  so Connect had to be pressed again). Closing the window ends the wait. */
+const CONSENT_TIMEOUT_MS = 5 * 60_000;
 const GIS_LOAD_TIMEOUT_MS = 8_000;
 const SYNC_DEBOUNCE_MS = 30_000;
 /** Ceiling on the debounce: a steady edit stream (a long study session) keeps
@@ -87,7 +93,16 @@ interface DriveUserState {
   syncTimer:      ReturnType<typeof setTimeout> | null;
   retryTimer:     ReturnType<typeof setTimeout> | null;
   pendingState:   AppState | null;
+  /** The edit counter for `pendingState`: what the sync point becomes once it
+   *  is on Drive. Not read off the counter as the upload leaves, which already
+   *  counts a change still being written to this device (countEdit). */
+  pendingSeq:     number;
   flushInProgress: boolean;
+  /** Sends of the data file failed in a row: how long the next one waits. */
+  failures:       number;
+  /** Drive refused the data file for want of room: nothing sends it by itself
+   *  before then. */
+  fullUntil:      number;
   /** When the OLDEST currently-unpushed edit happened — anchors the debounce ceiling. */
   firstPendingAt: number | null;
   /** The data file's parents, from the last version read (`fields=version,parents`). */
@@ -98,9 +113,14 @@ interface DriveUserState {
 
 let _state: DriveUserState = {
   userId: '', fileId: null, status: 'disconnected',
-  syncTimer: null, retryTimer: null, pendingState: null, flushInProgress: false,
+  syncTimer: null, retryTimer: null, pendingState: null, pendingSeq: 0, flushInProgress: false, failures: 0, fullUntil: 0,
   firstPendingAt: null, parents: null, identityFolder: null,
 };
+
+/** Raised when the connection ends — disconnected, or another user opened. What
+ *  was under way for the one before must not then write a sync point, a status
+ *  or a retry: the cloud said "connected" with nothing connected. */
+let connection = 0;
 
 // Key helpers — accept an explicit userId for cross-user operations (e.g. clear on delete).
 // The names themselves live in userLocalKeys.ts, with every other per-user key.
@@ -126,16 +146,54 @@ const lsInflight  = (uid = _state.userId) => userKey('driveInflight', uid);
 const lsUnacked   = (uid = _state.userId) => userKey('driveUnacked', uid);
 
 function getSyncedVersion(): string | null { return localStorage.getItem(lsSyncedVersion()); }
-function getEditSeq(uid = _state.userId): number { return parseInt(localStorage.getItem(lsEditSeq(uid)) ?? '0'); }
+function getEditSeq(uid = _state.userId): number {
+  return editSeqHere?.uid === uid ? editSeqHere.seq : parseInt(localStorage.getItem(lsEditSeq(uid)) ?? '0');
+}
 function getSyncedSeq(uid = _state.userId): number { return parseInt(localStorage.getItem(lsSyncedSeq(uid)) ?? '0'); }
-function bumpEditSeq(): void { localStorage.setItem(lsEditSeq(), String(getEditSeq() + 1)); }
+
+/** The counter when localStorage refused to keep it: right for the life of
+ *  this page at least, so that the change is sent. The refusal used to end the
+ *  whole save, silently — on this device, and never sent (2026-12-28). */
+let editSeqHere: { uid: string; seq: number } | null = null;
+
+function writeEditSeq(seq: number): void {
+  try { localStorage.setItem(lsEditSeq(), String(seq)); editSeqHere = null; }
+  catch (e) { editSeqHere = { uid: _state.userId, seq }; console.warn('[drive] could not keep the edit counter', e); }
+}
+
+/** Past the sync point whatever happened to the counter since: a change just
+ *  made is never part of what was already sent. */
+function bumpEditSeq(): number {
+  const seq = Math.max(getEditSeq(), getSyncedSeq()) + 1;
+  writeEditSeq(seq);
+  return seq;
+}
+
+/** A change is on screen, about to be written to this device (store.ts's
+ *  mutate): counted from now on, and once more when it is (syncToCloud). */
+export function countEdit(): number { return bumpEditSeq(); }
+
+/** That write failed: taken back, unless something was counted since. */
+export function uncountEdit(counted: number): void {
+  if (getEditSeq() === counted) writeEditSeq(counted - 1);
+}
+
+/** The counter as it stands, for what is about to become the sync point. */
+export function currentEditCount(): number { return getEditSeq(); }
 
 /** An explicit user arbitration ("keep local" on the conflict modal) makes the
  *  version the user just LOOKED AT the new base, so the follow-up push's
  *  precondition passes over exactly the content that was arbitrated — while a
- *  third write landing in between still fails it and re-raises the question. */
-export function adoptDriveVersionAsBase(version: string): void {
+ *  third write landing in between still fails it and re-raises the question.
+ *
+ *  Its content stamp goes with it (2026-12-29): Drive moves a file's version by
+ *  itself a second or two after a write, so the version shown was already
+ *  behind by the time the user answered, and without the stamp to prove that
+ *  nobody had written (reconcilePolicy.ts, « Phantom bump ») the same question
+ *  came straight back. */
+export function adoptDriveVersionAsBase(version: string, driveTs: number): void {
   localStorage.setItem(lsSyncedVersion(), version);
+  localStorage.setItem(lsSyncedTs(), String(driveTs));
 }
 
 // ── An upload that landed without its answer ──────────────────────────────────
@@ -163,8 +221,10 @@ interface InflightWrite {
 /** This page: a reload or a second tab is another one. Not randomUUID, which
  *  the tests stub to the device id. */
 const PAGE_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-/** Before this page read anything from IndexedDB. */
-const PAGE_STARTED_AT = Date.now();
+/** Just before this page read the user's data from IndexedDB — set again by
+ *  initDriveForUser: a page can wait for hours on the « open in another window »
+ *  notice while that window goes on uploading. */
+let dataReadFrom = Date.now();
 
 function readInflight(): InflightWrite | null {
   try {
@@ -178,15 +238,15 @@ function readInflight(): InflightWrite | null {
 /** Drive holds our own unacknowledged upload: make it the sync point.
  *
  *  Adopting it says "this page's data contains that content", which is only
- *  certain for the page that sent it, or for a page started after it was sent —
- *  that one loaded its data from IndexedDB, where every edit had been saved
+ *  certain for the page that sent it, or for a page that opened the user after it
+ *  was sent — that one loaded its data from IndexedDB, where every edit had been saved
  *  before being uploaded. A second tab already open when the upload left may
  *  hold something else: it is still asked, as before, rather than allowed to
  *  push its own copy over that write. */
 function recogniseOwnLandedWrite(data: { _lastModified?: number; _deviceId?: string }, version: string): void {
   const w = readInflight();
   if (!w || data._lastModified !== w.ts || data._deviceId !== getDeviceId()) return;
-  if (w.page !== PAGE_ID && w.ts > PAGE_STARTED_AT) return;
+  if (w.page !== PAGE_ID && w.ts > dataReadFrom) return;
   if (w.seq < getSyncedSeq()) return;   // a later sync point exists: not ours to rewind
   console.info('[drive] envoi arrivé sur Drive sans sa réponse — adopté comme point de synchro');
   recordSyncPoint(w.ts, version, w.seq);
@@ -252,7 +312,7 @@ function writeUnacked(list: InflightWrite[]): void {
  *  hold something else: not this case. */
 function ownLateWrite(data: { _lastModified?: number; _deviceId?: string }): boolean {
   if (data._deviceId !== getDeviceId() || !data._lastModified) return false;
-  return readUnacked().some(w => w.ts === data._lastModified && (w.page === PAGE_ID || w.ts < PAGE_STARTED_AT));
+  return readUnacked().some(w => w.ts === data._lastModified && (w.page === PAGE_ID || w.ts < dataReadFrom));
 }
 
 /** Its late landing dealt with: out of the list. */
@@ -283,8 +343,11 @@ type Gis = any;
 
 let tokenClient:    Gis    = null;
 let driveReady:     Promise<void> | null = null;
-let accessToken:    string | null = localStorage.getItem(LS_TOKEN);
-let tokenExpiresAt: number = parseInt(localStorage.getItem(LS_EXPIRES_AT) ?? '0');
+// Read from localStorage at first use (hasValidToken), never as this module
+// loads: every module that reaches it would then need a localStorage to be
+// imported at all, and several imported it late for that alone.
+let accessToken:    string | null = null;
+let tokenExpiresAt: number = 0;
 
 const listeners: Array<(s: DriveStatus) => void> = [];
 
@@ -301,18 +364,48 @@ function clearStoredToken(): void {
   localStorage.removeItem(LS_TOKEN_OWNER);
 }
 
-function hasValidToken(): boolean {
-  return !!accessToken && Date.now() < tokenExpiresAt;
+/** A token Drive refused, or run out: forgotten, here and in localStorage —
+ *  unless a newer one has taken its place there or here meanwhile. */
+function forgetToken(dead: string | null): void {
+  if (accessToken === dead) { accessToken = null; tokenExpiresAt = 0; }
+  if (dead !== null && localStorage.getItem(LS_TOKEN) === dead) {
+    localStorage.removeItem(LS_TOKEN);
+    localStorage.removeItem(LS_EXPIRES_AT);
+    localStorage.removeItem(LS_TOKEN_OWNER);
+  }
 }
 
-let reconcileHook: ((interactive: boolean) => Promise<boolean>) | null = null;
+/** `ahead`: still valid that much later. The one held having run out (or none
+ *  read yet), localStorage is looked at: another window may have renewed it —
+ *  each used to open Google's window for itself. Not one of another account. */
+function hasValidToken(ahead = 0): boolean {
+  const until = Date.now() + ahead;
+  if (accessToken && until < tokenExpiresAt) return true;
+  const stored = localStorage.getItem(LS_TOKEN);
+  const expiresAt = parseInt(localStorage.getItem(LS_EXPIRES_AT) ?? '0');
+  if (!stored || !(until < expiresAt) || ofAnotherAccount()) return false;
+  accessToken = stored;
+  tokenExpiresAt = expiresAt;
+  return true;
+}
+
+/** The token in localStorage belongs to another account than this user's. */
+function ofAnotherAccount(): boolean {
+  const owner = localStorage.getItem(lsOwner());
+  const tokenOwner = localStorage.getItem(LS_TOKEN_OWNER);
+  return !!owner && !!tokenOwner && owner !== tokenOwner;
+}
+
+let reconcileHook: ((interactive: boolean, careful?: boolean) => Promise<boolean>) | null = null;
 
 /** Registered by main.ts (which owns the apply/conflict UI this can't import).
  *  Resolves true only when the reconciliation concluded that local is the
  *  version to keep — i.e. the one case where pushing it up is correct. The
  *  `interactive` flag propagates down to the token request: a background
- *  flush (visibilitychange) must never raise a consent window from here. */
-export function setReconcileHook(fn: (interactive: boolean) => Promise<boolean>): void { reconcileHook = fn; }
+ *  flush (visibilitychange) must never raise a consent window from here.
+ *  `careful`: nobody asked, so a copy to apply waits while someone is typing or
+ *  a window is open (refreshFromDrive, and the flush its timer runs). */
+export function setReconcileHook(fn: (interactive: boolean, careful?: boolean) => Promise<boolean>): void { reconcileHook = fn; }
 
 /** True while the conflict modal is on screen. Freezes every flush path: the
  *  user is arbitrating, and a background push (the visibilitychange flush was
@@ -339,7 +432,10 @@ function hasUnsyncedChanges(uid = _state.userId): boolean {
 }
 
 /** Call once per user open, before finishBoot. Reinitialises per-user Drive state. */
+/** Called before the user's data are read (main.ts's openUser). */
 export function initDriveForUser(userId: string): void {
+  dataReadFrom = Date.now();
+  connection++;
   if (_state.syncTimer)  { clearTimeout(_state.syncTimer);  }
   if (_state.retryTimer) { clearTimeout(_state.retryTimer); }
   // Now that the token outlives the tab, opening a *different* local user must
@@ -355,8 +451,11 @@ export function initDriveForUser(userId: string): void {
   if (localStorage.getItem(lsEditSeq(userId)) === null) {
     const local  = parseInt(localStorage.getItem(lsLocalTs(userId))  ?? '0');
     const synced = parseInt(localStorage.getItem(lsSyncedTs(userId)) ?? '0');
-    localStorage.setItem(lsEditSeq(userId), local > synced ? '1' : '0');
-    localStorage.setItem(lsSyncedSeq(userId), '0');
+    // (A browser refusing to keep them must not stop the user from opening.)
+    try {
+      localStorage.setItem(lsEditSeq(userId), local > synced ? '1' : '0');
+      localStorage.setItem(lsSyncedSeq(userId), '0');
+    } catch (e) { console.warn('[drive] could not start the edit counters', e); }
   }
   // Reopening must not claim everything is safely in the cloud when it isn't:
   // the connected flag alone says nothing about whether the last edits were
@@ -376,7 +475,10 @@ export function initDriveForUser(userId: string): void {
     syncTimer:       null,
     retryTimer:      null,
     pendingState:    null,
+    pendingSeq:      0,
     flushInProgress: false,
+    failures:        0,
+    fullUntil:       0,
     firstPendingAt:  null,
     parents:         null,
     identityFolder:  null,
@@ -475,9 +577,14 @@ function recordSyncPoint(driveTs: number, version: string | null, syncedSeq: num
  *  buffered upload predates what the user now sees, the timers have nothing
  *  left to flush, and the cloud is genuinely green. All of it settled HERE, so
  *  no caller can apply Drive and forget half the bookkeeping (choosing "Use
- *  Drive" used to leave the cloud stuck on yellow). */
-export function markSyncedAfterApply(driveTs: number, version: string): void {
-  recordSyncPoint(driveTs, version, getEditSeq());
+ *  Drive" used to leave the cloud stuck on yellow).
+ *  `seq`: the counter as the copy took local's place, when it was written to
+ *  this device since — a change made during that write is on top of it, unsent. */
+export function markSyncedAfterApply(driveTs: number, version: string, seq = getEditSeq()): void {
+  // Disconnected while the copy was being written here: nothing to be in sync with.
+  if (!isDriveConnected()) return;
+  recordSyncPoint(driveTs, version, seq);
+  sendAgainAtOnce();
   _state.pendingState = null;
   _state.firstPendingAt = null;
   if (_state.syncTimer)  { clearTimeout(_state.syncTimer);  _state.syncTimer  = null; }
@@ -496,6 +603,7 @@ export function markSyncedAfterApply(driveTs: number, version: string): void {
 export function resumePendingSync(state: AppState): void {
   if (!isDriveConnected() || !hasUnsyncedChanges() || _state.pendingState) return;
   _state.pendingState = state;
+  _state.pendingSeq = getEditSeq();
   _state.firstPendingAt ??= Date.now();
   setStatus(localStorage.getItem(lsFailed()) === '1' ? 'error' : 'pending');
   if (_state.syncTimer) clearTimeout(_state.syncTimer);
@@ -513,6 +621,12 @@ const RESUME_FLUSH_MS = 5_000;
  *  decision table lives in reconcilePolicy.ts (pure, exhaustively unit-tested);
  *  this only feeds it from the durable bookkeeping and applies its verdict. */
 export function reconcileDriveData(read: DriveFileRead): ReconcileResult {
+  // Read before our last sync point, and overtaken by it: a slow read during
+  // which an upload left and came back, or an answer Drive had not brought up
+  // to date. Older than what this device and Drive agreed on since: applied,
+  // it took back on screen the change that had just been sent.
+  const synced = getSyncedVersion();
+  if (synced !== null && Number(read.version) < Number(synced)) return { action: 'none' };
   // First, so the decision below reads the bookkeeping it should have found.
   if (read.status === 'ok') recogniseOwnLandedWrite(read.data, read.version);
   if (read.version === getSyncedVersion()) settleUnacked();
@@ -540,7 +654,8 @@ export function reconcileDriveData(read: DriveFileRead): ReconcileResult {
   if (decision.repush) {
     console.info('[drive] envoi ancien de cet appareil arrivé en retard sur Drive — version locale gardée et renvoyée');
     forgetUnacked(driveTs);
-    bumpEditSeq();
+    const seq = bumpEditSeq();
+    if (_state.pendingState) _state.pendingSeq = seq;
   }
   if (decision.action === 'none' || read.status !== 'ok') return { action: 'none' };
   const { _lastModified: _a, _deviceId: driveDeviceId, ...clean } = read.data;
@@ -615,6 +730,21 @@ export function initDriveClient(): Promise<void> {
   return driveReady;
 }
 
+/** A failed send is tried again by itself, less and less often: each try takes
+ *  the whole library up, and one that Drive keeps refusing sent it every 30 s
+ *  for as long as the app stayed open (audit of 2026-12-28; seen in the Google
+ *  console on the 7th). */
+const RETRY_DELAYS_MS = [30_000, 60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000];
+/** After a refusal for want of room, before anything goes up without a click. */
+const FULL_WAIT_MS = 15 * 60_000;
+
+/** The waits above start over: a send went through, a click asked, or the
+ *  network came back. */
+function sendAgainAtOnce(): void {
+  _state.failures = 0;
+  _state.fullUntil = 0;
+}
+
 /** Banks a token response, whatever produced it. */
 function adoptTokenResponse(resp: Gis): void {
   accessToken    = resp.access_token as string;
@@ -638,7 +768,8 @@ function onTokenResponse(resp: Gis): void {
   const waiting = pendingToken;
   pendingToken = null;
   if (resp.error) {
-    waiting?.reject(new Error(resp.error_description ?? resp.error));
+    // The code first: it is what tells a refusal (isRefusal, driveFailure.ts).
+    waiting?.reject(new Error([resp.error, resp.error_description].filter(Boolean).join(': ')));
     return;
   }
   adoptTokenResponse(resp);
@@ -692,8 +823,9 @@ function requestToken(prompt = ''): Promise<string> {
   // 'consent' is connectDrive's prompt: the explicit Connect, where the
   // account must be chosen rather than reused (see the plugin's authorize).
   if (isNative()) return requestNativeToken(true, prompt === 'consent');
+  let mine: typeof pendingToken = null;
   const attempt = new Promise<string>((resolve, reject) => {
-    pendingToken = { resolve, reject };
+    pendingToken = mine = { resolve, reject };
     tokenClient.error_callback = (err: Gis) => {
       pendingToken = null;
       reject(new Error(err.type ?? 'popup_closed'));
@@ -706,11 +838,15 @@ function requestToken(prompt = ''): Promise<string> {
     const loginHint = localStorage.getItem(lsHint()) ?? undefined;
     tokenClient.requestAccessToken({ prompt, ...(loginHint ? { login_hint: loginHint } : {}) });
   });
-  return withTimeout(attempt, OAUTH_TIMEOUT_MS, 'oauth_timeout').catch((e: Error) => {
+  return withTimeout(attempt, prompt === 'consent' ? CONSENT_TIMEOUT_MS : OAUTH_TIMEOUT_MS, 'oauth_timeout').catch((e: Error) => {
     // Stop waiting, but leave the callback in place: a late response from the
     // abandoned popup can no longer resolve anyone, and is banked instead.
-    pendingToken = null;
-    tokenClient.error_callback = null;
+    // Not a request made since: a renewal giving up used to end the wait of the
+    // Connect pressed meanwhile, whose token then bound nothing.
+    if (pendingToken === mine) {
+      pendingToken = null;
+      tokenClient.error_callback = null;
+    }
     throw e;
   });
 }
@@ -720,8 +856,9 @@ function requestToken(prompt = ''): Promise<string> {
  *  Two reasons, not one. The obvious: a boot read and a post-edit flush that
  *  both find the token expired used to call `requestAccessToken` twice, and the
  *  second window was usually the one the browser blocked. The subtle one:
- *  `requestToken` installs `tokenClient.callback`, so a second call overwrites
- *  the first's callback and the first caller's promise never settles. */
+ *  `requestToken` waits through `pendingToken`, the one place the client's
+ *  answer goes, so a second call takes the first's and the first caller's
+ *  promise only ends at its timeout. */
 let tokenRequest: Promise<string> | null = null;
 
 function requestTokenOnce(): Promise<string> {
@@ -747,11 +884,14 @@ function requestTokenOnce(): Promise<string> {
 async function getToken(interactive: boolean): Promise<string> {
   if (hasValidToken()) return accessToken!;
   if (!interactive && isNative()) {
-    clearStoredToken();
+    forgetToken(accessToken);
     return nativeSilentTokenOnce();
   }
   if (!interactive) throw new Error(NEEDS_AUTH);
-  clearStoredToken();
+  // Google's window would open on an error page: the network, not a refusal —
+  // which would stop the automatic paths for good (autoPromptFailed).
+  if (isOffline()) throw new NetworkFailure('offline');
+  forgetToken(accessToken);
   await initDriveClient();
   try {
     const tok = await requestTokenOnce();
@@ -803,21 +943,25 @@ export function driveAnswerBudgetMs(body: BodyInit | null | undefined): number {
 
 /** Thrown by every Drive request once this code is too old (driveFormat.ts). */
 const DRIVE_UPDATE_REQUIRED = 'drive_update_required';
+let driveTooOld: boolean | null = null;
 /** Known from an earlier start too (driveFormat.ts keeps it). */
-let driveTooOld = driveFormatTooOld();
+const tooOldForDrive = () => driveTooOld ??= driveFormatTooOld();
 
 /** updateService / otaUpdate, when the deployed version.json asks for a
  *  Drive format above driveFormat.ts's DRIVE_FORMAT. For the life of the
  *  page: the update is the way out. */
 export function blockDriveForUpdate(): void {
-  if (driveTooOld) return;
+  if (tooOldForDrive()) return;
   driveTooOld = true;
   lastFlushError = new Error(DRIVE_UPDATE_REQUIRED);
   if (isDriveConnected()) setStatus('error');
 }
 
 async function driveRequest(url: string, options: RequestInit = {}, interactive = false): Promise<Response> {
-  if (driveTooOld) throw new Error(DRIVE_UPDATE_REQUIRED);
+  if (tooOldForDrive()) throw new Error(DRIVE_UPDATE_REQUIRED);
+  // Another window has this user now (userWindow.ts): it does the syncing. The
+  // sync point is shared, so a push from here would pass for up to date.
+  if (userWindowLost(_state.userId)) return leaveToOtherWindow();
   // A request that never settles used to hold everything behind it for the
   // life of the page (2026-10-19): the flush in flight is never released, and
   // no later edit is pushed until a reload. Safari suspended mid-request on an
@@ -847,32 +991,32 @@ async function driveRequest(url: string, options: RequestInit = {}, interactive 
   const token = await getToken(interactive);
   const resp = await doFetch(token);
   if (resp.status === 401) {
-    clearStoredToken();
+    // This one only: the answer may come late, once another request has had
+    // the same refusal and a new token with it.
+    forgetToken(token);
     if (isNative()) {
       // Play services would hand the same dead token straight back: evict it
       // first, then ask again — silently, a grant needs no gesture here.
       const { GoogleDriveAuth } = await import('../native/googleDriveAuth');
       await GoogleDriveAuth.clearToken({ token }).catch(() => { /* asking again is still worth it */ });
-      return asRateLimit(await doFetch(await getToken(interactive)));
     }
-    // A token rejected mid-flight needs a fresh one, which needs a gesture.
-    if (!interactive) throw new Error(NEEDS_AUTH);
-    // Classified like getToken's (2026-12-06): a window closed here used to
-    // come back as a bare « popup_closed », reported as a Drive failure.
-    return asRateLimit(await doFetch(await requestTokenOnce().catch((e: unknown) => { throw asAuthFailure(e); })));
+    // On the web, a fresh one needs a gesture: getToken says so (NEEDS_AUTH).
+    return refusalTold(await doFetch(await getToken(interactive)));
   }
-  return asRateLimit(resp);
+  return refusalTold(resp);
 }
 
 /** Drive says « too many requests » with a 403 whose reason is a rate limit
  *  (userRateLimitExceeded, rateLimitExceeded) — Google's own advice is to treat
  *  it as a 429. Answered as one, so that it reads « momentanément
- *  indisponible » and retries like one (the user, 2026-12-06); any other 403
- *  (rights, storage quota) is left as it is. */
-async function asRateLimit(resp: Response): Promise<Response> {
+ *  indisponible » and retries like one (the user, 2026-12-06). With a 403 too,
+ *  that the account has no room left: thrown, for every caller to say so
+ *  (DriveFullError). Any other 403 (rights) is left as it is. */
+async function refusalTold(resp: Response): Promise<Response> {
   if (resp.status !== 403 || typeof resp.clone !== 'function') return resp;
   // Bounded like any body read here (bodyWithin): a stalled 403 must not hold.
   const body = await withinMs(resp.clone().text(), DRIVE_ANSWER_MS).catch(() => '');
+  if (/"storageQuotaExceeded"/i.test(body)) throw new DriveFullError();
   if (!/"(user)?RateLimitExceeded"/i.test(body)) return resp;
   return new Response(body, { status: 429, statusText: 'Rate limit (403)', headers: resp.headers });
 }
@@ -1117,6 +1261,7 @@ export async function connectDrive(chosen?: string, opts: { deferCreate?: boolea
 }
 
 export function disconnectDrive(): void {
+  connection++;
   if (_state.syncTimer)  { clearTimeout(_state.syncTimer);  _state.syncTimer  = null; }
   if (_state.retryTimer) { clearTimeout(_state.retryTimer); _state.retryTimer = null; }
   _state.pendingState = null;
@@ -1127,8 +1272,8 @@ export function disconnectDrive(): void {
       .then(m => m.GoogleDriveAuth.revoke({ account }))
       .catch(() => { /* best-effort, as on the web */ });
     clearStoredToken();
-  } else if (accessToken) {
-    (window as Gis).google?.accounts?.oauth2?.revoke(accessToken, () => {});
+  } else {
+    if (hasValidToken()) (window as Gis).google?.accounts?.oauth2?.revoke(accessToken, () => {});
     clearStoredToken();
   }
   _state.fileId = null;
@@ -1142,16 +1287,26 @@ export function disconnectDrive(): void {
   setStatus('disconnected');
 }
 
-async function flushSync(interactive = false): Promise<void> {
+/** `asked`: a click on the cloud, as opposed to a timer. */
+async function flushSync(interactive = false, asked = false): Promise<void> {
   // The user is arbitrating a conflict: NOTHING may push. A background flush
   // here used to answer in their place — and then be silently reverted by
   // their answer, losing whichever side it had pushed.
   if (conflictPending) return;
+  // The library cannot be written to this device: nothing goes to Drive, nor
+  // is it read (librarySaveFailing). Red, not gold: no timer is running. The
+  // write that goes through at last sends it all (store.ts's retrySave).
+  if (librarySaveFailing()) { if (isDriveConnected() && _state.pendingState) setStatus('error'); return; }
   if (!_state.fileId || !_state.pendingState || _state.flushInProgress) return;
   if (_state.retryTimer) { clearTimeout(_state.retryTimer); _state.retryTimer = null; }
+  // Of this connection: see `connection`. The rest of the flush is dropped if
+  // it ends meanwhile, but `flushInProgress` stays up until the request is
+  // over — a reconnect's own upload must not race this one on the same file.
+  const mine = connection;
+  const own = _state;
   _state.flushInProgress = true;
   let settled!: () => void;
-  flushSettled = new Promise(resolve => { settled = resolve; });
+  const ending = flushSettled = new Promise<void>(resolve => { settled = resolve; });
   // Blue from the start, not from the upload (2026-10-19): the precondition
   // below is a round trip to Drive, and a full read of the file when the
   // version has moved — the cloud stayed yellow through all of it, and a click
@@ -1176,11 +1331,13 @@ async function flushSync(interactive = false): Promise<void> {
     // exactly how a user lost hours of work).
     const base = getSyncedVersion();
     const mustReconcile = base === null || (await getDriveVersion(interactive)) !== base;
+    if (mine !== connection) return;
     // Drive where we left it: what was sent long ago will not land now.
     if (!mustReconcile) settleUnacked();
     if (mustReconcile) {
       if (!reconcileHook) return;        // registered at boot; nothing sane to do without it
-      const localWins = await reconcileHook(interactive);
+      const localWins = await reconcileHook(interactive, !asked);
+      if (mine !== connection) return;
       // 'apply' replaced what the buffer holds; 'conflict' means the user is
       // mid-decision (conflictPending now blocks re-entry) — either way the
       // buffered state must not be pushed.
@@ -1194,7 +1351,7 @@ async function flushSync(interactive = false): Promise<void> {
 
     consumed = _state.pendingState;
     if (!consumed) return;
-    const seq = getEditSeq();            // counter for the content being pushed, captured NOW:
+    const seq = _state.pendingSeq;       // counter for the content being pushed, captured NOW:
     _state.pendingState = null;          // edits landing during the upload stay counted as unsynced
     setStatus('syncing');
 
@@ -1225,7 +1382,9 @@ async function flushSync(interactive = false): Promise<void> {
       const v = (JSON.parse(await bodyWithin(resp)) as { version?: string | number }).version;
       version = v != null ? String(v) : null;
     } catch { /* keep null */ }
+    if (mine !== connection) return;
     recordSyncPoint(ts, version, seq);
+    sendAgainAtOnce();
     _state.firstPendingAt = _state.pendingState ? Date.now() : null;
     // Edits made during the upload: their own timer may have fired into this
     // flush and been turned away (flushInProgress), leaving them gold with
@@ -1239,7 +1398,8 @@ async function flushSync(interactive = false): Promise<void> {
     // where the file lives (the parents came with the precondition's read).
     void checkDriveLayout(interactive);
   } catch (e) {
-    if (consumed && !_state.pendingState) _state.pendingState = consumed;
+    if (mine !== connection) return;
+    if (consumed && !_state.pendingState) _state.pendingState = consumed;   // pendingSeq is still its own
     if (isDriveAuthFailure(e)) {
       // Authorisation, not a sync failure: the data is safe locally, we just
       // don't have a usable token — no failure flag persisted, no reason to
@@ -1259,15 +1419,33 @@ async function flushSync(interactive = false): Promise<void> {
     lastFlushError = e;
     lastFailureWasRead = false;
     setStatus('error');
-    _state.retryTimer = setTimeout(() => { _state.retryTimer = null; void flushSync(autoMayPrompt()); }, 30_000);
+    // A change made during the upload goes with the next try (syncToCloud).
+    if (_state.syncTimer) { clearTimeout(_state.syncTimer); _state.syncTimer = null; }
+    // No room: another try would only take it all up again. It waits for a
+    // click, or for a change made once a while has gone by.
+    if (e instanceof DriveFullError) { _state.fullUntil = Date.now() + FULL_WAIT_MS; return; }
+    const wait = RETRY_DELAYS_MS[Math.min(_state.failures++, RETRY_DELAYS_MS.length - 1)];
+    _state.retryTimer = setTimeout(() => { _state.retryTimer = null; void flushSync(autoMayPrompt()); }, wait);
   } finally {
-    _state.flushInProgress = false;
-    flushSettled = null;
+    own.flushInProgress = false;
+    if (flushSettled === ending) flushSettled = null;
     settled();
+    // Reconnected while this one was ending, with something to send whose
+    // timer was turned away by it.
+    if (mine !== connection && _state.pendingState && isDriveConnected() && !_state.flushInProgress && !driveSyncScheduled()) {
+      _state.syncTimer = setTimeout(() => { _state.syncTimer = null; void flushSync(autoMayPrompt()); }, SYNC_DEBOUNCE_MS);
+    }
     // Every path that settles says so itself — pushed, failed, Drive applied
     // (markSyncedAfterApply), an edit landing meanwhile (syncToCloud). Still
     // blue here means the flush stopped short and nothing was decided.
-    if (_state.status === 'syncing') setStatus(shownBefore);
+    // Gold only with a timer running (the user, 2026-12-06): it was this
+    // flush's. A copy left waiting for a window to close has none, and nothing
+    // of this device's to send.
+    if (mine === connection && _state.status === 'syncing') {
+      setStatus(librarySaveFailing() ? 'error'
+        : shownBefore === 'pending' && !driveSyncScheduled() && !hasUnsyncedChanges() ? 'connected'
+        : shownBefore);
+    }
   }
 }
 
@@ -1277,20 +1455,23 @@ async function flushSync(interactive = false): Promise<void> {
  *  every 30 seconds. */
 const autoMayPrompt = () => !autoPromptFailed;
 
-// KNOWN LIMITATION, not a plan (was a TODO until 2026-09-06): two tabs of the
-// same browser still diverge silently until one of them pushes. The divergence
-// SURFACES as a conflict rather than being "resolved" by wall-clock order, so
-// nothing is lost quietly — it is a question asked, not data dropped. A
-// BroadcastChannel "state changed — reload from IndexedDB" between tabs would
-// remove it at the source; deliberately not built, and taken off the backlog
-// on 2026-09-06 (user's call) until someone actually reports it.
+// One window at a time has a user open (userWindow.ts, 2026-12-29), and nothing
+// here could stand in for that: the sync point lives in localStorage, which
+// windows share, so the older one's push finds Drive exactly where "it" left it
+// and replaces the newer copy without a conflict. This place said otherwise
+// until then (2026-09-06: "the divergence surfaces as a conflict").
 export function syncToCloud(state: AppState): void {
   const now = Date.now();
-  localStorage.setItem(lsLocalTs(), String(now));
-  bumpEditSeq();
+  const seq = bumpEditSeq();
+  try { localStorage.setItem(lsLocalTs(), String(now)); } catch { /* the counter above is what decides */ }
   if (!isDriveConnected()) return;
   _state.pendingState = state;
+  _state.pendingSeq = seq;
   _state.firstPendingAt ??= now;
+  // The last send failed: this change goes with its next try, which it must not
+  // bring forward — someone working on through it would send the library every
+  // 30 s all the same. Red, as the cloud already is.
+  if (_state.retryTimer || now < _state.fullUntil) { setStatus('error'); return; }
   // Gold promises a send. Not when it cannot happen: no token in hand, and the
   // automatic paths may no longer ask for one (a window already declined) —
   // the timer below would only fail again; it waits for a click, red (the
@@ -1309,10 +1490,15 @@ export async function manualSync(): Promise<void> {
   if (_state.syncTimer)  { clearTimeout(_state.syncTimer);  _state.syncTimer  = null; }
   if (_state.retryTimer) { clearTimeout(_state.retryTimer); _state.retryTimer = null; }
   autoPromptFailed = false;
+  gestureRenewalRefused = false;
+  sendAgainAtOnce();
+  _filesFull = null;
   // A push or a refresh already under way: its outcome is this click's answer
   // (a logout reads it), not a flush that returns at once and leaves the old one.
   if (flushSettled) await flushSettled;
   if (refreshInFlight) await refreshInFlight;
+  // Neither pushed nor read while the library cannot be written here (flushSync).
+  if (librarySaveFailing()) { if (isDriveConnected()) setStatus('error'); return; }
   // Red with nothing to push: the boot's read of Drive failed (markReconcileFailed).
   // flushSync has nothing to send and stopped at once, so the click did
   // nothing visible (until 2026-12-06), though the cloud is the way to retry
@@ -1322,35 +1508,39 @@ export async function manualSync(): Promise<void> {
     && !_state.flushInProgress) {
     // Held like a flush, so that neither a refresh nor a timer reconciles
     // alongside (two conflict modals).
+    const mine = connection;
+    const own = _state;
     _state.flushInProgress = true;
     setStatus('syncing');
     let localWins = false;
     try {
       localWins = await reconcileHook(true);
+      if (mine !== connection) return;
       // Drive applied sets its own status (markSyncedAfterApply); a conflict
       // raised its modal. Local kept with nothing new to send is settled.
       if (localWins && getDriveStatus() === 'syncing') setStatus(hasUnsyncedChanges() ? 'pending' : 'connected');
       lastFlushError = null;
       lastFailureWasRead = false;
     } catch (e) {
+      if (mine !== connection) return;
       // A Google window closed or refused: the user's own answer, nothing to
       // report. Anything else is why Drive could not be read.
       if (!isDriveAuthFailure(e)) { lastFlushError = e; lastFailureWasRead = true; }
       else lastFlushError = null;   // nor is an older failure the answer to this click
       setStatus('error');
     } finally {
-      _state.flushInProgress = false;
-      if (getDriveStatus() === 'syncing') setStatus('error');
+      own.flushInProgress = false;
+      if (mine === connection && getDriveStatus() === 'syncing') setStatus('error');
     }
     // Local kept with edits to send (resumePendingSync armed them, red again if
     // an older push had failed): the click asked to sync, so push now.
     if (localWins && _state.pendingState) {
       if (_state.syncTimer) { clearTimeout(_state.syncTimer); _state.syncTimer = null; }
-      await flushSync(true);
+      await flushSync(true, true);
     }
     return;
   }
-  await flushSync(true);
+  await flushSync(true, true);
 }
 
 /** A push is scheduled to run on its own — the debounce after an edit, or the
@@ -1374,8 +1564,9 @@ let lastFailureWasRead = false;
 export function lastDriveFailureWasRead(): boolean { return lastFailureWasRead; }
 
 /** Local edits not on Drive yet, from the durable counters — what a logout
- *  must not walk away from without saying so. */
-export function hasUnpushedChanges(): boolean { return isDriveConnected() && hasUnsyncedChanges(); }
+ *  must not walk away from without saying so. Those not even on this device
+ *  are none of the counters' (uncountEdit). */
+export function hasUnpushedChanges(): boolean { return isDriveConnected() && (hasUnsyncedChanges() || librarySaveFailing()); }
 
 /** The conflict modal is up: nothing may push until the user has chosen. */
 export function isConflictPending(): boolean { return conflictPending; }
@@ -1386,28 +1577,17 @@ export function isConflictPending(): boolean { return conflictPending; }
 const RENEW_AHEAD_MS = 10 * 60_000;
 
 /** A renewal offered from a real click was REFUSED (window closed, consent
- *  denied). Distinct from `autoPromptFailed`, which mostly records a window the
- *  browser BLOCKED for want of a gesture — that is not the user saying no, and
- *  it must not disable the one path that has a gesture to offer. */
+ *  denied), or blocked even so. Distinct from `autoPromptFailed`, which mostly
+ *  records a window the browser BLOCKED for want of a gesture — that is not the
+ *  user saying no, and it must not disable the one path that has a gesture to
+ *  offer. Until the network comes back, or a click on the cloud. */
 let gestureRenewalRefused = false;
 
-/**
- * Renews the access token from a click the user was making anyway.
- *
- * This is the whole answer to "why does it ask me to reconnect every hour?".
- * A token lasts about an hour, and Google's token model can only mint a new one
- * from a user activation — so the background paths (boot, the post-edit flush
- * timer) ask at precisely the moment no gesture exists, the browser blocks the
- * window, and the cloud goes yellow until someone clicks it. Nothing failed:
- * the request was made at the wrong instant.
- *
- * Asking EARLY, during a pointerdown the user made for their own reasons, puts
- * the request inside a genuine activation. With consent already granted and a
- * live Google session, GIS closes its own window.
- *
- * Deliberately a press only, not keydown: typing is not a decision, and a
- * window opening mid-sentence would be worse than the problem it fixes.
- */
+/** What Google's client says when its window was closed, declined or blocked,
+ *  as opposed to a window that got nowhere for want of a network. */
+const isRefusal = (e: unknown) =>
+  !isOffline() && /popup_closed|access_denied|popup_failed_to_open/.test(e instanceof Error ? e.message : String(e));
+
 /** Work that needs Drive but does not live in this module: a live recording's
  *  backup, a recording's audio whose upload found no token (session/liveBackup.ts,
  *  session/db.ts).
@@ -1432,6 +1612,23 @@ function anyWorkPending(): boolean {
   return _pendingWork.some(w => { try { return w.pending(); } catch { return false; } });
 }
 
+/**
+ * Renews the access token from a click the user was making anyway.
+ *
+ * This is the whole answer to "why does it ask me to reconnect every hour?".
+ * A token lasts about an hour, and Google's token model can only mint a new one
+ * from a user activation — so the background paths (boot, the post-edit flush
+ * timer) ask at precisely the moment no gesture exists, the browser blocks the
+ * window, and the cloud goes red until someone clicks it. Nothing failed:
+ * the request was made at the wrong instant.
+ *
+ * Asking EARLY, during a pointerdown the user made for their own reasons, puts
+ * the request inside a genuine activation. With consent already granted and a
+ * live Google session, GIS closes its own window.
+ *
+ * Deliberately a press only, not keydown: typing is not a decision, and a
+ * window opening mid-sentence would be worse than the problem it fixes.
+ */
 export function initDriveTokenRenewal(): void {
   // The Android app renews silently whenever a token is needed
   // (requestNativeToken): there is no window to smuggle into a click.
@@ -1443,12 +1640,15 @@ export function initDriveTokenRenewal(): void {
   // by touch (Safari on iOS, Chrome on Android alike).
   const renew = () => {
     if (gestureRenewalRefused || tokenRequest) return;
+    // Google's window cannot get anywhere: opened all the same, and closed by
+    // the user, it passed for their refusal.
+    if (isOffline()) return;
     if (!isDriveConnected() || conflictPending) return;
     if (document.visibilityState !== 'visible') return;
     // GIS not up yet (earliest boot): skip rather than await it. The wait could
     // easily outlive the activation this whole mechanism depends on.
     if (!tokenClient) return;
-    if (accessToken && Date.now() < tokenExpiresAt - RENEW_AHEAD_MS) return;
+    if (hasValidToken(RENEW_AHEAD_MS)) return;
     // Nothing waiting to go up: a token nobody is going to spend is not worth a
     // window. This is the bulk of the complaint — someone who opens Cadence to
     // PLAY, editing nothing for three hours, was still being asked once an hour
@@ -1469,7 +1669,7 @@ export function initDriveTokenRenewal(): void {
         if (_state.pendingState && !_state.flushInProgress) void flushSync(true);
         for (const w of _pendingWork) { try { if (w.pending()) w.resume(); } catch { /* best-effort */ } }
       },
-      () => { gestureRenewalRefused = true; },
+      (e: unknown) => { gestureRenewalRefused = isRefusal(e); },
     );
   };
   document.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') renew(); }, true);
@@ -1478,16 +1678,20 @@ export function initDriveTokenRenewal(): void {
 
 export function initDriveVisibilitySync(): void {
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && _state.pendingState) {
+    // Not in the middle of a series of failures: an app put aside twenty times
+    // an hour would send everything twenty times.
+    if (document.visibilityState === 'hidden' && _state.pendingState && _state.failures < 2 && Date.now() >= _state.fullUntil) {
       if (_state.syncTimer) { clearTimeout(_state.syncTimer); _state.syncTimer = null; }
       void flushSync();
     }
   });
   // Back online with a retry waiting: it runs now rather than at the end of
-  // its 30 s, through which the cloud read red « Erreur de sync » although a
+  // its wait, through which the cloud read red « Erreur de sync » although a
   // send was on its way (the tester, 2026-12-06). The very flush the timer
   // would have run, only sooner — nothing it could raise is new.
   window.addEventListener('online', () => {
+    gestureRenewalRefused = false;
+    _state.failures = 0;
     if (!_state.retryTimer || !_state.pendingState) return;
     clearTimeout(_state.retryTimer);
     _state.retryTimer = null;
@@ -1511,16 +1715,20 @@ let refreshInFlight: Promise<void> | null = null;
  * Never raises a consent window (`interactive` false): on the web, with no
  * token in hand, it simply does nothing. Never throws either — offline or
  * unreachable, the next flush's precondition still guards the push.
+ *
+ * `careful`: the return to the foreground, where a copy found on Drive must
+ * wait for a text being typed or a dialog open (main.ts). The end of a live
+ * recording has both a dialog and its reason to go on.
  */
-export function refreshFromDrive(): Promise<void> {
-  if (!isDriveConnected() || conflictPending || !reconcileHook || !navigator.onLine) return Promise.resolve();
+export function refreshFromDrive(careful = false): Promise<void> {
+  if (!isDriveConnected() || conflictPending || !reconcileHook || !navigator.onLine || librarySaveFailing()) return Promise.resolve();
   // A flush runs its own precondition; reconciling under it would race it.
   if (_state.flushInProgress) return Promise.resolve();
   refreshInFlight ??= (async () => {
     try {
       const base = getSyncedVersion();
       if (base !== null && (await getDriveVersion(false)) === base) { settleUnacked(); void checkDriveLayout(false); return; }
-      if (await reconcileHook!(false)) void checkDriveLayout(false);
+      if (await reconcileHook!(false, careful)) void checkDriveLayout(false);
     } catch {
       /* no token without a window, offline, Drive unreachable — see above */
     } finally {
@@ -1560,14 +1768,6 @@ async function getDriveVersion(interactive: boolean): Promise<string> {
   return String(version);
 }
 
-/** The one read primitive: version + content, or a throw. `interactive` at
- *  boot: page load is the one moment Google's flow tolerates a token request
- *  without a click. Elsewhere (a background flush) leave it false.
- *
- *  Version is fetched BEFORE the content on purpose: if a write lands between
- *  the two requests, we hold content NEWER than the recorded version, and the
- *  next precondition check simply re-reads — the safe direction. The reverse
- *  order could pair a new version with old content and mask a write. */
 /** A response's body as text, within a budget for its size: driveRequest
  *  bounds the answer, not the reading of it, and a body that stalls must not
  *  hold a sync (or a logout waiting on it) for good. */
@@ -1611,8 +1811,17 @@ async function withinMs<T>(p: Promise<T>, ms: number): Promise<T> {
   }
 }
 
+/** The one read primitive: version + content, or a throw. `interactive` at
+ *  boot: page load is the one moment Google's flow tolerates a token request
+ *  without a click. Elsewhere (a background flush) leave it false.
+ *
+ *  Version is fetched BEFORE the content on purpose: if a write lands between
+ *  the two requests, we hold content NEWER than the recorded version, and the
+ *  next precondition check simply re-reads — the safe direction. The reverse
+ *  order could pair a new version with old content and mask a write. */
 export async function readDriveFile(interactive = false): Promise<DriveFileRead> {
   if (!_state.fileId) throw new Error('drive_unreadable');
+  const mine = connection;
   const version = await getDriveVersion(interactive);
   const resp = await driveRequest(`https://www.googleapis.com/drive/v3/files/${_state.fileId}?alt=media`, {}, interactive);
   if (!resp.ok) throw new HttpError(resp.status, `drive_unreadable: content ${resp.status}`);
@@ -1632,6 +1841,8 @@ export async function readDriveFile(interactive = false): Promise<DriveFileRead>
   // 'empty', and an empty Drive is one local may push over — unread data
   // overwritten. Only a body read whole that is no JSON is the husk.
   const text = await bodyWithin(resp);
+  // Disconnected meanwhile: no longer this user's Drive to take in or compare.
+  if (mine !== connection) throw new Error('drive_unreadable: disconnected');
   // A page in Drive's place (a Wi-Fi login page): nothing of Drive was read.
   if ((resp.headers?.get('content-type') ?? '').startsWith('text/html')) throw new NetworkFailure('not_drive');
   try { data = JSON.parse(text); } catch { /* husk or corrupt — 'empty' below */ }
@@ -1900,7 +2111,14 @@ export async function uploadCompanionFile(
   return uploadIntoFolder(await companionFolderId(interactive), name, blob, interactive);
 }
 
+/** Drive refused a companion file of this size for want of room: one as big is
+ *  not sent again by itself for a while — a recording is hundreds of megabytes,
+ *  and each return to the app or renewed token took it up again. A smaller one
+ *  may still fit. A click (`interactive`) always tries. */
+let _filesFull: { bytes: number; until: number } | null = null;
+
 async function uploadIntoFolder(parent: string, name: string, blob: Blob, interactive: boolean): Promise<string> {
+  if (!interactive && _filesFull && blob.size >= _filesFull.bytes && Date.now() < _filesFull.until) throw new DriveFullError();
   const boundary = `cadence${Math.random().toString(36).slice(2)}`;
   const metadata = JSON.stringify({ name, parents: [parent] });
   const body = new Blob([
@@ -1913,7 +2131,11 @@ async function uploadIntoFolder(parent: string, name: string, blob: Blob, intera
     'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
     { method: 'POST', body, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` } },
     interactive,
-  );
+  ).catch((e: unknown) => {
+    if (e instanceof DriveFullError) _filesFull = { bytes: blob.size, until: Date.now() + FULL_WAIT_MS };
+    throw e;
+  });
+  if (_filesFull && blob.size >= _filesFull.bytes) _filesFull = null;
   if (!resp.ok) throw new HttpError(resp.status, `companion_upload_failed: ${resp.status}`);
   return ((await resp.json()) as { id: string }).id;
 }
@@ -2165,12 +2387,6 @@ export async function uploadCompanionFileInto(
   return uploadIntoFolder(folderId, name, blob, interactive);
 }
 
-/** What the synced blob weighs as Drive holds it — null when we cannot look.
- *
- *  Null and zero are different answers and the panel shows them differently:
- *  "we could not ask" is not "there is nothing there". Never interactive,
- *  because opening a settings panel is not a reason to raise a consent
- *  window. */
 /** Whether a companion file is really there, and how big — without fetching
  *  it. `'gone'`: Drive says it does not exist, or it sits in the trash (a
  *  trashed file still downloads, but the user threw it away). Throws when Drive
@@ -2188,6 +2404,12 @@ export async function companionFileSize(fileId: string, interactive = false): Pr
   return Number.isFinite(n) ? n : 0;
 }
 
+/** What the synced blob weighs as Drive holds it — null when we cannot look.
+ *
+ *  Null and zero are different answers and the panel shows them differently:
+ *  "we could not ask" is not "there is nothing there". Never interactive,
+ *  because opening a settings panel is not a reason to raise a consent
+ *  window. */
 export async function driveBlobSize(): Promise<number | null> {
   if (!_state.fileId || !hasValidToken()) return null;
   try {

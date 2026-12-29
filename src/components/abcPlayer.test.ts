@@ -21,23 +21,26 @@ interface FakeTimer {
   callback: (e: unknown) => unknown;
   started: number[];
   stopped: boolean;
+  qpm: number;
 }
 
 function fakeAbcjs() {
-  const synths: { calls: string[] }[] = [];
+  const synths: { calls: string[]; millisecondsPerMeasure?: number }[] = [];
   const timers: FakeTimer[] = [];
   const abcjs = {
     renderAbc: () => [{
       millisecondsPerMeasure: () => 1000,
       getBeatsPerMeasure: () => 2,
+      getBeatLength: () => 1 / 4,
       getMeterFraction: () => ({ num: 2, den: 4 }),
       getPickupLength: () => 0,
     }],
     synth: {
       CreateSynth: class {
         calls: string[] = [];
+        millisecondsPerMeasure?: number;
         constructor() { synths.push(this); }
-        async init() { this.calls.push('init'); }
+        async init(o: { millisecondsPerMeasure: number }) { this.calls.push('init'); this.millisecondsPerMeasure = o.millisecondsPerMeasure; }
         async prime() { this.calls.push('prime'); }
         seek(at: number) { this.calls.push(`seek ${at}`); }
         start() { this.calls.push('start'); }
@@ -50,8 +53,10 @@ function fakeAbcjs() {
       callback: (e: unknown) => unknown;
       started: number[] = [];
       stopped = false;
-      constructor(_v: unknown, opts: { eventCallback: (e: unknown) => unknown }) {
+      qpm: number;
+      constructor(_v: unknown, opts: { eventCallback: (e: unknown) => unknown; qpm: number }) {
         this.callback = opts.eventCallback;
+        this.qpm = opts.qpm;
         timers.push(this as unknown as FakeTimer);
       }
       start(at = 0) { this.started.push(at); }
@@ -104,6 +109,31 @@ describe('the score player', () => {
     expect(notes).toEqual([0]);
     expect(synths[0]!.calls).toContain('start');
     expect(timers[0]!.started).toEqual([0]);
+  });
+
+  it('makes the sound at the very tempo its timer keeps, which is a whole number', async () => {
+    // 2 beats a second written: 99,6 a minute at 83 %.
+    const { player, synths, timers, setTempo } = setup();
+    setTempo(83);
+    player.start(null);
+    await settle();
+    expect(timers[0]!.qpm).toBe(100);
+    expect(synths[0]!.millisecondsPerMeasure).toBeCloseTo(2 / 100 * 60000, 9);
+  });
+
+  it('says why a play failed, once stopped, and nothing of a sound made ahead', async () => {
+    const errors: unknown[] = [];
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { player, abcjs, states } = setup({ onError: (e) => errors.push(e, player.state()) });
+    const failure = new Error('no sample');
+    (abcjs.synth.CreateSynth.prototype as unknown as { prime: () => Promise<void> }).prime = async () => { throw failure; };
+    player.prepare();
+    await settle();
+    expect(errors).toEqual([]);
+    player.start(null);
+    await settle();
+    expect(errors).toEqual([failure, 'idle']);
+    expect(states).toEqual(['loading', 'idle']);
   });
 
   it('starts on a place inside the passage, on its time round', async () => {

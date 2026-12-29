@@ -1,5 +1,6 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { cardOfTuneId, clipPadding } from '../detections';
+import { shownCardOf } from './shownCards';
 import type { AppContext, AppState, FileAttachment } from '../../types';
 import { t } from '../../services/i18nService';
 import { AddClipIcon, ClipAttachedIcon } from '../../components/icons';
@@ -57,7 +58,7 @@ export function clipFileName(session: ClipSessionRef, ann: Detection, extension:
  *  The name is still read as a fallback: a device on an older build keeps
  *  writing the tag there, and a card synced from it has no `clipOf`. */
 export function isClipAttached(session: ClipSessionRef, ann: Detection): boolean {
-  const card = cardOfTuneId(ann.tuneId, getContext().user.cards);
+  const card = shownCardOf(ann.tuneId);
   if (!card) return false;
   const key = clipKey(session, ann);
   return card.content.attachments.some(a => a.type === 'file' && (a.clipOf === key || legacyClipTag(a.name)?.key === key));
@@ -262,7 +263,16 @@ export function ClipControls({ ann, session, audioAvailable, getAudio, ctx, onAt
    *  for a leading ⚠. */
   const [attachError, setAttachError] = useState<string | null>(null);
 
-  const known = cardOfTuneId(ann.tuneId, getContext().user.cards);
+  // Given to another tune, the detection keeps its row (keyed by its id): the
+  // failure, and the lock that goes with it, were about the previous card.
+  useEffect(() => {
+    if (attachError === null) return;
+    setAttachError(null);
+    setAttaching(false);
+    // eslint-disable-next-line
+  }, [ann.tuneId]);
+
+  const known = shownCardOf(ann.tuneId);
   const already = known ? isClipAttached(session, ann) : false;
 
   const doDownload = async () => {
@@ -291,6 +301,10 @@ export function ClipControls({ ann, session, audioAvailable, getAudio, ctx, onAt
       await attachClip(ctx, session, ann, audio, ratio => {
         setAttachText(t('sessions.extracting', { pct: Math.round(ratio * 100) }));
       });
+      // Done, the button is back as it was: it shows "attached" by itself, and
+      // must answer again if the detection is given to another tune.
+      setAttachText(null);
+      setAttaching(false);
       onAttached?.();
     } catch (err) {
       setAttachText(null);

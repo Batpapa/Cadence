@@ -8,7 +8,7 @@ import { PulseDot } from '../../components/pulseDot';
 import type { Detection } from '../model';
 import { fmtLongTime } from './sessionUiShared';
 import { tuneName } from './tuneNames';
-import type { ListGap } from './timelineModel';
+import type { ListGap } from '../timelineModel';
 
 // ── The Focus view (2026-10-30) ──────────────────────────────────────────────
 // One tune at a time, large, for a phone put down beside you at a session (a

@@ -108,7 +108,7 @@ export const storeUpdateRequired = signal(false);
 /** Work under way that the update's reload would lose: a capture holding the
  *  microphone or the device's sound (audioSession.ts, which every recorder
  *  goes through), a take recorded and not yet kept (recordMicModal.tsx's Take,
- *  PlayAlongView.tsx's). The screen waits for its end — the analyser's live
+ *  PlayAlongView.tsx's), a transcription or an import of cards. The screen waits for its end — the analyser's live
  *  recording and import are its own signal (sessionStore.ts). */
 const holds = signal(0);
 
@@ -124,6 +124,12 @@ export function holdUpdate(): () => void {
   holds.value++;
   let held = true;
   return () => { if (held) { held = false; holds.value--; } };
+}
+
+/** Holds the screen back while `work` runs. */
+export async function holdUpdateDuring<T>(work: () => Promise<T>): Promise<T> {
+  const release = holdUpdate();
+  try { return await work(); } finally { release(); }
 }
 
 /** Holds the screen back while `busy` is true of a phase signal's value. */
@@ -144,8 +150,7 @@ function settle(r: Requirement): void {
   } catch { /* storage refused: this page still stops below */ }
   if (!needed || updateRequired.value) return;
   updateRequired.value = true;
-  // Imported lazily: driveService reads localStorage at its evaluation, and
-  // updateService imports this module.
+  // Imported lazily: both import this module.
   void import('./driveService').then(m => m.blockDriveForUpdate());
   void import('./updateService').then(m => m.checkForUpdateNow());
 }

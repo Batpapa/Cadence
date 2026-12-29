@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
-import { showModal, closeModal, renderModalBody } from '../../components/modal';
+import { showModal, closeModalOf, renderModalBody } from '../../components/modal';
+import { showStorageModal } from '../../components/storageModal';
 import { formatBytes } from '../../utils';
 import { downloadBlob } from '../../services/fileTransfer';
 import { audioExtension } from '../../services/zip';
 import { fmtSessionDateTime } from '../sessionNaming';
+import { hasHeldChunks } from '../db';
 import { orphanAudio, retryRecovery, abandonRecovery, settleRecoveryFailure, type RecoveryFailure } from '../recovery';
 
 // ── A recording that could not be recovered (2026-09-17) ──────────────────────
@@ -91,7 +93,7 @@ function RecoveryFailureBody({ initial, onClose }: { initial: RecoveryFailure; o
 
   return (
     <div class="space-y-3 text-sm">
-      <p class="text-muted leading-relaxed">{t('sessions.recoveryFailed.intro')}</p>
+      <p class="text-muted leading-relaxed">{t(failure.soundOnly ? 'sessions.recoveryFailed.introSound' : 'sessions.recoveryFailed.intro')}</p>
       <div>
         <p class="text-primary font-semibold break-words">{session.name}</p>
         {session.date && <p class="text-xs text-dim">{fmtSessionDateTime(session.date)}</p>}
@@ -99,6 +101,18 @@ function RecoveryFailureBody({ initial, onClose }: { initial: RecoveryFailure; o
 
       {failure.kind === 'interrupted' ? (
         <p class="text-muted leading-relaxed">{t('sessions.recoveryFailed.interrupted')}</p>
+      ) : failure.quota ? (
+        <div class="space-y-2">
+          <p class="text-primary leading-relaxed">
+            {audio.state === 'ready'
+              ? t('sessions.recoveryFailed.quota', { size: formatBytes(audio.blob.size) })
+              : t('sessions.recoveryFailed.quotaUnknown')}
+          </p>
+          {/* In memory only: a full device refused them (db.ts, recordChunk). */}
+          {hasHeldChunks(session.id) && <p class="text-warn leading-relaxed">{t('sessions.recoveryFailed.keepOpen')}</p>}
+          {/* Over this dialog, which is still there once it is closed. */}
+          <button class="btn-outline" disabled={busy !== null} onClick={showStorageModal}>{t('saveFailure.openStorage')}</button>
+        </div>
       ) : (
         <div class="space-y-1">
           <p class="text-muted leading-relaxed">{t('sessions.recoveryFailed.error')}</p>
@@ -138,7 +152,7 @@ function RecoveryFailureBody({ initial, onClose }: { initial: RecoveryFailure; o
         )}
       </div>
 
-      <p class="text-xs text-dim leading-relaxed">{t('sessions.recoveryFailed.abandonWarning')}</p>
+      <p class="text-xs text-dim leading-relaxed">{t(failure.soundOnly ? 'sessions.recoveryFailed.abandonWarningSound' : 'sessions.recoveryFailed.abandonWarning')}</p>
       {actionError && <p class="text-xs text-danger break-words">{actionError}</p>}
 
       <div class="flex items-center justify-end gap-2 pt-3 border-t border-border">
@@ -169,7 +183,8 @@ export function showRecoveryFailures(failures: RecoveryFailure[], onSettled: () 
     <RecoveryFailureBody
       initial={first}
       onClose={() => {
-        closeModal();
+        // This one, whatever opened over it meanwhile.
+        closeModalOf(el);
         cleanup();
         settleRecoveryFailure(first.session.id);
         onSettled();

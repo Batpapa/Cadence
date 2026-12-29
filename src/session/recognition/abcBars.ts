@@ -1,4 +1,5 @@
 import { parseMetre, type MetreShape } from './transcription';
+import { FIELD_LINE } from '../../services/abcFields';
 
 // ── An ABC tune read for its bars, and written again with other bars ─────────
 // "Align the bars" (the Transcription module) since the decoder unification (step 5b, 2026-12-08,
@@ -13,7 +14,8 @@ import { parseMetre, type MetreShape } from './transcription';
 // Everything a note carries is kept as typed — its decorations, grace notes, chord symbols, slurs,
 // a chord's notes; repeat signs, endings and double bars stay where they are. What this cannot lay
 // out is said by null, nothing written: a second voice, lyrics under the notes, parts, a change of
-// metre, a character it does not know (each would need its own rules; nothing is lost silently).
+// metre, a second tune, a character it does not know (each would need its own rules; nothing is
+// lost silently).
 
 /** Quavers within this are one place. */
 const EPS = 1e-6;
@@ -31,7 +33,8 @@ interface Pitch { acc: string; letter: string; octave: string; len: string; midi
 
 /** A note, a rest, a chord or a spacer, as written: what comes before it (decorations, grace
  *  notes, chord symbols, slurs, a tuplet's mark, inline fields), its body, its length as written,
- *  its tie, what comes after it (a slur's end), the broken rhythm to the next. */
+ *  its tie, what comes after it (a slur's end, what is written before a bar line: "D.C.", a
+ *  !fine!), the broken rhythm to the next. */
 interface Element {
   kind: 'note' | 'rest' | 'chord' | 'spacer';
   prefix: string;
@@ -72,6 +75,8 @@ export interface WrittenTune {
   readonly header: string[];
   readonly elements: Element[];
   readonly bars: BarLine[];
+  /** What is written after its last note and its last bar line. */
+  readonly tail: string;
   readonly trailing: string[];
 }
 
@@ -153,7 +158,7 @@ export function readTune(abc: string): WrittenTune | null {
   const lines = abc.replace(/\r/g, '').split('\n');
   let k = lines.findIndex(l => /^K:/.test(l));
   if (k < 0) {
-    const body = lines.findIndex(l => !/^([A-Za-z]:|%)/.test(l));
+    const body = lines.findIndex(l => !l.startsWith('%') && !FIELD_LINE.test(l));
     k = body < 0 ? lines.length - 1 : body - 1;
   }
   const header = lines.slice(0, k + 1);
@@ -182,7 +187,10 @@ export function readTune(abc: string): WrittenTune | null {
 
   const pitchOf = (acc: string, letter: string, octave: string, len: string): Pitch => {
     const id = letter + octave;
-    const alt = acc ? altOf(acc) : held.get(id) ?? sig[letter.toUpperCase()]!;
+    // a note tied over a bar line keeps the accidental it was tied with — it alone in the bar
+    const last = elements[elements.length - 1];
+    const tied = last?.tie ? last.pitches.find(p => p.letter + p.octave === id)?.alt : undefined;
+    const alt = acc ? altOf(acc) : held.get(id) ?? tied ?? sig[letter.toUpperCase()]!;
     if (acc) held.set(id, alt);
     return { acc, letter, octave, len, midi: midiOf(letter, octave, alt), alt };
   };
@@ -207,13 +215,13 @@ export function readTune(abc: string): WrittenTune | null {
 
   for (const raw of lines.slice(k + 1)) {
     if (/^\s*%/.test(raw)) { trailing.push(raw); continue; }
-    const f = /^([A-Za-z]):(.*)$/.exec(raw);
+    const f = FIELD_LINE.exec(raw);
     if (f) {
       const [, name, value] = f;
       if (name === 'K') { sig = keySignature(value!); prefix += `[K:${value!.trim()}]`; continue; }
       if (name === 'L') { unit = unitOf(value!); if (!unit) return null; prefix += `[L:${value!.trim()}]`; continue; }
       if (name === 'M') { if (!sameMetre(value!)) return null; continue; }
-      if (name === 'V' || name === 'w' || name === 'P') return null;
+      if (name === 'V' || name === 'w' || name === 'P' || name === 'X') return null;
       trailing.push(raw);
       continue;
     }
@@ -261,6 +269,14 @@ export function readTune(abc: string): WrittenTune | null {
       }
       const bar = /^\[\d+(?:[,-]\d+)*/.exec(s) ?? BAR_RE.exec(s);
       if (bar) {
+        // what is written right before a bar line belongs there — a "D.C.", a !fine! ends its
+        // part —, not to the note that opens the next one
+        const last = elements[elements.length - 1];
+        if (last && prefix) {
+          if (brokenNext !== 1) return null;
+          last.suffix += prefix;
+          prefix = '';
+        }
         bars.push({ text: bar[0], at });
         held = new Map();
         i += bar[0].length;
@@ -321,7 +337,7 @@ export function readTune(abc: string): WrittenTune | null {
   }
   if (!elements.some(e => e.kind === 'note' || e.kind === 'chord')) return null;
   const symbols = elements.map(e => ({ at: e.at, quavers: e.quavers, pitch: e.pitches.length ? Math.min(...e.pitches.map(p => p.midi)) : null, tied: !!e.tie }));
-  return { metre, symbols, length: at, header, elements, bars, trailing };
+  return { metre, symbols, length: at, header, elements, bars, tail: prefix, trailing };
 }
 
 /** One MIDI pitch a quaver of the tune as written, from its first quaver (what the audio sync
@@ -448,6 +464,6 @@ export function writeTune(t: WrittenTune, starts: number[]): string {
     });
     out += e.suffix + e.broken;
   }
-  out = out.trimEnd() + closing;
+  out = out.trimEnd() + closing + (t.tail && ` ${t.tail}`);
   return [...t.header, out.split('\n').map(l => l.trimEnd()).join('\n'), ...t.trailing].join('\n');
 }

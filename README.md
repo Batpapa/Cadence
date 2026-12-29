@@ -3,8 +3,9 @@
 Spaced repetition, for everything you want to remember.
 
 Cadence keeps a long-term repertoire alive — vocabulary, course material, pieces of music, anything. When you sit down
-to practise, it picks what to review first: the items you are about to forget. Scheduling uses
-[FSRS v4.5](https://github.com/open-spaced-repetition/fsrs4anki), the current state of the art in spaced repetition.
+to practise, it picks what to review first: the items you are about to forget. Scheduling follows
+[FSRS](https://github.com/open-spaced-repetition/fsrs4anki), with a formula close to FSRS-5
+(`src/services/knowledgeService.ts` says where it differs, and why).
 
 Cadence plans *when* to come back to something; it never prescribes *how* to learn it.
 
@@ -22,7 +23,7 @@ installable as a web app (PWA), works offline · English and French
   accordingly. Per-card and per-deck knowledge, weighted by how much each card matters in its deck.
 - **Study strategies** — optimal, optimal stochastic, random or sequential; study a deck, a folder or the whole
   library.
-- **Share** — a six-character one-time key, or a file: card packs (`.cdc`), full backups (`.cdb`), decks as CSV.
+- **Share** — a six-character key valid for 10 minutes, or a file: card packs (`.cdc`), full backups (`.cdb`), decks as CSV.
 - **Smart edit** — Cadence describes your library as JSON with written instructions; a script, an AI assistant of
   your choice, or you by hand, answers with operations that Cadence checks, previews and applies. Cadence itself never
   talks to an AI service: the text goes across by clipboard or file, in your hands.
@@ -72,7 +73,7 @@ and AudioWorklet · WebCodecs, [mediabunny](https://github.com/Vanilagy/mediabun
 
 ```bash
 npm install          # also applies the patches in patches/ (abcjs)
-npm run dev          # dev server at localhost:8080
+npm run dev          # dev server at localhost:3002
 npm test             # unit tests (vitest)
 npm run build        # production build → dist/
 npm run deploy       # commit everything and push; GitHub Actions builds and publishes
@@ -80,8 +81,9 @@ npm run deploy --msg="your message"   # with a custom commit message
 ```
 
 - **Deployment** — `.github/workflows/deploy.yml` builds the site on every push to `main`, packs the over-the-air
-  bundle for the Android app (`scripts/ota-bundle.js`) and precomputes the Trending data
-  (`scripts/build-popularity.mjs` → `data/popularity.json`). It also runs every Monday to refresh that data.
+  bundle for the Android app (`scripts/ota-bundle.js`), precomputes the Trending data
+  (`scripts/build-popularity.mjs` → `data/popularity.json`) and publishes TheSession's
+  (`scripts/publish-thesession-data.mjs` → `data/thesession/`). It also runs every Monday to refresh them.
 - **Trending in dev** — `node scripts/build-popularity.mjs --out src/data/popularity.json` once, or the standalone
   Trending page starts empty.
 - **Android** — `npm run cap:run` builds and runs on a device or emulator; `npm run cap:dev` runs with live reload.
@@ -93,12 +95,14 @@ TheSession.org import talks directly to `thesession.org` from the browser. irish
 share-by-key feature depend on a small companion server
 ([`irishtuneinfo-scraper-api`](https://github.com/Batpapa/irishtuneinfo-scraper-api)) run on a Render free-tier
 instance, which sleeps after inactivity — the first request after a while can take up to ~1 minute to wake it up
-(surfaced in the UI; see `scraperServerStatus.ts`). Shared content is held in memory only, for 10 minutes.
+(surfaced in the UI; see `scraperServerStatus.ts`). Shared content is kept in
+temporary files on that server for 10 minutes, or until it restarts.
 
-Public data comes from GitHub: TheSession's open data
-([`adactio/TheSession-data`](https://github.com/adactio/TheSession-data)) for name search and Trending, and
-FolkFriend's tune index ([`TomWyllie/folkfriend-app-data`](https://github.com/TomWyllie/folkfriend-app-data)) for
-recognition.
+TheSession's open data ([`adactio/TheSession-data`](https://github.com/adactio/TheSession-data)) is republished with
+the site at every deploy: `data/thesession/database.json` (`scripts/publish-thesession-data.mjs`), from which each
+device builds its recognition index, its name search and its offline copy, and `data/popularity.json`
+(`scripts/build-popularity.mjs`) for Trending, which reads the repository itself only for the weeks missing from that
+file.
 
 ## Self-hosting / configuration
 
@@ -111,15 +115,18 @@ be changed if you do:
 - **`SCRAPER_BASE`** (`src/services/scraperServerStatus.ts`) — the companion scraper/share server described above.
   Deploy your own copy and point this at it, or irishtune.info import and sharing by key will hit the author's
   instance.
-- **`PUBLISHED`** (`src/trending/publishedHistory.ts`) — where the precomputed Trending data is read from.
+- **`PUBLISHED`** (`src/trending/publishedHistory.ts`) and **`PUBLISHED_DATA`** (`src/services/theSessionData.ts`) —
+  where the Trending data and TheSession's are read from when the copy beside the app is not there.
+- **`PUBLISHED`** (`scripts/build-popularity.mjs`, `scripts/publish-thesession-data.mjs`) — the published copy a deploy
+  starts from.
 - **The Android app** — its application id (`capacitor.config.ts`, `android/`), `PLAY_STORE_URL`
   (`src/components/installOffer.tsx`) and the over-the-air update source (`src/native/otaUpdate.ts`), which reads the
   deployed site's `version.json`. A fork that keeps them would point at the author's app.
 
 ## Acknowledgments
 
-- Tune recognition builds on [FolkFriend](https://github.com/TomWyllie/folkfriend) by Tom Wyllie: its tune index,
-  its search — Cadence's own, compiled to WebAssembly, is derived from it (`transcriptor/rust/src/search/`) — and the
+- Tune recognition builds on [FolkFriend](https://github.com/TomWyllie/folkfriend) by Tom Wyllie: its
+  search — Cadence's own, compiled to WebAssembly, is derived from it (`transcriptor/rust/src/search/`) — and the
   way a window's notes become a query (the tempo choice of its `contour.rs`). The audio analysis — recognition, tempo, audio sync, play-along — is Cadence's own note decoder
   (`transcriptor/`). Everything runs fully on-device — no audio ever leaves the
   device for recognition, audio sync or play-along.
@@ -129,7 +136,13 @@ be changed if you do:
 - Scheduling follows [FSRS](https://github.com/open-spaced-repetition) by the Open Spaced Repetition project.
 - Scores are drawn and played by [abcjs](https://github.com/paulrosen/abcjs) by Paul Rosen.
 - Tunes and popularity data come from [TheSession.org](https://thesession.org), created by Jeremy Keith, and its
-  members; tunes and recordings also from [irishtune.info](https://www.irishtune.info) by Alan Ng.
+  members. `data/thesession/` and `data/popularity.json`, published with the site, are made from
+  [TheSession-data](https://github.com/adactio/TheSession-data), under the
+  [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/) (ODbL).
+- Tunes and recordings also come from [irishtune.info](https://www.irishtune.info) by Alan Ng.
+- The app also ships [libheif](https://github.com/catdad-experiments/libheif-js) (LGPL-3.0),
+  [web-demuxer](https://github.com/ForeverSc/web-demuxer), which contains FFmpeg-derived code (LGPL), and an ABC reader
+  derived from [abcMIDI](https://github.com/sshlien/abcmidi) (GPL-2.0-or-later; `transcriptor/abccontour/`).
 
 ## License
 

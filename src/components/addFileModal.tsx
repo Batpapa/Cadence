@@ -7,7 +7,7 @@ import { focusIfDesktop } from '../services/device';
 import { attachmentFor } from '../services/attachmentStore';
 import { pickFiles } from '../services/filePicker';
 import { appState } from '../store';
-import { showModal, closeModal, renderModalBody, askUnsavedChanges, MODAL_W } from './modal';
+import { showModal, closeModal, renderModalBody, alertModal, askUnsavedChanges, MODAL_W } from './modal';
 import { ChoiceCard } from './ui';
 import { CustomSelect } from './customSelect';
 import { FileIcon, ClipboardIcon, MicIcon, ArrowRightIcon } from './icons';
@@ -34,14 +34,26 @@ import {
 
 /** The device's own picker, several files at a time, back in the folder used
  *  last where the browser can (filePicker.ts) — each stored exactly as it
- *  arrives, with fileToEntry deciding its type (see audioSniff). */
+ *  arrives, with fileToEntry deciding its type (see audioSniff). One that
+ *  cannot be read (its card taken out, only in a cloud) does not stop the
+ *  others, and is named at the end. */
 async function addFromDevice(onAdd: (a: Attachment) => void): Promise<void> {
+  const failed: string[] = [];
   for (const file of await pickFiles({ id: 'attachments', multiple: true })) {
-    const entry = await fileToEntry(file);
-    // Not `{ type: 'file', ...entry }` any more: above the size threshold the
-    // bytes are kept out of the synced blob, and attachmentFor is the one
-    // place that decides (services/attachmentStore.ts).
-    onAdd(await attachmentFor(entry, appState.value));
+    try {
+      const entry = await fileToEntry(file);
+      // Not `{ type: 'file', ...entry }` any more: above the size threshold the
+      // bytes are kept out of the synced blob, and attachmentFor is the one
+      // place that decides (services/attachmentStore.ts).
+      onAdd(await attachmentFor(entry, appState.value));
+    } catch (e) {
+      console.warn('[attachments] a picked file could not be read', e);
+      failed.push(file.name);
+    }
+  }
+  if (failed.length > 0) {
+    alertModal(t('fileViewer.source.title'),
+      t(failed.length === 1 ? 'fileViewer.source.unreadable' : 'fileViewer.source.unreadablePlural', { names: failed.join(', ') }));
   }
 }
 
@@ -140,6 +152,7 @@ function PasteTextBody({ draft, disabled }: { draft: Draft; disabled: Signal<boo
     <div class="space-y-3">
       <textarea
         ref={areaRef}
+        aria-label={t('fileViewer.paste.placeholder')}
         class="input h-64 font-mono text-xs p-3 resize-y"
         spellcheck={false}
         placeholder={t('fileViewer.paste.placeholder')}
@@ -153,6 +166,7 @@ function PasteTextBody({ draft, disabled }: { draft: Draft; disabled: Signal<boo
           <input
             type="text"
             class="input text-sm py-1.5 min-w-0 flex-1"
+            aria-label={t('fileViewer.paste.name')}
             value={base}
             onInput={(e) => { nameTouched.current = true; setName((e.target as HTMLInputElement).value); }}
           />

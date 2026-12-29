@@ -8,7 +8,7 @@ import { generateId } from '../../utils';
 import { fileToEntry, downloadBlob } from '../../services/fileTransfer';
 import { attachmentFor, uploadAttachmentSoon, condemnAttachmentFile } from '../../services/attachmentStore';
 import { tunesetAbcPlaceholder, addTunesetAbcOnConvert, defaultTuneRepeat } from '../../services/abcService';
-import { retargetedHistory } from '../../services/reviewEntries';
+import { retargetedHistory, worksOnCard } from '../../services/reviewEntries';
 import { extractClip } from '../audio/clipExtract';
 import { clipPadding } from '../detections';
 import { getContext } from '../../store';
@@ -131,7 +131,8 @@ export function setReviewId(sessionId: string, tunesetId: string): string {
   return detectionReviewId(sessionId, tunesetId);
 }
 
-/** Follows the set's rating to where the set now ends, or to a new date. */
+/** Follows the set's rating to where the set now ends, or to a new date —
+ *  under every profile, as a detection's (reviewRetarget.ts). */
 export async function repinSetReview(
   ctx: AppContext,
   setCardId: string,
@@ -144,12 +145,12 @@ export async function repinSetReview(
   if (fromTs === toTs) return false;
   let changed = false;
   await ctx.mutate(s => {
-    const work = s.cardWorks[`${s.currentProfileId}:${setCardId}`];
-    if (!work) return;
-    const history = retargetedHistory(work.history, reviewId, fromTs, { id: reviewId, ts: toTs });
-    if (!history) return;
-    work.history = history;
-    changed = true;
+    for (const work of worksOnCard(s, setCardId)) {
+      const history = retargetedHistory(work.history, reviewId, fromTs, { id: reviewId, ts: toTs });
+      if (!history) continue;
+      work.history = history;
+      changed = true;
+    }
   });
   return changed;
 }

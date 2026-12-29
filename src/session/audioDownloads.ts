@@ -2,6 +2,7 @@ import { effect, signal } from '@preact/signals';
 import { appState } from '../store';
 import { isDriveConnected, registerDrivePendingWork } from '../services/driveService';
 import { refreshStorageEstimate, storageQuota, storageUsage, FULL_RATIO } from '../services/storageService';
+import { DeviceFullError } from '../services/networkErrors';
 import { driveOnlyAudio, fetchSyncedAudio, freedAudioIds, sessionDbUserId } from './db';
 import { analyserModuleOf, type SyncedAudio } from './model';
 import { userKey, type UserKey } from '../userLocalKeys';
@@ -69,7 +70,8 @@ export interface AudioDownloadsHost {
 
 /** Whether `bytes` more would take the origin past the point where the
  *  storage warning turns red — where a recording in progress starts losing
- *  pieces. Unknown figures do not stop anything. Also the selection's "keep
+ *  pieces. Unknown figures do not stop anything, and Chrome's are made up: the
+ *  write refused for real is DeviceFullError's. Also the selection's "keep
  *  on this device" (ui/bulkAudio.tsx), which stops where "download all" does. */
 export async function wouldFillStorage(bytes: number): Promise<boolean> {
   await refreshStorageEstimate();
@@ -107,12 +109,14 @@ export function audioDownloads(host: AudioDownloadsHost) {
   function setMode(m: AudioDownloadMode): void {
     mode.value = m;
     write(host.keys.mode, m);
+    _noRoom = false;
     void runAuto();
   }
 
   function setWifiOnly(only: boolean): void {
     wifiOnly.value = only;
     write(host.keys.wifiOnly, only ? '1' : '0');
+    _noRoom = false;
     void runAuto();
   }
 
@@ -125,6 +129,10 @@ export function audioDownloads(host: AudioDownloadsHost) {
    *  than download a second recording alongside it. */
   let _allRunning = false;
   let _awaitingToken = false;
+  /** This device refused a recording for want of room: the automatic pass would
+   *  only fetch it again, whole, and throw it away. Until the next start, or a
+   *  choice made in the settings. */
+  let _noRoom = false;
 
   async function pendingForAuto(): Promise<{ list: Array<{ id: string; bytes: number }>; freed: number }> {
     const freedIds = host.freedIds();
@@ -152,14 +160,15 @@ export function audioDownloads(host: AudioDownloadsHost) {
         if (mode.value !== 'auto') { status.value = null; return; }
         if (!navigator.onLine) { set('offline'); return; }
         if (wifiOnly.value && !onUnmeteredNetwork()) { set('wifi'); return; }
-        if (await wouldFillStorage(next.bytes)) { set('space'); return; }
+        if (_noRoom || await wouldFillStorage(next.bytes)) { set('space'); return; }
         set(null, next.id);
         try {
           await host.fetch(next.id, false);
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           console.warn(`${host.log} automatic download of a recording failed:`, e);
-          if (/needs_auth|auth_failed/.test(message)) { _awaitingToken = true; set('token'); }
+          if (e instanceof DeviceFullError) { _noRoom = true; set('space'); }
+          else if (/needs_auth|auth_failed/.test(message)) { _awaitingToken = true; set('token'); }
           else set('failed');
           return;
         }
@@ -180,6 +189,7 @@ export function audioDownloads(host: AudioDownloadsHost) {
     onProgress?: (done: number, total: number) => void,
   ): Promise<DownloadAllResult> {
     _allRunning = true;
+    _noRoom = false;
     try {
       const list = await host.driveOnly();
       let ok = 0, failed = 0;
@@ -190,6 +200,7 @@ export function audioDownloads(host: AudioDownloadsHost) {
           else failed++;
         } catch (e) {
           console.warn(`${host.log} download failed for ${r.id}`, e);
+          if (e instanceof DeviceFullError) { _noRoom = true; return { ok, failed, stoppedForSpace: true }; }
           failed++;
         }
         onProgress?.(i + 1, list.length);

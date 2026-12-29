@@ -32,11 +32,13 @@ export async function fileToEntry(file: File): Promise<FileEntry> {
   const mimeType = await resolveMimeType(file);
   const data = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = (e) => {
-      const dataUrl = e.target!.result as string;
-      resolve(dataUrl.split(',')[1] ?? '');
+    reader.onload = () => {
+      // Past half a gigabyte or so a browser has no string that long: it ends
+      // the read with none, or an empty one.
+      const data = typeof reader.result === 'string' ? reader.result.split(',')[1] ?? '' : '';
+      if (data === '' && file.size > 0) reject(new Error('file_too_large')); else resolve(data);
     };
-    reader.onerror = reject;
+    reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
   return { name: file.name, data, mimeType };

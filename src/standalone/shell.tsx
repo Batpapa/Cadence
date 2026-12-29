@@ -3,6 +3,7 @@ import { tIn, type Lang } from '../services/i18nService';
 import { CadenceLogo, ArrowLeftIcon, InstallIcon } from '../components/icons';
 import { WelcomePrefs } from '../components/welcomePrefs';
 import { installAction } from '../components/installOffer';
+import { isNative } from '../native/platform';
 import './shell.css';
 
 // ── The standalone pages' frame (2026-10-26) ─────────────────────────────────
@@ -15,6 +16,17 @@ import './shell.css';
 
 /** The app, from a page one folder down. */
 const APP_URL = new URL('../', location.href).href;
+
+// The Android app's pull-to-refresh, left on by the welcome screen this page
+// was opened from: the gesture lives around the WebView and outlasts the page.
+// Nothing here tells it what is scrolled down (native/appShell.ts), so it would
+// take every pull back up a list for itself. Back needs nothing: Capacitor
+// drops the app's listener with its page and walks the history by itself.
+if (isNative()) {
+  void import('../native/pullToRefresh')
+    .then(m => m.PullToRefresh.setEnabled({ enabled: false }))
+    .catch(() => { /* an app without the plugin: no gesture to turn off */ });
+}
 
 /** `onLanguageChange`: the language picked in the header (WelcomePrefs has
  *  already switched to it), for the page to redraw in it. */

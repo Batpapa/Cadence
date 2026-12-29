@@ -1,7 +1,7 @@
 import { describe, expect, it, afterEach, vi } from 'vitest';
 import {
-  RequestTimeoutError, NetworkFailure, HttpError, isNetworkError, networkTrouble, networkCause,
-  describeFailure, watchdog, timedFetch,
+  RequestTimeoutError, NetworkFailure, HttpError, DriveFullError, isNetworkError, networkTrouble, networkCause,
+  describeFailure, failureCause, watchdog, timedFetch,
 } from './networkRequest';
 import { TuneFetchError, TuneUnavailableError } from './tuneFetchError';
 import { t } from './i18nService';
@@ -63,6 +63,8 @@ describe('the words', () => {
     // Any other HTTP answer in words, never its internal message.
     expect(describeFailure(new HttpError(403, 'upload failed: 403'), own)).toBe(`own: ${t('common.network.cause.httpStatus', { status: 403 })}`);
     expect(describeFailure(new Error('gone'), own)).toBe('own: gone');
+    expect(describeFailure(new DriveFullError(), own)).toBe(t('common.drive.full'));
+    expect(failureCause(new DriveFullError())).toBe(t('common.drive.cause.full'));
     setOnline(false);
     expect(describeFailure(new TypeError('Failed to fetch'), own)).toBe(t('common.network.offline'));
   });

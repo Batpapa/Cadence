@@ -27,6 +27,8 @@ export interface AudioSettingsBinding {
   /** The manual copy's detail, and the way back's explanation: where the
    *  module's own buttons are. */
   texts: { uploadManualDetail: string; downloadHint: string };
+  /** What the choice « on Wi-Fi only » does not hold back, when there is any. */
+  uploadWifiNote?: () => string | null;
 }
 
 /** A block's heading, with its explanation on demand — SettingRow's `?`,
@@ -209,6 +211,9 @@ export function AudioUploadsBlock({ binding }: { binding: AudioSettingsBinding }
           footer={line ? <StatusLine text={line} /> : undefined}
         />
       </div>
+      {auto && audio.uploadOnWifiOnly.value && binding.uploadWifiNote?.() && (
+        <p class="text-xs text-dim leading-relaxed">{binding.uploadWifiNote()}</p>
+      )}
       {/* No "N audios on Drive — X MB" line any more (2026-10-09, the user):
           Settings → Storage already says it. */}
       <BackfillRow audio={audio} />

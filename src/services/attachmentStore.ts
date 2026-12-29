@@ -5,10 +5,16 @@ import {
   condemnDriveFile, condemnedFiles, forgetCondemned,
 } from './attachmentDb';
 import { isQuotaError } from './saveHealth';
+import { appState, mutate } from '../store';
+import { loadUser } from '../db';
+import { snapshotStates, pruneExpiredSnapshots } from './snapshotService';
+import * as drive from './driveService';
 import { afterBootIdle } from '../bootSettled';
 import { signal } from '@preact/signals';
-import { isDriveAuthFailure } from './driveAuthFailure';
-import { NetworkFailure } from './networkErrors';
+import { isDriveAuthFailure, NEEDS_AUTH } from './driveAuthFailure';
+import { NetworkFailure, DriveFullError } from './networkErrors';
+import { isOffline } from './networkRequest';
+import { arrayBufferToBase64 } from './fileTransfer';
 import { attachmentLists, attachmentListOf, asLists, ownerKey, type AttachmentList, type AttachmentOwner } from './attachmentOwners';
 
 // ── Resolving an attachment's bytes ──────────────────────────────────────────
@@ -53,33 +59,6 @@ export function attachmentThresholdBytes(user: { attachmentThresholdKb?: number 
   return (typeof kb === 'number' && kb >= 0 ? kb : DEFAULT_THRESHOLD_KB) * 1024;
 }
 
-/** driveService reads `sessionStorage` at module evaluation, which crashes any
- *  test importing this file in node. Deferred exactly as session/db.ts defers
- *  the same module, and for the same reason. */
-function driveModule(): Promise<typeof import('./driveService')> {
-  return (_drive ??= once(() => import('./driveService'), () => { _drive = null; }));
-}
-
-/** store.ts pulls in driveService transitively, so it is deferred for exactly
- *  the same reason — the pattern session/db.ts documents at length. */
-function storeModule(): Promise<typeof import('../store')> {
-  return (_store ??= once(() => import('../store'), () => { _store = null; }));
-}
-
-/** Each deferred module is asked for once, not on every call — this file makes
- *  them by the thousand in a single pass. Found by the property test
- *  (2026-10-01): under vitest, two `import()`s of one mocked module in flight
- *  at the same moment could resolve the second to the REAL module. In the
- *  browser the import is already in the bundle and this only saves the calls.
- *  A failed import is forgotten rather than kept, so a later call retries. */
-let _drive: Promise<typeof import('./driveService')> | null = null;
-let _store: Promise<typeof import('../store')> | null = null;
-let _snapshots: Promise<typeof import('./snapshotService')> | null = null;
-let _db: Promise<typeof import('../db')> | null = null;
-function once<T>(load: () => Promise<T>, forget: () => void): Promise<T> {
-  return load().catch((e: unknown) => { forget(); throw e; });
-}
-
 /** Size half of the rule, on its own so it can be reasoned about and tested
  *  without a browser, a user account or a network.
  *
@@ -94,7 +73,7 @@ export function isAboveThreshold(bytes: number, user: { attachmentThresholdKb?: 
 }
 
 async function driveConnected(): Promise<boolean> {
-  try { return (await driveModule()).isDriveConnected(); }
+  try { return drive.isDriveConnected(); }
   catch { return false; }
 }
 
@@ -253,7 +232,6 @@ export async function externaliseIncoming(
  *  removed in the meantime is left alone. Between the two writes the new file
  *  sits inline, which is where it always sat before this existed. */
 export async function mutateWithRule(recipe: (s: AppState) => void): Promise<void> {
-  const { appState, mutate } = await storeModule();
   let before: AppState | undefined;
   let after: AppState | undefined;
   await mutate(s => { before = appState.value; recipe(s); after = s; });
@@ -265,9 +243,7 @@ export async function mutateWithRule(recipe: (s: AppState) => void): Promise<voi
     return ids;
   };
   const still = externalIds(after);
-  for (const { att } of externalAttachments(before)) {
-    if (!still.has(att.external.id)) void condemnAttachmentFile(att);
-  }
+  void condemnFiles(externalAttachments(before).map(x => x.att).filter(att => !still.has(att.external.id)));
 
   const belongsOut = await attachmentRule(after);
   const changes: PlannedChange[] = [];
@@ -303,7 +279,7 @@ export async function mutateWithRule(recipe: (s: AppState) => void): Promise<voi
       filed.push(ch);
     }
   });
-  for (const ch of filed) uploadAttachmentSoon(ch.att);
+  uploadAttachmentsSoon(filed.map(ch => ch.att));
 }
 
 /** Why an attachment's bytes could not be produced. Three distinct situations,
@@ -359,7 +335,7 @@ export async function attachmentBlob(
 
   let fetched: Blob | null;
   try {
-    fetched = await (await driveModule()).downloadCompanionFile(external.driveFileId, interactive, onProgress);
+    fetched = await drive.downloadCompanionFile(external.driveFileId, interactive, onProgress);
   } catch (e) {
     console.warn('[attachments] could not fetch ' + f.name + ' from Drive', e);
     throw missing('offline', e);
@@ -395,19 +371,7 @@ export async function attachmentBlob(
 export async function hydratedEntry(f: ResolvableFile, interactive = false): Promise<FileEntry> {
   if (!f.external) return f;
   const blob = await attachmentBlob(f, interactive);
-  return { name: f.name, mimeType: f.mimeType, data: await blobToBase64(blob) };
-}
-
-/** Chunked: `String.fromCharCode(...bytes)` on a multi-megabyte file blows the
- *  argument limit — the same trap utils' arrayBufferToBase64 documents. */
-async function blobToBase64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
+  return { name: f.name, mimeType: f.mimeType, data: arrayBufferToBase64(await blob.arrayBuffer()) };
 }
 
 /** Stores edited content for an externalised attachment, under a **new id**.
@@ -629,7 +593,6 @@ type BacklogOutcome = 'sent' | 'failed' | 'needsToken';
  *  went; left out, the previous answer stands while anything is waiting. */
 export async function refreshAttachmentBacklog(outcome?: BacklogOutcome): Promise<void> {
   try {
-    const { appState } = await storeModule();
     const { ids, bytes } = await pendingAttachmentUploads(appState.value);
     const before = attachmentBacklog.value;
     const waiting = ids.length > 0;
@@ -655,9 +618,6 @@ export async function pendingAttachmentUploads(user: AppState): Promise<{ ids: s
   return { ids, bytes };
 }
 
-/** Uploads one attachment's bytes and writes the resulting file id into the
- *  state, found by `external.id` rather than by position: the list may have
- *  been reordered, and the card renamed, while this was in flight. */
 /** Ids being uploaded right now.
  *
  *  `driveFileId` is only written when the upload RETURNS, so it cannot keep two
@@ -674,60 +634,149 @@ export async function pendingAttachmentUploads(user: AppState): Promise<{ ids: s
  *  for these same bytes is adopted instead of uploading them again. */
 const _uploading = new Set<string>();
 
+/** How many files go up at once. A whole library converted, or a package of
+ *  a thousand files imported, used to send them all together: Drive limits the
+ *  rate, and the last ones ran out of time in the browser's own queue. */
+const UPLOADS_AT_ONCE = 3;
+let _sending = 0;
+const _queue: Array<() => void> = [];
+
+/** Runs `send` once fewer than UPLOADS_AT_ONCE others are at it. */
+async function inTurn<T>(send: () => Promise<T>): Promise<T> {
+  // A place given up goes straight to the next in line, never back to zero.
+  if (_sending >= UPLOADS_AT_ONCE) await new Promise<void>(resolve => { _queue.push(resolve); });
+  else _sending++;
+  try { return await send(); }
+  finally {
+    const next = _queue.shift();
+    if (next) next(); else if (--_sending === 0) { _folders.clear(); _saved = null; }
+  }
+}
+
+/** The folder they go to, asked for once per run of uploads rather than per
+ *  file — by whether a token window may open, which one asker answers for all.
+ *  Asked again after a failure: it may have been deleted meanwhile. */
+const _folders = new Map<boolean, Promise<string>>();
+
+function attachmentsFolder(interactive: boolean): Promise<string> {
+  let folder = _folders.get(interactive);
+  if (!folder) { folder = drive.companionPathId([ATTACHMENTS_DIR], interactive); _folders.set(interactive, folder); }
+  return folder;
+}
+
+/** What was sent and is not in the state yet, written there together: each
+ *  write is the whole library, cloned, saved and redrawn. */
+interface SentGroup { files: Map<string, string>; write: () => void; written: Promise<void> }
+let _group: SentGroup | null = null;
+const GROUP_MAX = 10;
+/** A page killed before the write sends those files again: not for long. */
+const GROUP_WAIT_MS = 3_000;
+
+/** Records `driveFileId` in the state; resolves once it is there. At once when
+ *  nothing else is on its way, else with the next ones. */
+function fileInState(externalId: string, driveFileId: string): Promise<void> {
+  const group = _group ??= newGroup();
+  group.files.set(externalId, driveFileId);
+  if (_sending === 0 || group.files.size >= GROUP_MAX) group.write();
+  return group.written;
+}
+
+function newGroup(): SentGroup {
+  const files = new Map<string, string>();
+  let done!: (written: Promise<void>) => void;
+  const written = new Promise<void>(resolve => { done = resolve; });
+  const write = () => {
+    if (_group !== group) return;   // already being written
+    _group = null;
+    clearTimeout(timer);
+    done((async () => {
+      const filed = new Set<string>();
+      await mutate(s => {
+        for (const { attachments } of attachmentLists(s)) {
+          for (const att of attachments) {
+            const id = att.type === 'file' && att.external ? files.get(att.external.id) : undefined;
+            if (!id || att.type !== 'file' || !att.external) continue;
+            att.external.driveFileId = id;
+            filed.add(att.external.id);
+          }
+        }
+      });
+      // Deleted, or edited, while it was on its way: the file just made names
+      // nothing, and nothing else will ever know its id.
+      const unnamed = [...files].filter(([id]) => !filed.has(id));
+      for (const [id, driveFileId] of unnamed) {
+        try { await condemnDriveFile(driveFileId, id, _replacedMeanwhile.get(id)); }
+        catch (e) { console.warn('[attachments] could not record a file deletion', e); }
+      }
+      for (const id of files.keys()) _replacedMeanwhile.delete(id);
+      void refreshAttachmentBacklog();
+    })());
+  };
+  const timer = setTimeout(write, GROUP_WAIT_MS);
+  const group: SentGroup = { files, write, written };
+  return group;
+}
+
+/** What several files sent as one share: whether Google's window may still
+ *  open, and whether it was declined — read as each one's turn comes. */
+interface Pass { interactive: boolean; refused: boolean }
+
+/** Uploads one attachment's bytes and writes the resulting file id into the
+ *  state, found by `external.id` rather than by position: the list may have
+ *  been reordered, and the card renamed, while this was in flight. */
 export async function uploadAttachment(externalId: string, interactive = false): Promise<void> {
+  return uploadWithin({ interactive, refused: false }, externalId);
+}
+
+async function uploadWithin(pass: Pass, externalId: string): Promise<void> {
   if (_uploading.has(externalId)) return;
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-  if (!locks) return uploadAttachmentHere(externalId, interactive);
+  if (!locks) return uploadAttachmentHere(externalId, pass);
   // ifAvailable: another tab is sending it this very moment, so leave it be —
   // this tab's next pass adopts the result from the saved state.
   await locks.request('cadence-upload-' + externalId, { ifAvailable: true }, async lock => {
-    if (lock) await uploadAttachmentHere(externalId, interactive);
+    if (lock) await uploadAttachmentHere(externalId, pass);
   });
 }
 
-/** The Drive id another tab already recorded for these bytes, if any. */
+/** The Drive id another tab already recorded for these bytes, if any. The
+ *  whole library is read for it: once per run of uploads, since no other
+ *  window has this user meanwhile (userWindow.ts). */
 async function uploadedElsewhere(userId: string, externalId: string): Promise<string | undefined> {
-  try {
-    const saved = await (await (_db ??= once(() => import('../db'), () => { _db = null; }))).loadUser(userId);
-    return saved ? externalAttachments(saved).find(x => x.att.external.id === externalId)?.att.external.driveFileId : undefined;
-  } catch { return undefined; }
-}
-
-async function uploadAttachmentHere(externalId: string, interactive: boolean): Promise<void> {
-  if (_uploading.has(externalId)) return;
-  const { appState, mutate } = await storeModule();
-  const found = externalAttachments(appState.value).find(x => x.att.external.id === externalId);
-  if (!found || found.att.external.driveFileId) return;
-  const adopted = await uploadedElsewhere(appState.value.id, externalId);
-  if (adopted) {
-    await mutate(s => {
-      for (const { attachments } of attachmentLists(s)) {
-        for (const att of attachments) {
-          if (att.type === 'file' && att.external?.id === externalId) att.external.driveFileId = adopted;
-        }
+  _saved ??= (async () => {
+    const ids = new Map<string, string>();
+    try {
+      const saved = await loadUser(userId);
+      for (const { att } of saved ? externalAttachments(saved) : []) {
+        if (att.external.driveFileId) ids.set(att.external.id, att.external.driveFileId);
       }
-    });
-    return;
-  }
-  const blob = await getAttachmentBlob(externalId);
-  if (!blob) return;
+    } catch { /* sent again then */ }
+    return ids;
+  })();
+  return (await _saved).get(externalId);
+}
+let _saved: Promise<Map<string, string>> | null = null;
 
+async function uploadAttachmentHere(externalId: string, pass: Pass): Promise<void> {
+  if (_uploading.has(externalId)) return;
   _uploading.add(externalId);
   try {
-    const drive = await driveModule();
-    const folder = await drive.companionPathId([ATTACHMENTS_DIR], interactive);
-    // Named after the file, so the Drive folder reads like a folder of files
-    // rather than a wall of uuids. Nothing depends on the name — `driveFileId`
-    // is the link — so two attachments may share one and it costs nothing.
-    const driveFileId = await drive.uploadCompanionFileInto(folder, found.att.name, blob, interactive);
-
-    await mutate(s => {
-      for (const { attachments } of attachmentLists(s)) {
-        for (const att of attachments) {
-          if (att.type === 'file' && att.external?.id === externalId) att.external.driveFileId = driveFileId;
-        }
+    const driveFileId = await inTurn(async () => {
+      if (pass.refused) throw new Error(NEEDS_AUTH);
+      try { return await sendAttachment(externalId, pass.interactive); }
+      catch (e) {
+        // Declined once is declined for the lot: asking again per file would
+        // bring Google's window back for each (the consent screen, on Android).
+        if (isDriveAuthFailure(e)) pass.refused = true;
+        // A click has had its answer: the others as big are not sent just to
+        // be refused in their turn (driveService's _filesFull).
+        if (e instanceof DriveFullError) pass.interactive = false;
+        throw e;
       }
     });
+    // Held as being uploaded until the state says it is sent.
+    if (driveFileId) await fileInState(externalId, driveFileId);
+    else return;
   } finally {
     _uploading.delete(externalId);
   }
@@ -735,37 +784,68 @@ async function uploadAttachmentHere(externalId: string, interactive: boolean): P
   void purgeCondemnedFiles();
 }
 
+/** Sends the bytes and returns their Drive id — the one another window already
+ *  got for them, if any. Null when there is nothing to send. */
+async function sendAttachment(externalId: string, interactive: boolean): Promise<string | null> {
+  const found = externalAttachments(appState.value).find(x => x.att.external.id === externalId);
+  if (!found || found.att.external.driveFileId) return null;
+  const adopted = await uploadedElsewhere(appState.value.id, externalId);
+  if (adopted) return adopted;
+  const blob = await getAttachmentBlob(externalId);
+  if (!blob) return null;
+
+  try {
+    // Named after the file, so the Drive folder reads like a folder of files
+    // rather than a wall of uuids. Nothing depends on the name — `driveFileId`
+    // is the link — so two attachments may share one and it costs nothing.
+    return await drive.uploadCompanionFileInto(await attachmentsFolder(interactive), found.att.name, blob, interactive);
+  } catch (e) {
+    _folders.clear();
+    throw e;
+  }
+}
+
 /** Sends whatever is waiting. Not interactive when it runs on its own;
  *  `interactive` for a click that asked (the cloud, Settings' « Envoyer »),
  *  which may then raise a token window. `error`: the last failure, for that
  *  click to say why. */
 export async function uploadPendingAttachments(interactive = false): Promise<{ ok: number; failed: number; error?: unknown }> {
-  const { appState } = await storeModule();
   const { ids } = await pendingAttachmentUploads(appState.value);
-  let ok = 0, failed = 0, waitingForToken = 0;
+  const { ok, failed, error, outcome } = await sendAll(ids, interactive);
+  void refreshAttachmentBacklog(outcome);
+  return failed > 0 ? { ok, failed, error } : { ok, failed };
+}
+
+/** Sends these, and says how it went as a whole. */
+async function sendAll(ids: string[], interactive: boolean): Promise<{ ok: number; failed: number; error?: unknown; outcome?: BacklogOutcome }> {
+  let ok = 0, failed = 0;
   let error: unknown;
-  for (const id of ids) {
-    try { await uploadAttachment(id, interactive); ok++; }
+  const pass: Pass = { interactive, refused: false };
+  const send = async (id: string) => {
+    if (pass.refused) return;
+    try { await uploadWithin(pass, id); ok++; }
     catch (e) {
-      failed++; console.warn('[attachments] upload of ' + id + ' failed', e);
+      console.warn('[attachments] upload of ' + id + ' failed', e);
+      if (!isDriveAuthFailure(e)) failed++;
       // A real failure outranks a declined window as the reason to give: a
       // later closed window must not silence an earlier network failure.
       if (error === undefined || isDriveAuthFailure(error)) error = e;
-      if (isDriveAuthFailure(e)) {
-        // Declined once is declined for the lot: asking again per file would
-        // bring Google's window back for each (the consent screen, on Android).
-        waitingForToken += ids.length - ok - failed + 1;
-        failed = ids.length - ok;
-        break;
-      }
     }
-  }
+  };
+  // The first one alone when a window may open: its answer is for them all.
+  let next = 0;
+  if (interactive && ids.length > 0) await send(ids[next++]!);
+  // As many in hand as one write of the state takes (fileInState), and those
+  // on their way meanwhile: the run never stops for a write.
+  const lane = async () => { while (next < ids.length) await send(ids[next++]!); };
+  await Promise.all(Array.from({ length: GROUP_MAX + UPLOADS_AT_ONCE }, lane));
+  const waitingForToken = ids.length - ok - failed;
   // A real failure first; else stopped for want of a token (red as well, but
   // said as waiting for a click, not as a failure).
-  void refreshAttachmentBacklog(ids.length === 0 ? undefined
-    : failed > waitingForToken ? 'failed' : waitingForToken > 0 ? 'needsToken' : 'sent');
-  return failed > 0 ? { ok, failed, error } : { ok, failed };
+  const outcome = ids.length === 0 ? undefined : failed > 0 ? 'failed' : waitingForToken > 0 ? 'needsToken' : 'sent';
+  return { ok, failed: failed + waitingForToken, error, outcome };
 }
+
 
 // ── Applying the rule to a library that already exists ──────────────────────
 // The rule decides where a file being attached NOW belongs. It is never
@@ -852,7 +932,6 @@ function stillTheOneRead(att: Attachment | undefined, ch: PlannedChange): att is
  *  Interactive: this runs off a button, so fetching bytes back from Drive may
  *  legitimately raise a token window. */
 export async function applyConversion(): Promise<{ out: number; back: number; failed: number; full: boolean }> {
-  const { appState, mutate } = await storeModule();
   const user = appState.value;
   const belongsOut = await attachmentRule(user);
 
@@ -937,10 +1016,8 @@ export async function applyConversion(): Promise<{ out: number; back: number; fa
   // Only for what was applied: a change dropped because the attachment moved
   // on leaves nothing to condemn, and nothing to upload — its freshly written
   // local bytes are unreferenced, and the local sweep collects them.
-  for (const ch of applied) {
-    if (ch.external) uploadAttachmentSoon(ch.att);
-    else void condemnAttachmentFile(ch.att);
-  }
+  uploadAttachmentsSoon(applied.filter(ch => ch.external).map(ch => ch.att));
+  void condemnFiles(applied.filter(ch => !ch.external).map(ch => ch.att));
 
   return {
     out: applied.filter(c => c.external).length,
@@ -982,16 +1059,72 @@ export async function freeableAttachments(user: AppState): Promise<{ ids: string
   return { ids, bytes };
 }
 
-/** Frees them. Undone by opening the attachment, which downloads it again. */
-export async function freeUploadedAttachments(user: AppState): Promise<{ count: number; bytes: number }> {
+/** Frees them — those whose copy Drive confirms now; the others stay here and
+ *  are counted in `kept`. Undone by opening the attachment, which downloads it
+ *  again. From a click: a sign-in window may open. */
+export async function freeUploadedAttachments(user: AppState): Promise<{ count: number; bytes: number; kept: number }> {
   const { ids } = await freeableAttachments(user);
   const sizes = new Map(externalAttachments(user).map(x => [x.att.external.id, x.att.external.bytes]));
-  let count = 0, bytes = 0;
+  const proven = await copiesOnDrive(user, ids);
+  let count = 0, bytes = 0, kept = 0;
   for (const id of ids) {
+    if (!proven.has(id)) { kept++; continue; }
     try { await deleteAttachmentBlob(id); count++; bytes += sizes.get(id) ?? 0; }
     catch (e) { console.warn('[attachments] could not free ' + id, e); }
   }
-  return { count, bytes };
+  return { count, bytes, kept };
+}
+
+/** Which of `ids` Drive really holds, asked of it before this device's copy is
+ *  deleted on the strength of that — as the recordings' verifyCopies
+ *  (session/companionAudio.ts). A `driveFileId` only remembers an upload: the
+ *  user may have emptied their Drive since, or connected another account, and
+ *  the copy freed here was then the last one Cadence could read.
+ *
+ *  One listing of the folder; a file missing from it is asked for by its id,
+ *  since the user may have moved it. Gone for certain, its id is dropped: the
+ *  bytes are here, and the backlog sends them again. Anything short of an
+ *  answer proves nothing and changes nothing. */
+async function copiesOnDrive(user: AppState, ids: string[]): Promise<Set<string>> {
+  const proven = new Set<string>();
+  if (ids.length === 0) return proven;
+  if (!drive.isDriveConnected() || isOffline()) return proven;
+  const driveIds = new Map(externalAttachments(user).map(x => [x.att.external.id, x.att.external.driveFileId]));
+  const listed = new Map<string, number>();
+  try {
+    const folder = await drive.findCompanionPath([ATTACHMENTS_DIR], true);
+    for (const f of folder ? await drive.listCompanionChildren(folder, true) : []) listed.set(f.id, Number(f.size));
+  } catch (e) {
+    console.warn('[attachments] could not check the copies on Drive', e);
+    return proven;
+  }
+  const gone = new Map<string, string>();
+  await Promise.all(ids.map(id => inTurn(async () => {
+    const driveFileId = driveIds.get(id);
+    if (!driveFileId) return;
+    try {
+      const there = listed.get(driveFileId) ?? await drive.companionFileSize(driveFileId, false);
+      if (there === 'gone') gone.set(id, driveFileId);
+      else if (there >= ((await getAttachmentBlob(id))?.size ?? 0)) proven.add(id);
+    } catch (e) { console.warn('[attachments] could not check ' + id + ' on Drive', e); }
+  })));
+  if (gone.size > 0) await sendAnew(gone).catch((e: unknown) => { console.warn('[attachments] could not queue the missing files', e); });
+  return proven;
+}
+
+/** Drive no longer has these files, whose bytes are here: back in the backlog,
+ *  which sends them under a new id. By external id, with the dead one. */
+async function sendAnew(gone: Map<string, string>): Promise<void> {
+  _pendingHint = true;
+  await mutate(s => {
+    for (const { attachments } of attachmentLists(s)) {
+      for (const a of attachments) {
+        if (a.type === 'file' && a.external?.driveFileId && gone.get(a.external.id) === a.external.driveFileId) delete a.external.driveFileId;
+      }
+    }
+  });
+  _saved = null;   // what was read before still names the dead ids
+  void uploadPendingAttachments();
 }
 
 // ── Deleting, and the one journal this design needs ─────────────────────────
@@ -1003,11 +1136,25 @@ export async function freeUploadedAttachments(user: AppState): Promise<{ count: 
  *  there is now pointless. Trying first and recording only on failure would
  *  lose exactly the cases that matter. */
 export async function condemnAttachmentFile(att: Attachment | ResolvableFile, replacedBy?: string): Promise<void> {
-  const external = 'external' in att ? att.external : undefined;
-  if (!external?.driveFileId) return;
-  try { await condemnDriveFile(external.driveFileId, external.id, replacedBy); }
-  catch (e) { console.warn('[attachments] could not record a file deletion', e); }
-  void purgeCondemnedFiles();
+  await condemnFiles([att], replacedBy);
+}
+
+/** The version that replaced a file still on its way to Drive: its copy there
+ *  goes once this one is up, like any other edit's (newGroup). */
+const _replacedMeanwhile = new Map<string, string>();
+
+/** Several at once: all recorded first, for a single purge to take. */
+async function condemnFiles(atts: Array<Attachment | ResolvableFile>, replacedBy?: string): Promise<void> {
+  let any = false;
+  for (const att of atts) {
+    const external = 'external' in att ? att.external : undefined;
+    if (external && !external.driveFileId && replacedBy && _uploading.has(external.id)) _replacedMeanwhile.set(external.id, replacedBy);
+    if (!external?.driveFileId) continue;
+    any = true;
+    try { await condemnDriveFile(external.driveFileId, external.id, replacedBy); }
+    catch (e) { console.warn('[attachments] could not record a file deletion', e); }
+  }
+  if (any) void purgeCondemnedFiles();
 }
 
 /** Deletes what is waiting to be deleted — on a schedule of its own, whenever
@@ -1029,18 +1176,39 @@ export async function condemnAttachmentFile(att: Attachment | ResolvableFile, re
  *
  *  Returns how many files are still waiting on DRIVE — the ones a snapshot
  *  holds are not: counted as pending, they would keep the token renewal asking
- *  for a token on every tap, for a month, to do nothing. */
-export async function purgeCondemnedFiles(): Promise<number> {
+ *  for a token on every tap, for a month, to do nothing.
+ *
+ *  One at a time: each reads every snapshot (five whole libraries at most) and
+ *  settles on its own list of files, so fifty deletions sent 1 275 requests
+ *  for fifty files. Asked for during another, it goes over the list once more
+ *  at its end. */
+export function purgeCondemnedFiles(): Promise<number> {
+  if (_purge) { _purgeAgain = true; return _purge; }
+  _purge = (async () => {
+    try {
+      let left: number;
+      do { _purgeAgain = false; left = await purgeOnce(); } while (_purgeAgain);
+      return left;
+    } finally { _purge = null; }
+  })();
+  return _purge;
+}
+
+let _purge: Promise<number> | null = null;
+let _purgeAgain = false;
+
+async function purgeOnce(): Promise<number> {
   let rows;
   try { rows = await condemnedFiles(); } catch { return 0; }
   if (!rows.length) return 0;
 
-  const { appState } = await storeModule();
-  const live = new Set(
-    externalAttachments(appState.value)
+  const named = (state: AppState) => new Set(
+    externalAttachments(state)
       .map(x => x.att.external.driveFileId)
       .filter((id): id is string => !!id),
   );
+  let seen = appState.value;
+  let live = named(seen);
   let held: SnapshotReferences;
   try { held = await snapshotReferences(appState.value.id); }
   catch (e) {
@@ -1067,11 +1235,14 @@ export async function purgeCondemnedFiles(): Promise<number> {
     due.push(row);
   }
   if (!due.length) return 0;
-  const drive = await driveModule();
   if (!drive.isDriveConnected() || !drive.hasDriveToken()) return due.length;
 
   let left = 0;
   for (const row of due) {
+    // Asked again when the library has changed since: a copy taken from Drive
+    // during a long purge brings back what is still on the list.
+    if (appState.value !== seen) { seen = appState.value; live = named(seen); }
+    if (live.has(row.driveFileId)) { await forgetCondemned(row.driveFileId); continue; }
     // To the user's Drive trash, never deleted outright (2026-10-01). The
     // snapshots that hold a file back above are THIS device's: another
     // device's snapshot may still name it, and nothing here can know. Trashed,
@@ -1097,11 +1268,10 @@ interface SnapshotReferences {
 /** Every external attachment `userId`'s snapshots name, by both of its ids.
  *  Throws when the snapshots cannot be read; the callers then delete nothing. */
 async function snapshotReferences(userId: string): Promise<SnapshotReferences> {
-  const { snapshotStates } = await (_snapshots ??= once(() => import('./snapshotService'), () => { _snapshots = null; }));
   const ids = new Set<string>();
   const driveFileIds = new Set<string>();
   const withoutDriveId = new Set<string>();
-  for (const state of await snapshotStates(userId)) {
+  for await (const state of snapshotStates(userId)) {
     for (const { att } of externalAttachments(state)) {
       ids.add(att.external.id);
       if (att.external.driveFileId) driveFileIds.add(att.external.driveFileId);
@@ -1122,7 +1292,6 @@ async function snapshotReferences(userId: string): Promise<SnapshotReferences> {
  *  restoring one that names an id this swept away would hand back a card whose
  *  attachment is dead — and the snapshots are the app's only safety net. */
 export async function sweepLocalAttachments(): Promise<number> {
-  const { appState } = await storeModule();
   const referenced = new Set(externalAttachments(appState.value).map(x => x.att.external.id));
   try {
     // The strict reader, since 2026-09-29. The catch below never fired before:
@@ -1171,21 +1340,19 @@ export function initAttachmentSync(): void {
   if (!_wired) {
     _wired = true;
     void afterBootIdle().then(() => refreshAttachmentBacklog());
-    void driveModule().then(drive => {
-      drive.registerDrivePendingWork({
-        pending: () => _pendingHint,
-        resume: () => { void runPendingAttachmentWork(); },
-      });
-      // Until 2026-10-01 the backlog only moved at the next launch or the next
-      // token renewal: a file attached or edited offline sat on this device
-      // alone, however soon the network came back. Both passes are
-      // non-interactive, so without a token they simply wait as before.
-      const resume = () => {
-        if (_pendingHint && drive.isDriveConnected() && drive.hasDriveToken()) void runPendingAttachmentWork();
-      };
-      window.addEventListener('online', resume);
-      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') resume(); });
+    drive.registerDrivePendingWork({
+      pending: () => _pendingHint,
+      resume: () => { void runPendingAttachmentWork(); },
     });
+    // Until 2026-10-01 the backlog only moved at the next launch or the next
+    // token renewal: a file attached or edited offline sat on this device
+    // alone, however soon the network came back. Both passes are
+    // non-interactive, so without a token they simply wait as before.
+    const resume = () => {
+      if (_pendingHint && drive.isDriveConnected() && drive.hasDriveToken()) void runPendingAttachmentWork();
+    };
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') resume(); });
   }
   void afterBootIdle().then(() => expireSnapshotsThenCollect(true));
   // Not only at boot: a tab or an installed app can stay open for weeks, and
@@ -1207,8 +1374,6 @@ let _expiryTimer: ReturnType<typeof setInterval> | null = null;
  *  that they could act on, and the sweep reads every snapshot. */
 async function expireSnapshotsThenCollect(always: boolean): Promise<void> {
   try {
-    const { appState } = await storeModule();
-    const { pruneExpiredSnapshots } = await import('./snapshotService');
     const expired = await pruneExpiredSnapshots(appState.value.id);
     if (!always && expired === 0) return;
     void runPendingAttachmentWork();
@@ -1222,7 +1387,6 @@ async function runPendingAttachmentWork(): Promise<void> {
   try {
     const { failed } = await uploadPendingAttachments();
     const waiting = await purgeCondemnedFiles();
-    const { appState } = await storeModule();
     const { ids } = await pendingAttachmentUploads(appState.value);
     _pendingHint = failed > 0 || ids.length > 0 || waiting > 0;
   } catch {
@@ -1230,8 +1394,11 @@ async function runPendingAttachmentWork(): Promise<void> {
   }
 }
 
-/** After a conflict settled in THIS device's favour: brings back to Drive the
- *  files that decision resurrected.
+/** After a conflict: brings back to Drive the files that the decision
+ *  resurrected, whichever side it kept. This device's own deletion goes to the
+ *  trash at once, before it is synced: Drive's copy chosen, the attachment was
+ *  back in the library and its file still in the trash, readable for the
+ *  thirty days Google keeps it (2026-12-28).
  *
  *  The case (measured 2026-10-01 against the real Drive): device A removes an
  *  attachment, which condemns and deletes its Drive file; device B, still on
@@ -1239,7 +1406,7 @@ async function runPendingAttachmentWork(): Promise<void> {
  *  in the library, pointing at a Drive file that no longer exists — B can open
  *  it from its local copy, every other device reads "missing from Drive".
  *
- *  Only the attachments the discarded Drive state no longer had are looked at:
+ *  Only the attachments the discarded state no longer had are looked at:
  *  those are the ones another device can have deleted, and asking Drive about
  *  every file of the library after every conflict would be a request per
  *  attachment for nothing. One that is gone is first taken back out of the
@@ -1249,12 +1416,10 @@ async function runPendingAttachmentWork(): Promise<void> {
  *  not here either: cannot be helped.
  *  Drive unreachable: nothing is concluded, nothing is touched. */
 export async function reuploadResurrected(discarded: AppState): Promise<number> {
-  const { appState, mutate } = await storeModule();
   const there = new Set(externalAttachments(discarded).map(x => x.att.external.id));
   const candidates = externalAttachments(appState.value)
     .filter(x => x.att.external.driveFileId && !there.has(x.att.external.id));
   if (candidates.length === 0) return 0;
-  const drive = await driveModule();
   const held = new Set(await heldAttachmentIds());
   const resend = new Set<string>();
   let untrashed = 0;
@@ -1274,6 +1439,7 @@ export async function reuploadResurrected(discarded: AppState): Promise<number> 
       }
     }
   });
+  _saved = null;   // what was read before still names the dead ids
   for (const id of resend) {
     try { await uploadAttachment(id, false); }
     catch (e) { _pendingHint = true; console.warn('[attachments] re-upload of ' + id + ' left in the backlog', e); }
@@ -1285,16 +1451,19 @@ export async function reuploadResurrected(discarded: AppState): Promise<number> 
  *  runs off the back of an attachment being added, not of a button that asked
  *  for Drive. A failure just leaves it in the backlog. */
 export function uploadAttachmentSoon(att: Attachment): void {
-  if (att.type !== 'file' || !att.external || att.external.driveFileId) return;
-  const id = att.external.id;
-  void uploadAttachment(id, false)
-    .then(() => refreshAttachmentBacklog())
-    .catch((e: unknown) => {
-      _pendingHint = true;
-      console.warn('[attachments] background upload failed, left in the backlog', e);
-      // No token: it waits for a click (red, said as such); else a failure.
-      void refreshAttachmentBacklog(isDriveAuthFailure(e) ? 'needsToken' : 'failed');
-    });
+  uploadAttachmentsSoon([att]);
+}
+
+/** The same for several: one run of uploads, counted as one. */
+function uploadAttachmentsSoon(atts: Attachment[]): void {
+  const ids = atts.flatMap(a => a.type === 'file' && a.external && !a.external.driveFileId ? [a.external.id] : []);
+  if (ids.length === 0) return;
+  void sendAll(ids, false).then(({ failed, outcome }) => {
+    if (failed > 0) _pendingHint = true;
+    // No token: it waits for a click (red, said as such); else a failure. When
+    // all went, what was said of the others still waiting stands.
+    void refreshAttachmentBacklog(failed > 0 ? outcome : undefined);
+  });
   // Counted at once: the file waits from the moment it is attached.
   void refreshAttachmentBacklog();
 }
@@ -1306,7 +1475,7 @@ export function uploadAttachmentSoon(att: Attachment): void {
  *  Nothing local is dropped here either — the sweep owns that, because it is
  *  the only thing that counts a snapshot as a reference. */
 export async function condemnCardAttachments(cards: Iterable<Card | AttachmentList>): Promise<void> {
-  for (const { att } of externalFilesIn(asLists(cards))) await condemnAttachmentFile(att);
+  await condemnFiles(externalFilesIn(asLists(cards)).map(x => x.att));
 }
 
 // There is deliberately no "forget this attachment's bytes" any more. It

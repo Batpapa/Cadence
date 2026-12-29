@@ -14,6 +14,9 @@ const { log, state } = vi.hoisted(() => ({
     chunks: [] as Blob[],
     windows: undefined as unknown[] | undefined,
     repaired: null as Blob | null,
+    lengthMs: null as number | null,
+    patchedMs: 0,
+    finished: null as unknown as { duration: number },
     repairCalls: [] as Array<{ size: number; durationMs: number }>,
     saved: [] as Blob[],
   },
@@ -25,7 +28,9 @@ vi.mock('./db', () => ({
   collectChunkCopies: async () => { log.push('copies'); return state.chunks; },
   clearChunks: async () => { log.push('clear'); },
   saveSessionAudio: async (_id: string, blob: Blob) => { log.push('saveAudio'); state.saved.push(blob); },
-  saveSessionMeta: async () => { log.push('saveMeta'); },
+  saveFinishedMeta: async (s: { duration: number }) => { state.finished = s; log.push('saveMeta'); },
+  finishedSessionMeta: async () => undefined,
+  deleteDraft: async () => {},
   loadSessionAudio: async () => undefined,
   loadSessionWindows: async () => state.windows,
   deleteSessionWindows: async () => {},
@@ -37,9 +42,10 @@ vi.mock('./audio/webmGapRepair', () => ({
     state.repairCalls.push({ size: whole.size, durationMs });
     return state.repaired;
   },
+  recordedMs: async () => state.lengthMs,
 }));
 vi.mock('./audio/webmDuration', () => ({
-  patchWebmDuration: async (parts: Blob[], type: string) => { log.push('patch'); return new Blob(['patched', ...parts], { type }); },
+  patchWebmDuration: async (parts: Blob[], type: string, ms: number) => { state.patchedMs = ms; log.push('patch'); return new Blob(['patched', ...parts], { type }); },
 }));
 
 function draft(over: Partial<Analysis> = {}): Analysis {
@@ -56,6 +62,7 @@ beforeEach(() => {
   state.chunks = [new Blob([new Uint8Array(3)]), new Blob([new Uint8Array(4)])];
   state.windows = [win(5_000), win(612_000), win(10_000)];
   state.repaired = null;
+  state.lengthMs = null;
   state.repairCalls.length = 0;
   state.saved.length = 0;
 });
@@ -115,5 +122,22 @@ describe('finalizeOrphan — holes repaired', () => {
     expect(log).not.toContain('repair');
     expect(state.saved).toHaveLength(0);
     expect(log).toContain('clear');
+  });
+});
+
+// A page often hidden flushes many short chunks: counted at 5 s each, the
+// recording was announced minutes too long (2026-12-29).
+describe('the length of a recovered recording', () => {
+  it('is what its file says, however many chunks it came in', async () => {
+    state.chunks = Array.from({ length: 200 }, () => new Blob(['x']));
+    state.lengthMs = 640_000;
+    await recover(draft());
+    expect(state.patchedMs).toBe(640_000);
+    expect(state.finished.duration).toBe(640);
+  });
+
+  it('is estimated when the file does not say', async () => {
+    await recover(draft());
+    expect(state.patchedMs).toBe(600_000);
   });
 });

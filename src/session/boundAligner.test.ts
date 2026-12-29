@@ -25,7 +25,7 @@ vi.mock('./scoreFollowClient', () => ({
   FollowWorker: class { take() { return null; } dispose() { /* nothing to stop */ } },
 }));
 vi.mock('./recognition/indexStore', () => ({ getSettingAbcMeta: async () => null }));
-vi.mock('../components/syncedScore', () => ({ scoreContour: async () => [], bareScore: (s: string) => s, meterOf: () => '4/4' }));
+vi.mock('./drawnScore', () => ({ scoreContour: async () => [], bareScore: (s: string) => s, meterOf: () => '4/4' }));
 
 const job = (settingId: string, start: number): AlignJob => ({ key: `${settingId}|${start}`, start, end: start + 50, settingId, meter: '4/4' });
 const audioOf = (size: number) => new Blob([new Uint8Array(size)]);

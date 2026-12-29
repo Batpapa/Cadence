@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { THESESSION_INDEX_DESCRIPTOR, indexedTuneIdOf, tuneLinkOf, type ExternalIndexDescriptor } from './externalIndex';
+import { THESESSION_INDEX_DESCRIPTOR, indexedTuneIdOf, installUserIndexes, tuneLinkOf, type ExternalIndexDescriptor } from './externalIndex';
 import { getSettingAbcMeta, getSettingContour, loadExternalIndex, noteTuneIndexCached, prefixedIndex } from './indexStore';
 import { kvDelete, kvGet, kvSet } from '../db';
 
@@ -114,5 +114,19 @@ describe('a card that is a tune of a downloaded index', () => {
     expect(indexedTuneIdOf('irishtuneinfo:55')).toBeNull();
     expect(indexedTuneIdOf('thesession:')).toBeNull();
     expect(indexedTuneIdOf(undefined)).toBeNull();
+  });
+});
+
+describe('the links of an index named by a received analysis', () => {
+  afterEach(() => installUserIndexes(() => ({})));
+  const received = (tuneUrl: string, settingUrl?: string) => installUserIndexes(() => ({ modules: { 'tune-analyser': { sessions: {
+    a: { indexes: [{ id: 'bede', name: 'Bal', url: 'https://x.org/i.json', tuneUrl, ...(settingUrl ? { settingUrl } : {}) }] },
+  } } } }));
+
+  it('are web pages, or nothing', () => {
+    received('https://x.org/{tune}', 'javascript:alert(1)//{setting}');
+    expect(tuneLinkOf('bede:1', 'bede:2')).toBe('https://x.org/1');
+    received('javascript:alert(1)//{tune}');
+    expect(tuneLinkOf('bede:1')).toBeNull();
   });
 });

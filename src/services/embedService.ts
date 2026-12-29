@@ -68,15 +68,42 @@ export function safeExternalUrl(url: string): string | null {
 
 // ── Platform detection ────────────────────────────────────────────────────────
 
+/** Each platform's own domains: theirs and their subdomains, never an address
+ *  that merely contains the name ("youtube.com.example.org"). Its player lives
+ *  on one of them too — not on the link's own host: open.spotify.com,
+ *  widget.deezer.com, w.soundcloud.com, and www.youtube.com for a youtu.be. */
+const PLATFORM_DOMAINS: Record<EmbedPlatform, readonly string[]> = {
+  youtube:    ['youtube.com', 'youtu.be'],
+  spotify:    ['spotify.com'],
+  deezer:     ['deezer.com'],
+  soundcloud: ['soundcloud.com'],
+};
+
+const isOn = (hostname: string, domains: readonly string[]): boolean =>
+  domains.some(d => hostname === d || hostname.endsWith(`.${d}`));
+
 export function detectPlatform(url: string): EmbedPlatform | null {
   try {
     const { hostname } = new URL(url);
-    if (hostname.includes('youtube.com') || hostname.includes('youtu.be')) return 'youtube';
-    if (hostname.includes('spotify.com'))    return 'spotify';
-    if (hostname.includes('deezer.com'))     return 'deezer';
-    if (hostname.includes('soundcloud.com')) return 'soundcloud';
+    for (const platform of Object.keys(PLATFORM_DOMAINS) as EmbedPlatform[]) {
+      if (isOn(hostname, PLATFORM_DOMAINS[platform])) return platform;
+    }
   } catch { /* invalid URL */ }
   return null;
+}
+
+/** The address to show in the player's frame, or null when what is stored is
+ *  not the platform's own player. The link and its `embedUrl` are two fields,
+ *  and an entry can come from someone else's package: one named as a YouTube
+ *  video could open any page inside Cadence, with no address bar to tell
+ *  (2026-12-28). */
+export function playerUrl(entry: EmbedEntry): string | null {
+  const platform = detectPlatform(entry.url);
+  if (!platform || !entry.embedUrl) return null;
+  try {
+    const { protocol, hostname } = new URL(entry.embedUrl);
+    return protocol === 'https:' && isOn(hostname, PLATFORM_DOMAINS[platform]) ? entry.embedUrl : null;
+  } catch { return null; }
 }
 
 // ── Modal iframe dimensions ───────────────────────────────────────────────────

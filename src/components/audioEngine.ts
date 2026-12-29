@@ -2,7 +2,7 @@
 import signalsmithStretchSource from 'signalsmith-stretch.mjs?raw';
 import type { FileEntry } from '../types';
 import { effect } from '@preact/signals';
-import { preferPlaybackSession, claimAudioFocus, releaseAudioFocus } from '../services/audioSession';
+import { preferPlaybackSession, claimAudioFocus, releaseAudioFocus, pauseWhenInterrupted } from '../services/audioSession';
 import { playbackGain, playbackVolumePercent } from '../services/playbackVolume';
 
 // ── How the sound is made ────────────────────────────────────────────────────
@@ -168,6 +168,12 @@ export class AudioEngine {
   private suspendTimer = 0;
 
   private playing = false;
+  /** A play() under way: the graph being built, the context waking. Not
+   *  playing yet, and what a second press on the button takes back. */
+  private starting = false;
+  /** Bumped by each play and by whatever stops one: a play that comes back
+   *  from a wait to another number gives up. */
+  private request = 0;
   private repeat = true;
   duration = 1;
   private regionStart = 0;
@@ -192,6 +198,19 @@ export class AudioEngine {
     return this.regionStart + ((p - this.regionEnd) % Math.max(this.regionEnd - this.regionStart, 1e-3));
   }
 
+  /** The anchor brought up to what is heard now, before the region or the
+   *  repeat changes: the time since the last one is folded into the loop as it
+   *  WAS. Folded into the new one, any turn already made threw the position
+   *  off — the loop let go of at 13 s of its third turn stopped at once. The
+   *  node is told nothing: a handle being dragged comes here at every move. */
+  private reanchor(): void {
+    if (!this.playing || !this.audioCtx) return;
+    const heard = this.audioCtx.currentTime - this.deviceLag();
+    if (heard <= this.anchorOut) return;
+    this.anchorPos = this.positionAt(heard);
+    this.anchorOut = heard;
+  }
+
   /** What is being HEARD — the playhead, and where a marker set "here" goes. */
   position(): number {
     return this.audioCtx ? this.positionAt(this.audioCtx.currentTime - this.deviceLag()) : this.pausedPos;
@@ -205,6 +224,12 @@ export class AudioEngine {
   }
 
   isPlaying(): boolean { return this.playing; }
+
+  /** Playing, or about to: what a play button turns off. A press while it
+   *  starts takes the start back — it used to ask for a second one. */
+  isOn(): boolean { return this.playing || this.starting; }
+
+  toggle(): void { if (this.isOn()) this.pause(); else void this.play(); }
 
   /** The decoded sound, to be read and never written: the loop editor's
    *  waveform (loopEditor.tsx), drawn from what is already in memory rather
@@ -272,12 +297,23 @@ export class AudioEngine {
     this.onPlayingChange(playing);
   }
 
-  /** Another app took the sound (Android app): as the pause button does. */
+  /** Gives up a play() under way, wherever it waits. */
+  private cancelStart(): void {
+    this.request++;
+    if (!this.starting) return;
+    this.starting = false;
+    releaseAudioFocus(this.pauseForFocus);
+    this.suspendSoon();
+  }
+
+  /** Another player, or another app (Android app), took the sound: as the
+   *  pause button does. */
   private readonly pauseForFocus = (): void => this.pause();
 
   /** Pause and stop: the node goes inactive NOW — not `lead` ahead: the
    *  library then fades out as it catches up, rather than cutting. */
   private halt(): void {
+    this.cancelStart();
     clearTimeout(this.endTimer);
     clearTimeout(this.stopTimer);
     this.setPlaying(false);
@@ -294,6 +330,7 @@ export class AudioEngine {
   }
 
   private teardown(): void {
+    this.cancelStart();
     clearTimeout(this.endTimer);
     clearTimeout(this.stopTimer);
     clearTimeout(this.suspendTimer);
@@ -317,6 +354,7 @@ export class AudioEngine {
     if (this.audioCtx && this.audioCtx.state !== 'closed' && this.stretch) return;
     stopCurrentAudio();
     const ctx = newPlayerContext();
+    pauseWhenInterrupted(ctx);
     this.audioCtx = ctx;
     currentAudioCtx = ctx;
     currentDispose = () => this.teardown();
@@ -368,14 +406,26 @@ export class AudioEngine {
     // the silent switch (audioSession.ts).
     preferPlaybackSession();
     claimAudioFocus(this.pauseForFocus);
-    await this.ensureGraph();
-    const { audioCtx, stretch, buffer } = this;
-    if (!audioCtx || !stretch || !buffer) return;
-    clearTimeout(this.suspendTimer);
-    // 'interrupted' is WebKit's state after a phone call, Siri, another app
-    // taking the sound: play would otherwise run on a frozen clock, silent.
-    const state = audioCtx.state as string;
-    if (state === 'suspended' || state === 'interrupted') await audioCtx.resume();
+    // Started first: building it anew takes the old graph down, which gives up
+    // whatever play was under way — not this one.
+    const graph = this.ensureGraph();
+    const request = ++this.request;
+    this.starting = true;
+    try {
+      await graph;
+      if (request !== this.request) return;
+      clearTimeout(this.suspendTimer);
+      // Whatever its state says: after a pause it may still read 'running'
+      // with a suspend() on its way. And WebKit's 'interrupted', after a call
+      // or Siri, would play on a frozen clock, silent.
+      await this.audioCtx?.resume();
+      if (request !== this.request) return;
+    } catch (e) {
+      if (request === this.request) this.cancelStart();
+      throw e;
+    }
+    if (!this.audioCtx || !this.stretch || !this.buffer) { this.cancelStart(); return; }
+    this.starting = false;
     // Past the region's end there is nothing to play: from its start.
     if (this.pausedPos >= this.regionEnd) this.pausedPos = this.regionStart;
     // Playing BEFORE scheduling (sendState reads it), but told to the screen
@@ -386,7 +436,7 @@ export class AudioEngine {
   }
 
   pause(): void {
-    if (!this.playing) return;
+    if (!this.playing) { this.cancelStart(); return; }
     this.pausedPos = this.position();
     this.halt();
   }
@@ -406,6 +456,7 @@ export class AudioEngine {
    *  position wraps where the handle is. The node gets them at the next
    *  `applyRegion`. */
   setRegionBounds(start: number, end: number): void {
+    this.reanchor();
     this.regionStart = start;
     this.regionEnd = end;
   }
@@ -415,6 +466,7 @@ export class AudioEngine {
   applyRegion(): void { if (this.playing) this.sendState(); }
 
   setRepeat(repeat: boolean): void {
+    this.reanchor();
     this.repeat = repeat;
     this.applyRegion();
   }

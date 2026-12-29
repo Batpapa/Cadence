@@ -216,6 +216,43 @@ describe('renewing from a gesture', () => {
     expect(oauth.calls).toBe(1);
   });
 
+  it('opens no window offline, and asks once the network is back', async () => {
+    await openApp(5);
+    vi.stubGlobal('navigator', { onLine: false });
+    oauth.outcome = 'refuse';
+    click(); await settle();
+    expect(oauth.calls).toBe(0);
+    vi.stubGlobal('navigator', { onLine: true });
+    oauth.outcome = 'grant';
+    click(); await settle();
+    expect(oauth.calls).toBe(1);
+  });
+
+  it('a window the network cut short is not a refusal', async () => {
+    await openApp(5);
+    oauth.hold = true;
+    oauth.outcome = 'refuse';
+    click(); await settle();
+    vi.stubGlobal('navigator', { onLine: false });
+    oauth.releaseAll(); await settle();
+    vi.stubGlobal('navigator', { onLine: true });
+    oauth.hold = false;
+    oauth.outcome = 'grant';
+    click(); await settle();
+    expect(oauth.calls).toBe(2);
+  });
+
+  it('a click on the cloud lifts a refusal', async () => {
+    const mod = await openApp(5);
+    oauth.outcome = 'refuse';
+    click(); await settle();
+    expect(oauth.calls).toBe(1);
+    await mod.manualSync();   // nothing to push here: the request itself counts
+    oauth.outcome = 'grant';
+    click(); await settle();
+    expect(oauth.calls).toBe(2);
+  });
+
   it('does not renew while the tab is hidden', async () => {
     await openApp(5);
     (globalThis as unknown as { document: { visibilityState: string } }).document.visibilityState = 'hidden';
@@ -263,4 +300,98 @@ describe('one token request at a time', () => {
     await settle();
     expect(oauth.calls).toBe(2);
   });
+});
+
+describe('one token for every window of the device', () => {
+  const answer = (status: number) => new Response(status === 200 ? '{"size":"3"}' : '{}', { status });
+  const page = async () => {
+    vi.resetModules();
+    const mod = await import('./driveService');
+    mod.initDriveForUser(USER);
+    await mod.initDriveClient();
+    return mod;
+  };
+
+  it('takes the one another window has renewed, without a window of its own', async () => {
+    const b = await openApp(0);
+    const a = await page();   // the last one made is the one the fake answers
+    vi.stubGlobal('fetch', async () => answer(200));
+    await a.companionFileSize('x', true);
+    expect(oauth.calls).toBe(1);
+    await b.companionFileSize('x', true);
+    expect(oauth.calls).toBe(1);
+  });
+
+  it('but not the one of another account', async () => {
+    const mod = await openApp(0);
+    storage.setItem('cadence_access_token', 'theirs');
+    storage.setItem('cadence_token_expires_at', String(Date.now() + 3600_000));
+    storage.setItem('cadence_token_owner', 'google-2');
+    expect(mod.hasDriveToken()).toBe(false);
+    vi.stubGlobal('fetch', async () => answer(200));
+    await expect(mod.companionFileSize('x', false)).rejects.toThrow('needs_auth');
+    expect(storage.getItem('cadence_access_token')).toBe('theirs');
+  });
+
+  it('a refusal that comes late does not throw away the token got since', async () => {
+    const mod = await openApp(50);
+    const refusals: Array<() => void> = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      if ((init.headers as Record<string, string>)['Authorization'] !== 'Bearer tok-0') return answer(200);
+      await new Promise<void>(r => { refusals.push(r); });
+      return answer(401);
+    });
+    const first = mod.companionFileSize('x', true);
+    const second = mod.companionFileSize('y', true);
+    await settle();
+    refusals[0]!();
+    expect(await first).toBe(3);
+    refusals[1]!();
+    expect(await second).toBe(3);
+    expect(oauth.calls).toBe(1);
+  });
+});
+
+// 2026-12-29, a real test account: the address, the password and the second
+// factor took more than the minute given to a renewal. Google said yes, the
+// token was kept, and nothing was bound: Connect had to be pressed again.
+describe('the explicit Connect waits for the person', () => {
+  afterEach(() => vi.useRealTimers());
+  /** Whether the connect went on to ask Drive whose account it is. */
+  const connectAnsweredAfter = async (ms: number, meanwhile = (_mod: typeof import('./driveService')) => {}) => {
+    const mod = await openApp(null);
+    vi.useFakeTimers();
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => { asked.push(url); throw new TypeError('Failed to fetch'); });
+    oauth.hold = true;
+    meanwhile(mod);
+    const done = mod.connectDrive().then(() => 'ok', (e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(ms);
+    oauth.releaseAll();
+    await vi.advanceTimersByTimeAsync(60_000);
+    return { asked: asked.some(u => u.includes('/drive/v3/about')), message: await done };
+  };
+
+  it('three minutes to sign in are not too long', async () => {
+    expect((await connectAnsweredAfter(3 * 60_000)).asked).toBe(true);
+  });
+
+  it('a window that never answers still ends', async () => {
+    const r = await connectAnsweredAfter(6 * 60_000);
+    expect(r).toEqual({ asked: false, message: 'oauth_timeout' });
+  });
+
+  it('a renewal giving up does not end the wait of the Connect pressed since', async () => {
+    const r = await connectAnsweredAfter(2 * 60_000, () => click());
+    expect(oauth.calls).toBe(2);
+    expect(r.asked).toBe(true);
+  });
+});
+
+it('is imported where there is no localStorage, and asks for it once used', async () => {
+  vi.stubGlobal('localStorage', { getItem: () => { throw new Error('no storage'); } });
+  vi.resetModules();
+  const mod = await import('./driveService');
+  await import('../store');
+  expect(() => mod.hasDriveToken()).toThrow('no storage');
 });

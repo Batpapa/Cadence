@@ -1,5 +1,5 @@
 import { kvGet, kvHas, kvSet } from '../db';
-import { indexMetaKey, type BuiltIndexMeta } from './indexStore';
+import { indexMetaKey, KV_CARD_CONTOURS, type BuiltIndexMeta } from './indexStore';
 import { indexStorageKey, type ExternalIndexDescriptor } from './externalIndex';
 import { TWINS_RULE_VERSION, type Twin } from './twins';
 
@@ -35,7 +35,8 @@ async function copyVersion(d: ExternalIndexDescriptor): Promise<string | null> {
 /** The key of the search a plan loads, null when an index it names has no
  *  copy on this device: no twins then, rather than a download or a build for
  *  a line in a modal. `cardsKey`: the cards' (cardIndexSource.ts's
- *  cardsIndexKey). Read before the search is loaded: a copy is stored before
+ *  cardsIndexKey, the contours made of them being told by their cache's own
+ *  key: a new one when they are read another way). Read before the search is loaded: a copy is stored before
  *  its version is, so a search never holds an older copy than its key says. */
 export async function twinsSearchKey(plan: TwinsPlan, cardsKey: (() => string) | undefined): Promise<string | null> {
   const parts = [`rule:${TWINS_RULE_VERSION}`, `order:${plan.sourceOrder.join(',')}`];
@@ -44,7 +45,7 @@ export async function twinsSearchKey(plan: TwinsPlan, cardsKey: (() => string) |
     if (v === null) return null;
     parts.push(`${d.id}@${d.url}@${v}`);
   }
-  if (plan.cards) parts.push(`cards@${cardsKey?.() ?? ''}`);
+  if (plan.cards) parts.push(`${KV_CARD_CONTOURS}@${cardsKey?.() ?? ''}`);
   return parts.join('|');
 }
 

@@ -1,9 +1,10 @@
 import type { AppState, Attachment, FileAttachment, TranscribedVersion } from '../types';
 import { appState, mutate, navigate } from '../store';
-import { decodeAbc, encodeAbc, isAbcFile, splitAbcTunes, abcVersionNumber, maxVersionNumber } from '../services/abcService';
+import { decodeAbc, encodeAbc, isAbcFile, firstTuneBlock, splitAbcTunes, abcVersionNumber, maxVersionNumber } from '../services/abcService';
 import { hydratedEntry, condemnAttachmentFile } from '../services/attachmentStore';
 import { updateCardFile } from '../services/cardFiles';
 import { transcriptionOffered } from '../services/extensions';
+import { abcVersionHash } from '../session/recognition/cardIndex';
 import { currentAbc, retitled, transcriptionModuleOf, type TranscriptionRecord } from './model';
 
 // ── A transcription and the cards it went to (2026-11-28, the user) ─────────
@@ -30,19 +31,10 @@ function comparable(block: string): string {
     .join('\n').trim();
 }
 
-/** The fingerprint of a version's text (cyrb53): equal for the same text, as
+/** The fingerprint of a version's text: equal for the same text, as
  *  compared. Not a secret, not a proof — only whether it changed. */
 export function abcSum(block: string): string {
-  const s = comparable(block);
-  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 2654435761);
-    h2 = Math.imul(h2 ^ c, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  return abcVersionHash(comparable(block));
 }
 
 /** The first `T:` of a block, or null. */
@@ -113,6 +105,8 @@ export interface PlacementRead {
   state: PlacementState;
   /** The version's position in its file (splitAbcTunes), to open it on. */
   version: number;
+  /** Which of its versions it is, as the score viewer numbers them. */
+  number: number;
   /** How many versions the file has. */
   count: number;
 }
@@ -124,12 +118,12 @@ const blockOf = (blocks: string[], x: number): number => blocks.findIndex(b => a
  *  file's bytes cannot be had. */
 export async function readPlacement(record: TranscriptionRecord, p: Placement, interactive = false): Promise<PlacementRead> {
   const file = placementFile(p);
-  if (!file) return { state: 'gone', version: -1, count: 0 };
+  if (!file) return { state: 'gone', version: -1, number: 0, count: 0 };
   const blocks = splitAbcTunes(await textOf(file, interactive));
   const version = blockOf(blocks, p.mark.x);
-  const count = blocks.length;
-  if (version < 0) return { state: 'gone', version, count };
-  return { state: stateOf(record, blocks[version]!, p.mark), version, count };
+  const count = blocks.length - firstTuneBlock(blocks);
+  if (version < 0) return { state: 'gone', version, number: 0, count };
+  return { state: stateOf(record, blocks[version]!, p.mark), version, number: version + 1 - firstTuneBlock(blocks), count };
 }
 
 /** Where a card's version `block`, marked `mark`, stands against the
@@ -155,8 +149,8 @@ export function withBlock(blocks: string[], i: number, text: string): string {
 
 /** Writes `text` as the file's content and the mark of version `x` — added,
  *  or its fingerprint renewed. */
-async function write(p: Placement, text: string, x: number, sum: string): Promise<void> {
-  await updateCardFile(p.cardId, p.index, encodeAbc(text));
+async function write(p: Placement, file: FileAttachment, text: string, x: number, sum: string): Promise<void> {
+  await updateCardFile(p.cardId, p.index, encodeAbc(text), file.itemId);
   await mutate(s => {
     const a = s.cards[p.cardId]?.content.attachments[p.index];
     if (a?.type !== 'file' || a.name !== p.fileName) return;
@@ -176,7 +170,7 @@ export async function replaceVersion(record: TranscriptionRecord, p: Placement):
   if (i < 0 || abcSum(blocks[i]!) !== p.mark.sum) return false;
   const text = versionText(record, titleOf(blocks[i]!) ?? record.name);
   const next = withBlock(blocks, i, text);
-  await write(p, next, p.mark.x, abcSum(text));
+  await write(p, file, next, p.mark.x, abcSum(text));
   return true;
 }
 
@@ -191,7 +185,7 @@ export async function addVersion(record: TranscriptionRecord, p: Placement): Pro
   const at = blockOf(blocks, p.mark.x);
   const text = versionText(record, (at >= 0 ? titleOf(blocks[at]!) : null) ?? record.name);
   const added = withVersion(blocks, text);
-  await write(p, added.text, added.x, abcSum(text));
+  await write(p, file, added.text, added.x, abcSum(text));
   return added.index;
 }
 
@@ -207,7 +201,7 @@ export async function removePlacement(p: Placement): Promise<'version' | 'file' 
   const i = blockOf(blocks, p.mark.x);
   if (i < 0) return null;
   const same = (a: Attachment | undefined): a is FileAttachment => a?.type === 'file' && a.name === p.fileName;
-  if (blocks.length <= 1) {
+  if (blocks.length - firstTuneBlock(blocks) <= 1) {
     const gone: { att?: FileAttachment } = {};
     await mutate(s => {
       const atts = s.cards[p.cardId]?.content.attachments;
@@ -225,7 +219,7 @@ export async function removePlacement(p: Placement): Promise<'version' | 'file' 
   const next = blocks.slice();
   next.splice(i, 1);
   // The mark goes with its version (cardFiles.ts's keepLiveMarks).
-  await updateCardFile(p.cardId, p.index, encodeAbc(next.join('\n')));
+  await updateCardFile(p.cardId, p.index, encodeAbc(next.join('\n')), file.itemId);
   await mutate(s => {
     const a = s.cards[p.cardId]?.content.attachments[p.index];
     if (!same(a) || a.preferredIndex === undefined || a.preferredIndex < i) return;

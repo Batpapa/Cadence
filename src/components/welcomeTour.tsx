@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { t } from '../services/i18nService';
+import { isNative } from '../native/platform';
 import { FolderIcon, DeckIcon, MusicNoteIcon, ModulesIcon, WaveformIcon, TrendIcon, ArrowRightIcon, MicIcon, PlayIcon, VideoIcon, TranscribeIcon } from './icons';
 
 // ── What Cadence does, on the welcome screen (2026-10-26) ────────────────────
@@ -24,10 +25,17 @@ import { FolderIcon, DeckIcon, MusicNoteIcon, ModulesIcon, WaveformIcon, TrendIc
 // tiles and the cyan are this screen's own and stay, marked ui-ok; the text
 // floor (11 px) holds here as everywhere.
 
-/** Relative to the app, which sits at the site's root. */
-const ANALYSER_URL = 'TuneAnalyser/';
-const TRENDING_URL = 'Trending/';
-const TRANSCRIPTION_URL = 'Transcription/';
+/** A standalone page, relative to the app, which sits at the site's root.
+ *
+ *  The Android app needs the file's full name: Capacitor's local server
+ *  answers any address whose last segment has no dot with the app's OWN
+ *  index.html (WebViewLocalServer.java, html5mode), never the folder's. Its
+ *  bundle, relative, was then looked for in the folder and not found: a blank
+ *  page (2026-12-29). On the web, the folder is the address people share. */
+const pageUrl = (folder: string) => (isNative() ? `${folder}/index.html` : `${folder}/`);
+const ANALYSER_URL = pageUrl('TuneAnalyser');
+const TRENDING_URL = pageUrl('Trending');
+const TRANSCRIPTION_URL = pageUrl('Transcription');
 
 /** A waveform's bars, one path each: a drawing, the same every time. */
 function waveBars(bars: number, step: number, mid: number, amp: number): string[] {

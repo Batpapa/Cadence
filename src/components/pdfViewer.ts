@@ -6,7 +6,7 @@ import { t } from '../services/i18nService';
 import { modalMaxH } from '../services/zoomService';
 import { safeFileName } from '../services/attachmentNames';
 import { readingPage } from './readingPage';
-import type { ViewerContext } from './viewerShared';
+import { untilClosed, type ViewerContext } from './viewerShared';
 
 // ── A PDF in the file viewer ──────────────────────────────────────────────────
 
@@ -63,7 +63,7 @@ export function mountPdfViewer(ctx: ViewerContext): void {
     // keeps the toolbar); the panel's own button still opens it. Firefox
     // opens with it closed anyway; a viewer that knows nothing of it
     // ignores a fragment.
-    const embed = document.createElement('embed'); embed.src = `${entryToObjectUrl(entry)}#navpanes=0`;
+    const embed = document.createElement('embed'); embed.src = `${untilClosed(ctx, entryToObjectUrl(entry))}#navpanes=0`;
     embed.type = 'application/pdf'; embed.className = 'block w-full rounded';
     viewer = embed;
     pdfFrame.appendChild(embed);
@@ -95,7 +95,7 @@ export function mountPdfViewer(ctx: ViewerContext): void {
         msg.className = 'text-sm text-muted leading-relaxed max-w-sm';
         msg.textContent = t('fileViewer.pdf.failed');
         const open = document.createElement('a');
-        open.href = entryToObjectUrl(entry);
+        open.href = untilClosed(ctx, entryToObjectUrl(entry));
         open.download = safeFileName(entry.name);
         // The Android app's WebView ignores `download` on a blob: link.
         if (isNative()) open.addEventListener('click', e => {

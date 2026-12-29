@@ -128,8 +128,8 @@ function Label({ labelKey }: { labelKey: string }) {
   return <label class="label shrink-0">{t(labelKey)}</label>;
 }
 
-function Checkbox({ checked, onChange }: { checked: boolean; onChange: (on: boolean) => void }) {
-  return <input type="checkbox" class="card-checkbox" checked={checked} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} />;
+function Checkbox({ labelKey, checked, onChange }: { labelKey: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return <input type="checkbox" aria-label={t(labelKey)} class="card-checkbox" checked={checked} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} />;
 }
 
 /** Playback preferences, reachable from any score's header and stored on the
@@ -175,6 +175,7 @@ function AbcPrefs({ onApply, onSyntaxCheck }: { onApply: () => void; onSyntaxChe
         <div class="flex items-center gap-2 shrink-0">
           <input
             ref={speedRef}
+            aria-label={t('fileViewer.abc.prefs.speed')}
             type="number"
             min={MIN_TEMPO_PERCENT}
             max={MAX_TEMPO_PERCENT}
@@ -265,6 +266,7 @@ function AbcPrefs({ onApply, onSyntaxCheck }: { onApply: () => void; onSyntaxChe
           on screen follows it without being re-primed. */}
       <PrefRow label={<Label labelKey="fileViewer.abc.prefs.tapPlaysNote" />}>
         <Checkbox
+          labelKey="fileViewer.abc.prefs.tapPlaysNote"
           checked={tapPlaysNote(user)}
           onChange={(on) => void mutate(st => { if (on) delete st.abcTapPlaysNote; else st.abcTapPlaysNote = false; })}
         />
@@ -274,6 +276,7 @@ function AbcPrefs({ onApply, onSyntaxCheck }: { onApply: () => void; onSyntaxChe
           which only has to re-read its text: nothing is engraved for it. */}
       <PrefRow label={<Label labelKey="fileViewer.abc.prefs.syntaxCheck" />}>
         <Checkbox
+          labelKey="fileViewer.abc.prefs.syntaxCheck"
           checked={showAbcSyntaxCheck(user)}
           onChange={(on) => void mutate(st => { if (on) st.abcShowSyntaxCheck = true; else delete st.abcShowSyntaxCheck; }).then(() => onSyntaxCheck?.())}
         />
@@ -284,6 +287,7 @@ function AbcPrefs({ onApply, onSyntaxCheck }: { onApply: () => void; onSyntaxChe
           started. */}
       <PrefRow label={<Label labelKey="fileViewer.abc.prefs.suggestVersion" />}>
         <Checkbox
+          labelKey="fileViewer.abc.prefs.suggestVersion"
           checked={suggestPlayedVersion(user)}
           onChange={(on) => void mutate(st => { if (on) delete st.abcSuggestPlayedVersion; else st.abcSuggestPlayedVersion = false; })}
         />

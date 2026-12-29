@@ -14,6 +14,24 @@ function stateWith(...cards: Array<Record<string, unknown>>): AppState {
   return { schemaVersion: 6, cards: byId } as unknown as AppState;
 }
 
+// ── What a backup edited by hand may lack (2026-12-29) ──
+describe('applyExternalData', () => {
+  it('gives back empty the lists every page reads, rather than crash at every launch', () => {
+    const raw = {
+      schemaVersion: SCHEMA_VERSION, profiles: { p: { id: 'p', name: 'P' } }, profileIds: ['p'], currentProfileId: 'p',
+      cards: { c: { id: 'c', name: 'C', defaultImportance: 1 } }, decks: { d: { id: 'd', name: 'D' } },
+      folders: { f: { id: 'f', name: 'F', deckIds: ['d'] } }, cardWorks: { w: { profileId: 'p', cardId: 'c' } },
+      modules: { 'tune-analyser': {}, 'transcription': {} },
+    };
+    const s = applyExternalData(raw as never, 'me');
+    expect(s.folders['f']).toMatchObject({ folderIds: [], deckIds: ['d'] });
+    expect(s.decks['d']!.entries).toEqual([]);
+    expect(s.cardWorks['w']!.history).toEqual([]);
+    expect(s.cards['c']).toMatchObject({ tags: [], content: { attachments: [] } });
+    expect(s.modules).toEqual({ 'tune-analyser': { sessions: {} }, 'transcription': { transcriptions: {} } });
+  });
+});
+
 // ── The floor ───────────────────────────────────────────────────────────────
 // Steps are removed six months after their format stopped being written; what
 // is older than the oldest step left is refused, never half-migrated.

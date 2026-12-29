@@ -3,7 +3,7 @@ import { signal, type Signal } from '@preact/signals';
 import { t } from '../../services/i18nService';
 import { showModal, closeModalOf } from '../../components/modal';
 import { CheckIcon } from '../../components/icons';
-import type { FinishingStep, FinishingStepKey } from '../finishingSteps';
+import type { FinishingState, FinishingStep, FinishingStepKey, FinishingTune } from '../finishingSteps';
 
 // ── The end of an analysis, when it takes a while ────────────────────────────
 // Stopping a recording or finishing an import saves it, and first waits for
@@ -19,15 +19,6 @@ import type { FinishingStep, FinishingStepKey } from '../finishingSteps';
 // lists every step of the end (finishingSteps.ts), each with, on its right,
 // how far it is while in hand, then how long it took — the last bounds' tunes
 // as the progress of the recognition's end.
-
-/** The bounds' work at the end of an analysis: the tune in hand, its rank
- *  among the tunes of this end and how many those are in all (done, in hand
- *  and waiting), how far its work is (0 to 1). */
-export interface FinishingTune { index: number; total: number; ratio: number }
-
-/** What the end of an analysis is doing: its steps, and the bounds' work
- *  during the recognition's end (its step's progress). */
-export interface FinishingState { steps: FinishingStep[]; aligning: FinishingTune | null }
 
 const FINISHING_DELAY_MS = 2000;
 
@@ -80,7 +71,7 @@ function FinishingBody({ state }: { state: Signal<FinishingState> }) {
             {row.status === 'todo' && <span class="w-1.5 h-1.5 rounded-full bg-current" />}
           </span>
           <span class="min-w-0 flex-1">{row.label}</span>
-          {row.right && <span class="shrink-0 text-dim tabular-nums text-[13px]">{row.right}</span>}
+          {row.right && <span class="shrink-0 text-dim tabular-nums text-xs">{row.right}</span>}
         </li>
       ))}
     </ul>

@@ -17,7 +17,7 @@ import { fmtLongTime, TitleRow, DateRow, indexProgressText, fmtEta, CardsUnreach
 import { repinSessionDate } from './reviewRetarget';
 import { showDetectionTempo } from './LiveTempo';
 import { AnalysisFolderPicker } from './AnalysisFolderPicker';
-import { importPlaybackWarn } from './sessionStore';
+import { importPlaybackWarn } from '../sessionStore';
 import { canPlayFile } from '../audio/sources';
 import { useThrottled } from './throttle';
 import { InlineStatus } from '../../components/ui';

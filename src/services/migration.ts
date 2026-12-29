@@ -4,9 +4,10 @@ import { migrateClipTags } from './attachmentNames';
 import { migrateAudioMimeTypes } from './audioSniff';
 import { t } from './i18nService';
 import { stripSourceTag } from './cardSourceService';
-import { groupImportTags } from './tagGroups';
+import { settleTagTexts, groupImportTags } from './tagGroups';
 import { convertAnalyserModule } from '../session/analysisIds';
-import { TUNE_ANALYSER_MODULE_KEY } from '../session/model';
+import { TUNE_ANALYSER_MODULE_KEY, analyserModuleOf } from '../session/model';
+import { transcriptionModuleOf } from '../transcription/model';
 import { realignCardGuids, mirrorCardGuids } from './cardGuid';
 import { takeAllTextNotes } from './notes';
 import { settleAllAttachmentIds } from './attachmentIds';
@@ -92,6 +93,7 @@ export function stampTuneType(card: Record<string, unknown>): void {
  *  tune source, and only in the importers' exact formats (cardSourceService,
  *  tagGroups) — a user's own tag is never touched. */
 export function settleImportTags(card: Record<string, unknown>): void {
+  settleTagTexts(card);
   stripSourceTag(card as unknown as Card);
   groupImportTags(card as unknown as Card);
 }
@@ -192,6 +194,48 @@ export function migrateState(user: AppState): void {
   user.schemaVersion = SCHEMA_VERSION;
 }
 
+/** The lists every page reads without asking whether they are there, given back
+ *  empty where a record came without them — a backup edited by hand, which
+ *  otherwise crashed the home page at every launch from then on. Completed, not
+ *  refused: this is also the road of Drive's copy, and a refusal would stop the
+ *  synchronisation. */
+function completeLists(user: User): void {
+  const each = (records: unknown, ...lists: string[]) => {
+    if (!records || typeof records !== 'object') return;
+    for (const r of Object.values(records) as Array<Record<string, unknown> | null>) {
+      if (r && typeof r === 'object') for (const l of lists) if (!Array.isArray(r[l])) r[l] = [];
+    }
+  };
+  each(user.folders, 'folderIds', 'deckIds');
+  each(user.decks, 'entries');
+  each(user.cardWorks, 'history');
+  each(user.cards, 'tags');
+  for (const card of Object.values(user.cards ?? {})) {
+    if (card && !Array.isArray(card.content?.attachments)) card.content = { ...card.content, attachments: [] };
+  }
+  const analyser = analyserModuleOf(user);
+  if (analyser) { analyser.sessions ??= {}; each(analyser.sessions, 'annotations'); }
+  const transcription = transcriptionModuleOf(user);
+  if (transcription) transcription.transcriptions ??= {};
+}
+
+/** `s` becomes `next`, under its own id, with nothing left of what it was — the
+ *  one way to put a whole state in another's place (a copy from Drive, a
+ *  backup, a reset).
+ *
+ *  EMPTIED first, not just overwritten: `Object.assign` alone only touches the
+ *  keys `next` happens to have, so an optional field absent from it survived.
+ *  A reset that deletes everything kept six of them by 2026-09-06, the whole
+ *  `modules` blob and every recorded session included; and on the user's other
+ *  devices, which took that reset from Drive the same way, the analyses stayed
+ *  and went back up at the next edit (audit of 2026-12-28). What must outlive
+ *  the replacement, the caller puts in `next`. */
+export function replaceState(s: AppState, next: AppState): void {
+  const id = s.id;
+  for (const key of Object.keys(s)) delete (s as unknown as Record<string, unknown>)[key];
+  Object.assign(s, next, { id });
+}
+
 /**
  * Applies external data (Drive or file import) onto the current user.
  * Always preserves the current user's id.
@@ -202,6 +246,7 @@ export function applyExternalData(raw: Record<string, unknown>, currentId: strin
   migrateState(raw as unknown as AppState);
   const user = raw as unknown as User;
   const result = { ...user, id: currentId };
+  completeLists(result);
   ensureCurrentUser(result);
   ensureCurrentProfile(result);
   return result;

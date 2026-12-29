@@ -1,7 +1,26 @@
 // ── Temporal detection tuning (V1: fixed-cost Viterbi) ────────────────────────
-// See temporalObservationBuilder.ts / viterbiDetector.ts. All values below are
-// the initial suggestions from the 2026-08-13 spec, not calibrated — to be
-// tuned against real recordings, same methodology as segmenterConfig.ts.
+// See temporalObservationBuilder.ts / viterbiDetector.ts. The values were
+// MEASURED on annotated recordings, most of them cross-validated: do not move
+// one without running the bench again. What stands beside each value, at the
+// end of this file, is the measurement in force; the fields' own docs keep the
+// meaning and how it was arrived at, on the engine of the time.
+
+/** The flat window that is one tune held three times or more by the indexes on
+ *  (2026-12-29; leadsAsGroup in temporalObservationBuilder.ts): its best score
+ *  leads the candidate of rank `rank` by at least `drop`. It keeps its candidates,
+ *  and counts as a clear window for the tail's rule (tailClearLead).
+ *
+ *  Why: emptied like any flat window, a tune with three near-identical entries
+ *  was never named at all, however well heard. Measured on the 18 sessions of
+ *  test-fixtures (725 detections): each tune given two exact copies, named 703
+ *  times instead of 0 — 708 instead of 0 with the recording ending on it; the
+ *  pure-noise recording still opens nothing. Left as they are, the sessions give
+ *  the same detections but one, better: The Road to Lisdoonvarna, held twice by
+ *  TheSession beside the near-identical O'Keeffe's, starts where it was timed
+ *  (8632 s) instead of 65 s late behind a false O'Keeffe's. Their audio decoded
+ *  again, and 171 solo recordings: the same tunes and false positives. A drop of 0.12 or
+ *  0.20 gives the same sessions, and 708 / 673 of the triplets. */
+export interface FlatWindowGroup { rank: number; drop: number }
 
 export interface DetectionTemporalConfig {
   /** Seconds between consecutive analysis windows. */
@@ -29,6 +48,9 @@ export interface DetectionTemporalConfig {
    *  "probability of UNKNOWN" doesn't hold, and it backtested badly — it set
    *  an implicit 50% bar (1-p > p whenever p<0.5) that a lot of genuinely
    *  correct detections never clear (real tunes routinely score 0.30-0.50).
+   *
+   *  The figures that follow are the engine's before 2026-11-07, whose scores
+   *  ran lower: its 0.20 is 0.35 today (see the value).
    *
    *  SWEPT 0.15 -> 0.30 (step 0.01) on 2026-09-06 over 7 annotated sessions
    *  (319 ground-truth tunes) plus the pure-noise recording, and LOWERED from
@@ -58,7 +80,7 @@ export interface DetectionTemporalConfig {
    *  cut into fragments that minSegmentWindows then discarded.
    *
    *  THRESHOLD LAW — never set this at or above e^(−unknownStayPenalty)
-   *  (0.819 with 0.2). Past it, idling "inside" a tune across a window where it
+   *  (0.878 with 0.13). Past it, idling "inside" a tune across a window where it
    *  is absent costs less than idling in UNKNOWN, and detections spread over the
    *  gaps between tunes: measured at 0.85-0.95, the start of a detection lands
    *  65-88 s too early at the 90th percentile. If unknownStayPenalty is ever
@@ -104,12 +126,11 @@ export interface DetectionTemporalConfig {
    *  rank is already carried through TemporalTimeline for exactly this. */
   observationScoreFn?: (probability: number, epsilon: number) => number;
 
-  /** Confidence bucket thresholds for the UI badge (formerly segmenterConfig.ts's
-   *  BUCKET_HIGH/BUCKET_MEDIUM). */
+  /** Confidence bucket thresholds for the UI badge. */
   bucketHighConfidence: number;
   bucketMediumConfidence: number;
   /** Number of alternate candidates kept on a detection besides the current
-   *  pick (formerly segmenterConfig.ts's MAX_ALTERNATES). */
+   *  pick. */
   maxAlternates: number;
 
   /** Post-process (2026-08-15), applied AFTER the Viterbi decode, never
@@ -180,8 +201,7 @@ export interface DetectionTemporalConfig {
    *  no evidence for or against any tune that window.
    *
    *  Origin of these two values, A/B tested (2026-08-18) on a batch backtest
-   *  across 6 real annotated sessions + 1 dedicated pure-noise recording
-   *  (same methodology as segmenterConfig.ts's old threshold sweeps):
+   *  across 6 real annotated sessions + 1 dedicated pure-noise recording:
    *   - topN=2 (bare top1-vs-top2) was tried first and rejected: it wrongly
    *     gutted a real, correct detection ("The Road to Lisdoonvarna" in the
    *     "Tocane" session) because the tune index contains TWO different
@@ -205,6 +225,8 @@ export interface DetectionTemporalConfig {
    *     re-running that sweep. */
   flatWindowTopN: number;
   flatWindowMarginThreshold: number;
+  /** See FlatWindowGroup. Undefined = every flat window is emptied. */
+  flatWindowGroup?: FlatWindowGroup;
 
   /** Pre-Viterbi post-process (2026-08-18), applied AFTER filterFlatWindows —
    *  see `filterByTempoSpread` in temporalObservationBuilder.ts. A window
@@ -244,7 +266,9 @@ export interface DetectionTemporalConfig {
    *  instrument's pitch-class transcription often fits every tempo about as
    *  well, and a tune top of 17 windows out of 21 was never shown (reported by
    *  the user). The filter stays in temporalObservationBuilder.ts for the
-   *  experiments that measure it. */
+   *  experiments that measure it — on windows stored before the single decoder
+   *  (2026-12-08): it computes no such scores (`features` is null), so a value
+   *  above 0 here would change nothing in the app. */
   tempoSpreadThreshold: number;
 
   /** The pitch split (2026-11-08, pitchSplit.ts), run on each tune segment after
@@ -275,7 +299,7 @@ export const DETECTION_TEMPORAL_CONFIG: DetectionTemporalConfig = {
   minCandidateProbability: 0.35,
   epsilon: 0.000001,
   unknownObservationProbability: 0.35,
-  absentObservationRatio: 0.8,   // optimum 2026-09-13 — see the field's doc (threshold law: < e^−0.2)
+  absentObservationRatio: 0.8,   // optimum 2026-09-13 — see the field's doc
 
   // Transition costs, 2026-11-07: the previous engine's (1.0 / 0.2 / 0.5 / 0.5)
   // x 0.65. They are in the same unit as the evidence a window brings,
@@ -313,6 +337,7 @@ export const DETECTION_TEMPORAL_CONFIG: DetectionTemporalConfig = {
 
   flatWindowTopN: 3,
   flatWindowMarginThreshold: 0.05,
+  flatWindowGroup: { rank: 6, drop: 0.15 },
 
   // Off (2026-11-08) — see the field's doc.
   tempoSpreadThreshold: 0,

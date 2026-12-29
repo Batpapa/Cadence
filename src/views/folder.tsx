@@ -1,9 +1,11 @@
-import { useState, useRef, useLayoutEffect } from 'preact/hooks';
+import { useState, useRef } from 'preact/hooks';
 import { appState, navigate, mutate, getContext, leaveDeletedPage } from '../store';
 import { mutateWithRule } from '../services/attachmentStore';
 import { fromAttrs, originOf } from '../components/navOrigin';
 import { generateId, DAY_NAMES_KEYS, timeAgo, pct, availabilityColor } from '../utils';
 import { addTouchDragSupport } from '../components/touchDrag';
+import { moveItem, useRowReorder } from '../components/rowReorder';
+import { InlineTitle } from '../components/inlineTitle';
 import { TrashIcon, StarIcon, LibraryIcon, WandIcon, FolderIcon, ChevronDownIcon, PlusIcon, UploadIcon, ImportTrayIcon } from '../components/icons';
 import { showExportModal } from './library';
 import { showPackageImportModal } from '../components/theSessionImport';
@@ -19,10 +21,11 @@ import { CustomSelect } from '../components/customSelect';
 import { createLongPressHandlers } from '../components/longPress';
 import { findParentFolder, orphanedCardsAfterDeckRemoval, folderPath, isFolderDescendant, moveFolderToParent } from '../services/deckService';
 import { removeCards } from '../services/cardService';
-import { deckAvailability, deckEase, isAvailable } from '../services/knowledgeService';
+import { deckAvailability, deckEase, isAvailable, reviewStatesOf } from '../services/knowledgeService';
 import { t } from '../services/i18nService';
 import type { AppState, CardWork, DeckEntry } from '../types';
 import { fmtDayMonth } from '../services/dateFormat';
+import { PRESSABLE } from '../components/pressable';
 
 
 // ── Pure helpers ──────────────────────────────────────────────────────────────
@@ -229,10 +232,11 @@ function ActivityBars({ times, period }: { times: number[]; period: ActivityPeri
  *  only say the library is new. */
 function dueNow(user: AppState): { due: number; fresh: number } {
   let due = 0, fresh = 0;
+  const stateOf = reviewStatesOf(user);
   for (const cardId of Object.keys(user.cards)) {
     const work = user.cardWorks[`${user.currentProfileId}:${cardId}`];
     if (!work || work.history.length === 0) fresh++;
-    else if (!isAvailable(user, work)) due++;
+    else if (!isAvailable(user, work, stateOf)) due++;
   }
   return { due, fresh };
 }
@@ -363,106 +367,17 @@ export function FolderView({ folderId }: { folderId: string | null }) {
   const profileId = user.currentProfileId;
 
   const [isEditingName, setIsEditingName] = useState(false);
-  const [editName,      setEditName]      = useState('');
-  const nameRef = useRef<HTMLInputElement>(null);
-  // Not `autoFocus`: browsers honour it only once per page load, so from the
-  // second rename on the field opened without the focus (measured 2026-12-18).
-  useLayoutEffect(() => {
-    if (isEditingName && nameRef.current) {
-      nameRef.current.focus({ preventScroll: true });
-      nameRef.current.select();
-    }
-  }, [isEditingName]);
-  // Escape ends the edit by removing the field, and Chrome blurs a field as it
-  // is removed: the blur, which saves, then saved what Escape was cancelling
-  // (measured 2026-12-18, Chrome 159). Set by Escape, read once by that blur;
-  // cleared when an edit starts, for a browser that does not blur it.
-  const nameEscaped = useRef(false);
+
   // The header's labels, while the name fits beside them: on the home, Smart
   // edit's goes first, then Study all's (the author, 2026-11-11).
   const headerRef    = useRef<HTMLDivElement>(null);
   const hiddenLabels = useHiddenHeaderLabels(headerRef, [folderId, folder?.name, isEditingName]);
   const studyLabelAt = folderId ? 0 : 1;
 
-  // ── Folder drag state ───────────────────────────────────────────────────────
-  const draggedFolderId  = useRef<string | null>(null);
-  const [activeDragFolder,  setActiveDragFolder]  = useState<string | null>(null);
-  const [dropFolderTarget,  setDropFolderTarget]  = useState<{ id: string; zone: 'before' | 'after' } | null>(null);
-
-  const onFolderDragStart = (id: string, e: DragEvent) => {
-    draggedFolderId.current = id;
-    e.dataTransfer?.setData('text/plain', id);
-    setTimeout(() => setActiveDragFolder(id), 0);
-  };
-  const onFolderDragEnd = () => { draggedFolderId.current = null; setActiveDragFolder(null); setDropFolderTarget(null); };
-  const onFolderDragOver = (id: string, e: DragEvent) => {
-    if (!draggedFolderId.current || draggedFolderId.current === id) return;
-    e.preventDefault();
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const zone: 'before' | 'after' = (e.clientY - rect.top) / rect.height < 0.5 ? 'before' : 'after';
-    if (dropFolderTarget?.id !== id || dropFolderTarget?.zone !== zone) setDropFolderTarget({ id, zone });
-  };
-  const onFolderDragLeave = (e: DragEvent) => {
-    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setDropFolderTarget(null);
-  };
-  const onFolderDrop = (toId: string, e: DragEvent) => {
-    const fromId = draggedFolderId.current;
-    if (!fromId || fromId === toId) return;
-    e.preventDefault();
-    const rect   = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const before = (e.clientY - rect.top) / rect.height < 0.5;
-    setDropFolderTarget(null);
-    draggedFolderId.current = null;
-    mutate(s => {
-      const ids = folderId ? s.folders[folderId]!.folderIds : s.rootFolderIds;
-      const from = ids.indexOf(fromId);
-      if (from === -1) return;
-      ids.splice(from, 1);
-      const to = ids.indexOf(toId);
-      if (to === -1) { ids.push(fromId); return; }
-      ids.splice(before ? to : to + 1, 0, fromId);
-    });
-  };
-
-  // ── Deck drag state ─────────────────────────────────────────────────────────
-  const draggedDeckId = useRef<string | null>(null);
-  const [activeDragDeck, setActiveDragDeck] = useState<string | null>(null);
-  const [dropDeckTarget, setDropDeckTarget] = useState<{ id: string; zone: 'before' | 'after' } | null>(null);
-
-  const onDeckDragStart = (id: string, e: DragEvent) => {
-    draggedDeckId.current = id;
-    e.dataTransfer?.setData('text/plain', id);
-    setTimeout(() => setActiveDragDeck(id), 0);
-  };
-  const onDeckDragEnd = () => { draggedDeckId.current = null; setActiveDragDeck(null); setDropDeckTarget(null); };
-  const onDeckDragOver = (id: string, e: DragEvent) => {
-    if (!draggedDeckId.current || draggedDeckId.current === id) return;
-    e.preventDefault();
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const zone: 'before' | 'after' = (e.clientY - rect.top) / rect.height < 0.5 ? 'before' : 'after';
-    if (dropDeckTarget?.id !== id || dropDeckTarget?.zone !== zone) setDropDeckTarget({ id, zone });
-  };
-  const onDeckDragLeave = (e: DragEvent) => {
-    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setDropDeckTarget(null);
-  };
-  const onDeckDrop = (toId: string, e: DragEvent) => {
-    const fromId = draggedDeckId.current;
-    if (!fromId || fromId === toId) return;
-    e.preventDefault();
-    const rect   = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const before = (e.clientY - rect.top) / rect.height < 0.5;
-    setDropDeckTarget(null);
-    draggedDeckId.current = null;
-    mutate(s => {
-      const ids = folderId ? s.folders[folderId]!.deckIds : s.rootDeckIds;
-      const from = ids.indexOf(fromId);
-      if (from === -1) return;
-      ids.splice(from, 1);
-      const to = ids.indexOf(toId);
-      if (to === -1) { ids.push(fromId); return; }
-      ids.splice(before ? to : to + 1, 0, fromId);
-    });
-  };
+  const folderRows = useRowReorder((from, to, before) => mutate(s =>
+    moveItem(folderId ? s.folders[folderId]!.folderIds : s.rootFolderIds, id => id === from, id => id === to, before)));
+  const deckRows = useRowReorder((from, to, before) => mutate(s =>
+    moveItem(folderId ? s.folders[folderId]!.deckIds : s.rootDeckIds, id => id === from, id => id === to, before)));
 
   const folderIds      = folder ? folder.folderIds : user.rootFolderIds;
   const deckIds        = folder ? folder.deckIds   : user.rootDeckIds;
@@ -489,33 +404,11 @@ export function FolderView({ folderId }: { folderId: string | null }) {
       <div ref={headerRef} class={`flex ${folder ? 'items-start' : 'items-center'} justify-between gap-4`}>
         <div class="flex-auto min-w-0">
           {folder ? (
-            isEditingName ? (
-              <input
-                ref={nameRef}
-                type="text"
-                value={editName}
-                class="text-xl font-semibold bg-transparent border-b border-accent outline-none text-primary w-full"
-                onInput={(e) => setEditName((e.target as HTMLInputElement).value)}
-                onBlur={() => {
-                  if (nameEscaped.current) { nameEscaped.current = false; return; }
-                  const val = editName.trim();
-                  if (val && val !== folder.name) mutate(s => { s.folders[folderId!]!.name = val; });
-                  setIsEditingName(false);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter')  (e.target as HTMLInputElement).blur();
-                  if (e.key === 'Escape') { nameEscaped.current = true; setIsEditingName(false); }
-                }}
-              />
-            ) : (
-              <h1
-                class="text-xl font-semibold text-primary cursor-text hover:text-accent transition-colors"
-                title={t('common.clickToRename')}
-                onClick={() => { nameEscaped.current = false; setEditName(folder.name); setIsEditingName(true); }}
-              >
-                {folder.name}
-              </h1>
-            )
+            <InlineTitle
+              value={folder.name}
+              onSave={(name) => mutate(s => { s.folders[folderId!]!.name = name; })}
+              onEditing={setIsEditingName}
+            />
           ) : (
             <h1 class="text-xl font-semibold text-primary">{t('folder.title.home')}</h1>
           )}
@@ -710,7 +603,6 @@ export function FolderView({ folderId }: { folderId: string | null }) {
           <div class="space-y-1">
             {folderIds.map(subId => {
               const sub = user.folders[subId]; if (!sub) return null;
-              const isDrop = dropFolderTarget?.id === subId;
               return (
                 <div
                   key={subId}
@@ -718,15 +610,9 @@ export function FolderView({ folderId }: { folderId: string | null }) {
                   ref={(el) => { if (el) addTouchDragSupport(el as HTMLElement); }}
                   class={[
                     'flex items-center gap-3 px-3 py-2 rounded hover:bg-elevated transition-colors group cursor-pointer',
-                    activeDragFolder === subId ? 'opacity-40' : '',
-                    isDrop && dropFolderTarget?.zone === 'before' ? 'drop-before' : '',
-                    isDrop && dropFolderTarget?.zone === 'after'  ? 'drop-after'  : '',
+                    ...folderRows.rowClasses(subId),
                   ].join(' ')}
-                  onDragStart={(e) => onFolderDragStart(subId, e as unknown as DragEvent)}
-                  onDragEnd={() => onFolderDragEnd()}
-                  onDragOver={(e) => onFolderDragOver(subId, e as unknown as DragEvent)}
-                  onDragLeave={(e) => onFolderDragLeave(e as unknown as DragEvent)}
-                  onDrop={(e) => onFolderDrop(subId, e as unknown as DragEvent)}
+                  {...folderRows.rowProps(subId)}
                   // Lit up once, back from that folder (navOrigin.ts).
                   {...fromAttrs(`folder:${subId}`, true)}
                   onClick={(e) => navigate({ view: 'folder', folderId: subId }, originOf(e))}
@@ -740,7 +626,7 @@ export function FolderView({ folderId }: { folderId: string | null }) {
                   {/* What it holds under its name, not beside it: the name
                       has the row's width (N3e, 2026-11-23). */}
                   <span class="flex-1 min-w-0">
-                    <span class="block text-sm text-primary name-wrap">{sub.name}</span>
+                    <span class="block text-sm text-primary name-wrap" {...PRESSABLE}>{sub.name}</span>
                     <span class="block text-xs text-dim">{t(sub.folderIds.length === 1 ? 'folder.meta.folders' : 'folder.meta.foldersPlural', { count: sub.folderIds.length })}
                       {' · '}
                       {t(sub.deckIds.length === 1 ? 'folder.meta.decks' : 'folder.meta.decksPlural', { count: sub.deckIds.length })}</span>
@@ -765,13 +651,13 @@ export function FolderView({ folderId }: { folderId: string | null }) {
             {deckIds.map(deckId => {
               const deck = user.decks[deckId]; if (!deck) return null;
               // Weighted by importance, always (deck.tsx).
-              const avail   = deckAvailability(user, profileId, deck, user.cards, user.cardWorks);
-              const ease    = deckEase(profileId, deck, user.cards, user.cardWorks);
+              const stateOf = reviewStatesOf(user);
+              const avail   = deckAvailability(user, profileId, deck, user.cards, user.cardWorks, true, stateOf);
+              const ease    = deckEase(profileId, deck, user.cards, user.cardWorks, true, stateOf);
               const lastTs  = deck.entries.reduce<number | undefined>((max, e) => {
                 const ts = user.cardWorks[`${profileId}:${e.cardId}`]?.history.at(-1)?.ts;
                 return ts !== undefined && (max === undefined || ts > max) ? ts : max;
               }, undefined);
-              const isDrop = dropDeckTarget?.id === deckId;
               return (
                 <div
                   key={deckId}
@@ -780,15 +666,9 @@ export function FolderView({ folderId }: { folderId: string | null }) {
                   ref={(el) => { if (el) addTouchDragSupport(el as HTMLElement); }}
                   class={[
                     'flex items-center gap-3 px-3 py-2 rounded hover:bg-elevated transition-colors group cursor-pointer',
-                    activeDragDeck === deckId ? 'opacity-40' : '',
-                    isDrop && dropDeckTarget?.zone === 'before' ? 'drop-before' : '',
-                    isDrop && dropDeckTarget?.zone === 'after'  ? 'drop-after'  : '',
+                    ...deckRows.rowClasses(deckId),
                   ].join(' ')}
-                  onDragStart={(e) => onDeckDragStart(deckId, e as unknown as DragEvent)}
-                  onDragEnd={() => onDeckDragEnd()}
-                  onDragOver={(e) => onDeckDragOver(deckId, e as unknown as DragEvent)}
-                  onDragLeave={(e) => onDeckDragLeave(e as unknown as DragEvent)}
-                  onDrop={(e) => onDeckDrop(deckId, e as unknown as DragEvent)}
+                  {...deckRows.rowProps(deckId)}
                   {...fromAttrs(`deck:${deckId}`, true)}
                   onClick={(e) => navigate({ view: 'deck', deckId }, originOf(e))}
                 >
@@ -805,7 +685,7 @@ export function FolderView({ folderId }: { folderId: string | null }) {
                   {/* Its cards and last review under its name, as a
                       folder's contents: the name has the row's width. */}
                   <span class="flex-1 min-w-0">
-                    <span class="block text-sm text-primary name-wrap">{deck.name}</span>
+                    <span class="block text-sm text-primary name-wrap" {...PRESSABLE}>{deck.name}</span>
                     <span class="block text-xs text-dim">
                       {t(deck.entries.length === 1 ? 'folder.deckMeta' : 'folder.deckMetaPlural', { count: deck.entries.length })}
                       {' · '}

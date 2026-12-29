@@ -13,6 +13,7 @@ import { successLine, errorLine } from '../../components/importAtoms';
 import { transcriptionModuleOf, type TranscriptionRecord } from '../model';
 import { createCard, addToCard } from '../cards';
 import { placementsOf } from '../cardLinks';
+import { PRESSABLE } from '../../components/pressable';
 
 // ── Into the cards ───────────────────────────────────────────────────────────
 // One way in, "Add to a card" (2026-11-28, the user: one button for both), as
@@ -33,7 +34,7 @@ const fresh = (id: string): TranscriptionRecord | undefined => transcriptionModu
 /** "« X » created." with X the way to the card. */
 function doneLine(key: string, name: string, onOpenCard: () => void): ComponentChild {
   const [before, after] = t(key, { name: '\x00' }).split('\x00');
-  return successLine(<>{before}<span class="text-accent cursor-pointer hover:underline" onClick={onOpenCard}>{name}</span>{after}</>);
+  return successLine(<>{before}<span class="text-accent cursor-pointer hover:underline" {...PRESSABLE} onClick={onOpenCard}>{name}</span>{after}</>);
 }
 
 type Step = 'root' | 'create' | 'existing';

@@ -3,7 +3,7 @@ import { withPickup } from './scoreFollow';
 import { passGeometry, suggestionsIn, withinReach, alignmentPlan, type PassMark, type NoSuggestion } from './boundSuggest';
 import { getSettingAbcMeta } from './recognition/indexStore';
 import { builderAbc } from './recognition/indexFile';
-import { scoreContour, bareScore, meterOf } from '../components/syncedScore';
+import { scoreContour, bareScore, meterOf } from './drawnScore';
 
 // ── Bounds from the alignment, computed ──────────────────────────────────────
 // Main-thread half of boundSuggest.ts: the detection's stretch, its margins

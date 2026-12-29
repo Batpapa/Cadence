@@ -128,6 +128,25 @@ describe('matchDevice', () => {
   });
 });
 
+describe('parseBackupMeta, the user\'s word', () => {
+  const base = { schema: 1, sessionId: 's', deviceId: 'd' };
+  const good = { id: 'c', start: 1, end: 2, seq: 1, pick: { tuneId: 't' }, last: {} };
+
+  it('is absent from an older backup, which still reads', () => {
+    const meta = parseBackupMeta(base)!;
+    expect(meta.sessionId).toBe('s');
+    expect('pauses' in meta || 'confirmations' in meta).toBe(false);
+  });
+
+  it('drops what cannot be used and keeps the rest', () => {
+    const meta = parseBackupMeta({ ...base, pauses: [3, 'x'], pauseDurations: [1], confirmations: [good, { id: 'bad' }, null] })!;
+    expect(meta.pauses).toBeUndefined();
+    expect(meta.pauseDurations).toBeUndefined();
+    expect(meta.confirmations).toEqual([good]);
+    expect(parseBackupMeta({ ...base, pauses: [3, 9], pauseDurations: [1, null] })).toMatchObject({ pauses: [3, 9], pauseDurations: [1, null] });
+  });
+});
+
 describe('decideBackup', () => {
   const base: BackupSituation = {
     match: 'same', discarded: false, recordingHere: false, localDraft: false,

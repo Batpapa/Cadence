@@ -55,7 +55,7 @@ function Row({ record, p, read, settled, targeted, act }: {
   const where = [
     p.cardName,
     p.fileName,
-    ok && ok.count > 1 ? t('transcription.addedTo.version', { n: ok.version + 1 }) : '',
+    ok && ok.count > 1 ? t('transcription.addedTo.version', { n: ok.number }) : '',
   ].filter(Boolean).join(' · ');
 
   /** The record as it is when the button is pressed: a correction saved
@@ -93,7 +93,7 @@ function Row({ record, p, read, settled, targeted, act }: {
     confirmModal(
       t('transcription.addedTo.remove.title'),
       ok.count > 1
-        ? t('transcription.addedTo.remove.version', { n: ok.version + 1, file: p.fileName, name: p.cardName })
+        ? t('transcription.addedTo.remove.version', { n: ok.number, file: p.fileName, name: p.cardName })
         : t('transcription.addedTo.remove.file', { file: p.fileName, name: p.cardName }),
       t('transcription.addedTo.remove.confirm'),
       () => run(async () => ((await removePlacement(p)) ? '' : t('transcription.addedTo.gone'))),

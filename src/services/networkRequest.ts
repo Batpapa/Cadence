@@ -1,5 +1,6 @@
 import { t } from './i18nService';
 import { NewerVersionError } from './updateRequired';
+import { BadFileError } from './badFile';
 
 // ── Network failures, told apart and told to the user (2026-12-06) ───────────
 // The rule (the user, after an inventory found some twenty network failures
@@ -15,8 +16,8 @@ import { NewerVersionError } from './updateRequired';
 // its other failures.
 
 // The types themselves live in networkErrors.ts, which a worker can import.
-import { RequestTimeoutError, NetworkFailure, HttpError, FETCH_FAILURE } from './networkErrors';
-export { RequestTimeoutError, NetworkFailure, HttpError };
+import { RequestTimeoutError, NetworkFailure, HttpError, DriveFullError, DeviceFullError, FETCH_FAILURE } from './networkErrors';
+export { RequestTimeoutError, NetworkFailure, HttpError, DriveFullError, DeviceFullError };
 
 /** `navigator.onLine === false` only — the one answer of it worth trusting.
  *  No navigator (Node, in tests) counts as online. */
@@ -79,10 +80,13 @@ export function networkCause(e: unknown): string | null {
 
 /** The words for a failure where nothing else says what happened: a whole
  *  sentence for the network or a busy server, or a file from a newer Cadence
- *  (updateRequired.ts), otherwise `otherwise` with the failure's own message
+ *  (updateRequired.ts) or that cannot be imported at all (badFile.ts),
+ *  otherwise `otherwise` with the failure's own message
  *  — each screen keeps its existing words for the rest. */
 export function describeFailure(e: unknown, otherwise: (message: string) => string): string {
   if (e instanceof NewerVersionError) return t('updateRequired.newerFile');
+  if (e instanceof DriveFullError) return t('common.drive.full');
+  if (e instanceof BadFileError) return t(`common.badFile.${e.reason}`, { expected: e.expected });
   const trouble = networkTrouble(e);
   if (trouble === 'offline') return t('common.network.offline');
   if (trouble === 'timeout') return t('common.network.timeout');
@@ -120,6 +124,8 @@ export function failureCause(e: unknown): string {
  *  words (2026-12-06 — « upload failed: 403 » reached the user), anything else
  *  in its own. */
 function otherCause(e: unknown): string {
+  if (e instanceof DriveFullError) return t('common.drive.cause.full');
+  if (e instanceof DeviceFullError) return t('common.device.cause.full');
   if (e instanceof HttpError) return t('common.network.cause.httpStatus', { status: e.status });
   return e instanceof Error ? e.message : String(e);
 }
@@ -177,6 +183,12 @@ export async function timedFetch<T>(
     dog.stop();
     opts.signal?.removeEventListener('abort', onAbort);
   }
+}
+
+/** After each request of a batch, before saying how far it got: ends it, with the AbortError of a cancelled
+ *  request, once whoever asked is gone (lookupHooks.ts's useStopOnLeave). */
+export function throwIfStopped(stop: AbortSignal | undefined): void {
+  if (stop?.aborted) throw new DOMException('Aborted', 'AbortError');
 }
 
 /** Statuses whose Response may carry no body at all. */

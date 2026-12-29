@@ -2,10 +2,11 @@
 
 Document de référence pour répondre à « pourquoi mon air est-il lu comme ça ? ». Il décrit la lecture faite par le
 lecteur d'ABC de Cadence (Rust, `transcriptor/abccontour/`, appelé par `src/session/recognition/abcContour.ts`), qui
-fabrique les contours de reconnaissance des cartes et des versions d'un index téléchargé dont le fichier ne donne pas
-de contour (l'index TheSession téléchargé garde ceux de son fichier, faits par FolkFriend avec abc2midi), et tout ce en
-quoi elle s'écarte :
-- d'**abc2midi 4.84** (la lecture de FolkFriend, celle de l'index de reconnaissance jusqu'ici : abc2midi puis midi.py) ;
+fabrique les contours de reconnaissance des cartes, de l'index TheSession (construit sur l'appareil depuis le
+18-12-2026 ; un appareil qui ne l'a pas encore refait garde la copie de FolkFriend, faite avec abc2midi) et des versions
+d'un index téléchargé dont le fichier ne donne pas de contour, et tout ce en quoi elle s'écarte :
+- d'**abc2midi 4.84** (la lecture de FolkFriend, celle de l'index de reconnaissance jusqu'au 18-12-2026 : abc2midi puis
+  midi.py) ;
 - d'**abcjs** (la partition et l'accompagnement de Cadence, l'outil de TheSession lui-même), dans sa version patchée
   par Cadence (`patches/abcjs+6.7.3.patch`).
 
@@ -161,6 +162,49 @@ pour l'accord avec abcjs et pour la mélodie telle qu'on l'entend.
 - **Pourquoi** : l'accord avec la mélodie (et avec abcjs, comparé de la même façon).
 - **Versions** : 222 à plusieurs voix, 1 785 avec des accords ; ce choix change 2 051 contours. Ex. 10573 (deux voix
   entrelacées `V:1` / `V:2` : seule la voix 1 compte), 166 (`[EA,2]F` : le `E` seul).
+
+### A9. `R: hornpipe` ne change plus les notes (29-12)
+- **abc2midi** : sous un `R: hornpipe`, joue chaque paire de croches égales comme si un `>` était écrit (4/3 puis 2/3
+  de croche), en 4/4 comme en 2/4 (en doubles). Le contour ne comptant que des croches entières, la 1re note en prenait
+  deux et la 2e disparaissait : `CDEF GABc` lu `C C E E G G B B`.
+- **Nous (et abcjs)** : les notes telles qu'écrites ; `R:` n'a aucun effet.
+- **Portée** : les cartes seulement (l'en-tête fabriqué pour une version d'index n'a pas de `R:`). Sur 7 vrais
+  enregistrements de hornpipes, la carte n'était jamais reconnue ; elle l'est maintenant à chaque fois.
+
+### A10. Une décoration en fin de ligne, un silence ou un ordre de parties démesuré (29-12)
+- **Décoration en fin de ligne** (`CDEF T`, `CDEF|u% commentaire`) : abc2midi lisait au-delà de la fin de la ligne (le
+  reste d'une ligne précédente plus longue, ou le commentaire) et le prenait pour de la musique. La fin de la ligne
+  arrête la lecture.
+- **`Z10000000`, `P:(A9999)9999`** : 1 000 mesures de silence et 1 000 parties au plus (une faute de frappe prenait
+  jusqu'à 1,5 Go de mémoire). Ni l'un ni l'autre n'est dans le contour.
+
+### A11. Un en-tête incomplet (cartes seulement, 29-12)
+- **L'ABC** : tapé à la main ou collé d'un message, sans `X:`, sans `K:`, ou avec une clé illisible (`K:g`).
+- **abc2midi** : ne lit rien sans `X:` ni `K:` valide ; la carte n'était jamais reconnue.
+- **Nous (et abcjs)** : la lecture d'abcjs — sans `X:`, un seul air ; sans `K:` ou avec une clé illisible, aucune
+  altération (`g` peut vouloir dire sol majeur ou sol mineur : on ne choisit pas). Sans `K:`, il faut que la
+  première ligne qui n'est pas un champ soit une ligne de musique. Fait avant la lecture, dans
+  `src/session/recognition/abcHeader.ts` ; un en-tête que le lecteur sait lire n'est jamais touché.
+
+### A12. Une paire pointée (`G>F`) compte pour deux croches dans le contour (29-12)
+- **L'ABC** : `C>D E>F` (ou `C3/2D/`, `C>>D`) : une note plus longue qu'une croche, puis la courte qui la complète à
+  deux croches.
+- **midi.py (FolkFriend)** : un symbole par croche ; la longue en prenait deux et la courte disparaissait :
+  `C C E E`. Un air noté ainsi n'était jamais retrouvé à partir d'un enregistrement où les deux notes s'entendent.
+- **Nous** : une croche chacune, `C D E F`. Seul le contour est concerné : les notes lues gardent leurs longueurs
+  (accord avec abcjs inchangé). Une brève AVANT sa longue (`G<F`) reste lue comme avant : la lire aussi en deux
+  croches ne changeait rien aux airs trouvés.
+- **Versions** : 9 405 (surtout polkas, strathspeys, valses, hornpipes) ; ex. 14639, 44068.
+- **Mesuré** (18 séances annotées, 703 airs ; 171 solos) : 693 airs trouvés au lieu de 691 en séance, 171 solos au
+  lieu de 169, 7 faux noms au lieu de 8, aucun air perdu. Fenêtres où l'air est premier :
+  86 de plus, 38 de moins ; pour les hornpipes 44 de plus, 1 de moins. Les séances n'ont que 2 strathspeys (trouvés
+  avant comme après) et les solos aucun.
+- **En direct** (les 703 premières demi-minutes d'air du banc à froid) : 678 noms justes affichés au lieu de 676, 10
+  extraits avec un nom faux au lieu de 11, délai médian inchangé (9,2 s) ; 16 noms plus tôt, 23 plus tard, 540 en
+  10 s au plus au lieu de 546 (écart qui peut être dû au hasard).
+- **Une carte seule** (les 171 solos, leur air retiré de l'index et remis comme carte avec son ABC) : 168 reconnues au
+  lieu de 166, les 9 hornpipes au lieu de 7 (aucun avant A9).
+- Garder TOUTES les notes brèves (doubles croches, triolets) avait été mesuré le 17-12 et refusé : il nuit aux séances.
 
 ---
 

@@ -1,4 +1,4 @@
-import type { SessionEntry } from '../types';
+import type { AppState, CardWork, SessionEntry } from '../types';
 
 // ── Ratings that something else owns ─────────────────────────────────────────
 // A review entry is normally anonymous: a rating at an instant, in the history
@@ -77,4 +77,12 @@ export function strippedReviewIds(
     const { id: _dropped, ...rest } = e;
     return rest;
   });
+}
+
+/** Every profile's work on a card. What an analysis says of its ratings holds
+ *  for all of them (2026-12-29): it is common to the profiles, so one of its
+ *  detections moved or deleted moves or drops the rating given under any of
+ *  them, not only under the one in use. */
+export function worksOnCard(s: Pick<AppState, 'cardWorks' | 'profileIds'>, cardId: string): CardWork[] {
+  return s.profileIds.flatMap(id => s.cardWorks[`${id}:${cardId}`] ?? []);
 }

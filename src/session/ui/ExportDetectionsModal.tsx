@@ -1,7 +1,6 @@
-import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
-import { showModal, closeModal, updateTopModal } from '../../components/modal';
+import { showModal, closeModalOf, updateTopModal, renderModalBody } from '../../components/modal';
 import { copyText } from '../../services/fileTransfer';
 import { exportDetectedTunesCSV, exportDetectedTunesTXT, detectedTunesTextReport, type DetectedTuneLine } from '../../services/analysisExport';
 import { ShareChoiceCard, SHARE_ICON_CSV, SHARE_ICON_TXT, SHARE_ICON_CLIPBOARD } from './ShareSessionModal';
@@ -12,7 +11,7 @@ import { ShareChoiceCard, SHARE_ICON_CSV, SHARE_ICON_TXT, SHARE_ICON_CLIPBOARD }
 // the formats, then TXT's two destinations — so a user who has exported cards
 // has nothing to learn here.
 
-function ExportDetectionsModal({ lines }: { lines: DetectedTuneLine[] }) {
+function ExportDetectionsModal({ lines, close }: { lines: DetectedTuneLine[]; close: () => void }) {
   const [view, setView] = useState<'root' | 'txt'>('root');
   const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
 
@@ -28,7 +27,7 @@ function ExportDetectionsModal({ lines }: { lines: DetectedTuneLine[] }) {
           icon={SHARE_ICON_TXT}
           label={t('library.export.file')}
           desc={t('sessions.ranking.export.txtDesc')}
-          onClick={() => { exportDetectedTunesTXT(lines); closeModal(); }}
+          onClick={() => { exportDetectedTunesTXT(lines); close(); }}
         />
         <ShareChoiceCard
           icon={SHARE_ICON_CLIPBOARD}
@@ -39,7 +38,7 @@ function ExportDetectionsModal({ lines }: { lines: DetectedTuneLine[] }) {
               setCopied(ok ? 'yes' : 'failed');
               // A failure keeps the modal open: nothing reached the clipboard,
               // so closing would read as success.
-              if (ok) setTimeout(closeModal, 900);
+              if (ok) setTimeout(close, 900);
             });
           }}
         />
@@ -53,7 +52,7 @@ function ExportDetectionsModal({ lines }: { lines: DetectedTuneLine[] }) {
         icon={SHARE_ICON_CSV}
         label="CSV"
         desc={t('library.export.csvDesc')}
-        onClick={() => { exportDetectedTunesCSV(lines); closeModal(); }}
+        onClick={() => { exportDetectedTunesCSV(lines); close(); }}
       />
       <ShareChoiceCard
         icon={SHARE_ICON_TXT}
@@ -66,7 +65,7 @@ function ExportDetectionsModal({ lines }: { lines: DetectedTuneLine[] }) {
 }
 
 export function showExportDetectionsModal(lines: DetectedTuneLine[]): void {
-  const body = document.createElement('div');
-  render(<ExportDetectionsModal lines={lines} />, body);
-  showModal(t('library.exportSelected'), body, []);
+  // This window, not whichever is in front 900 ms after a copy.
+  const { el, cleanup } = renderModalBody(<ExportDetectionsModal lines={lines} close={() => { closeModalOf(el); cleanup(); }} />);
+  showModal(t('library.exportSelected'), el, [], { onDismiss: cleanup });
 }

@@ -1,7 +1,6 @@
-import { render } from 'preact';
 import { useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
-import { showModal, closeModal } from '../../components/modal';
+import { showModal, closeModalOf, renderModalBody } from '../../components/modal';
 import { copyText, downloadCadenceFile } from '../../services/fileTransfer';
 import { ShareChoiceCard, SHARE_ICON_TXT, SHARE_ICON_CLIPBOARD } from '../../session/ui/ShareSessionModal';
 
@@ -9,7 +8,7 @@ import { ShareChoiceCard, SHARE_ICON_TXT, SHARE_ICON_CLIPBOARD } from '../../ses
 // A file or the clipboard, as the detections' text is exported
 // (ExportDetectionsModal.tsx — the user, 2026-11-28: "like elsewhere").
 
-function ExportAbc({ text, fileName }: { text: string; fileName: string }) {
+function ExportAbc({ text, fileName, close }: { text: string; fileName: string; close: () => void }) {
   const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
   return (
     <div class="space-y-2">
@@ -19,7 +18,7 @@ function ExportAbc({ text, fileName }: { text: string; fileName: string }) {
         icon={SHARE_ICON_TXT}
         label={t('library.export.file')}
         desc={t('transcription.export.fileDesc', { name: fileName })}
-        onClick={() => { downloadCadenceFile(text, fileName); closeModal(); }}
+        onClick={() => { downloadCadenceFile(text, fileName); close(); }}
       />
       <ShareChoiceCard
         icon={SHARE_ICON_CLIPBOARD}
@@ -29,7 +28,7 @@ function ExportAbc({ text, fileName }: { text: string; fileName: string }) {
           void copyText(text).then(ok => {
             setCopied(ok ? 'yes' : 'failed');
             // a failure keeps the dialog open: closing would read as success
-            if (ok) setTimeout(closeModal, 900);
+            if (ok) setTimeout(close, 900);
           });
         }}
       />
@@ -38,7 +37,7 @@ function ExportAbc({ text, fileName }: { text: string; fileName: string }) {
 }
 
 export function showExportAbcModal(text: string, fileName: string): void {
-  const body = document.createElement('div');
-  render(<ExportAbc text={text} fileName={fileName} />, body);
-  showModal(t('transcription.menu.export'), body, [], { onDismiss: () => render(null, body) });
+  // This window, not whichever is in front 900 ms after a copy.
+  const { el, cleanup } = renderModalBody(<ExportAbc text={text} fileName={fileName} close={() => { closeModalOf(el); cleanup(); }} />);
+  showModal(t('transcription.menu.export'), el, [], { onDismiss: cleanup });
 }

@@ -133,6 +133,11 @@ export function externalIndexOf(id: string | null): ExternalIndexDescriptor | un
 /** Where the index is kept on this device. */
 export const indexStorageKey = (d: ExternalIndexDescriptor): string => d.storageKey ?? `externalIndex:${d.id}`;
 
+/** A link template, when it is a web page's. An index added by its address has
+ *  that checked as it is read (indexFile.ts); one named by a received analysis
+ *  has not been, and what comes out goes in an `href`. */
+const webTemplate = (url: string | undefined): string | undefined => (url && /^https?:\/\//i.test(url) ? url : undefined);
+
 /** The page of a tune — of its setting when it is one of the same index (a
  *  card's version of a TheSession tune has no page there: the tune's then) —
  *  or null when its index gives none. */
@@ -140,10 +145,11 @@ export function tuneLinkOf(tuneId: string, settingId?: string): string | null {
   const d = externalIndexOf(indexOfId(tuneId));
   if (!d) return null;
   const tune = encodeURIComponent(localIdOf(tuneId));
-  if (settingId && d.settingUrl && indexOfId(settingId) === d.id) {
-    return d.settingUrl.replace('{tune}', tune).replace('{setting}', encodeURIComponent(localIdOf(settingId)));
+  const settingUrl = webTemplate(d.settingUrl);
+  if (settingId && settingUrl && indexOfId(settingId) === d.id) {
+    return settingUrl.replace('{tune}', tune).replace('{setting}', encodeURIComponent(localIdOf(settingId)));
   }
-  return d.tuneUrl ? d.tuneUrl.replace('{tune}', tune) : null;
+  return webTemplate(d.tuneUrl)?.replace('{tune}', tune) ?? null;
 }
 
 /** The tune a card is in a downloaded index, from its `externalId` — the same

@@ -4,7 +4,9 @@
 // directly. Thin on purpose: a component here decides the LOOK, never what the
 // control does.
 import type { ComponentChildren, JSX } from 'preact';
+import { useEffect, useRef } from 'preact/hooks';
 import { CheckIcon, WarningTriangleIcon, CrossIcon, HelpIcon } from './icons';
+import { announce } from './announce';
 import { t } from '../services/i18nService';
 
 type ButtonProps = Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, 'size' | 'label'>;
@@ -182,11 +184,55 @@ export function InlineStatus({ tone = 'info', children, class: cls = '' }: {
     : tone === 'warn' ? <WarningTriangleIcon size={12} />
     : tone === 'success' ? <CheckIcon size={12} />
     : null;
+  // An error interrupts, as an alert; how a task ended is said when the reader
+  // has a moment. Not 'info': progress, whose every step would be read out.
+  const lineRef = useRef<HTMLParagraphElement>(null);
+  const said = useRef('');
+  useEffect(() => {
+    const text = lineRef.current?.textContent ?? '';
+    if ((tone !== 'success' && tone !== 'warn') || text === said.current) return;
+    said.current = text;
+    announce(text);
+  });
   return (
-    <p role={tone === 'error' ? 'alert' : undefined} class={`flex items-start gap-1.5 text-xs ${TONE_CLASS[tone]}${cls ? ' ' + cls : ''}`}>
+    <p ref={lineRef} role={tone === 'error' ? 'alert' : undefined} class={`flex items-start gap-1.5 text-xs ${TONE_CLASS[tone]}${cls ? ' ' + cls : ''}`}>
       {icon && <span class="shrink-0 flex items-center h-4">{icon}</span>}
       <span class="min-w-0">{children}</span>
     </p>
+  );
+}
+
+/** The checkbox at the head of a list's row. Drawn at 14 px, pressed at 32: the
+ *  margin around it is its own, so a press just beside it ticks the row
+ *  instead of opening it. `onToggle` is told whether Shift was held, which a
+ *  `change` event does not say. */
+export function RowCheckbox({ checked, label, onToggle }: {
+  checked: boolean;
+  label: string;
+  onToggle: (shift: boolean) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const shift = useRef(false);
+  return (
+    <span
+      class="shrink-0 flex p-[9px] -m-[9px] cursor-pointer"
+      onMouseDown={(e) => { e.stopPropagation(); shift.current = e.shiftKey; if (e.shiftKey) e.preventDefault(); }}
+      // Not a <label>: Firefox ignores a Shift+click on one.
+      onClick={(e) => { e.stopPropagation(); if (e.target !== inputRef.current) inputRef.current?.click(); }}
+    >
+      <input
+        ref={inputRef}
+        type="checkbox"
+        checked={checked}
+        aria-label={label}
+        class={`card-checkbox shrink-0 transition-opacity ${checked ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'}`}
+        onChange={() => {
+          const range = shift.current;
+          shift.current = false;
+          onToggle(range);
+        }}
+      />
+    </span>
   );
 }
 

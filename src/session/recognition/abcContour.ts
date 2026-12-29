@@ -1,4 +1,5 @@
 import init, { contour, contourOfAbc } from '../../../vendor/abccontour/abccontour.js';
+import { completedAbc } from './abcHeader';
 import type { IndexFileSetting } from './indexFile';
 
 // ── ABC → recognition contour: Cadence's reader ──────────────────────────────
@@ -29,7 +30,7 @@ import type { IndexFileSetting } from './indexFile';
  *  all of TheSession's contours again at its next build. The cards' cache is
  *  told apart by its key instead (indexStore.ts's KV_CARD_CONTOURS): give it a
  *  new one at the same time. */
-export const ABC_READER_VERSION = 1;
+export const ABC_READER_VERSION = 2;   // 2 since 2026-12-29: a dotted pair (`G>F`) as two quavers
 
 let ready: Promise<void> | null = null;
 
@@ -56,10 +57,17 @@ function orNull(read: () => string | undefined): string | null {
 }
 
 /** The contour of a whole ABC text — a card's version, its header included —
- *  its first tune; null when nothing can be played of it. After
- *  initAbcContour. */
+ *  its first tune; null when nothing can be played of it. A header the reader
+ *  cannot do with is completed as abcjs reads it (abcHeader.ts), never one it
+ *  reads. After initAbcContour. */
 export function abcContour(abc: string): string | null {
-  return orNull(() => contourOfAbc(abc));
+  let contour = orNull(() => contourOfAbc(abc));
+  if (contour !== null) return contour;
+  for (const text of completedAbc(abc)) {
+    contour = orNull(() => contourOfAbc(text));
+    if (contour !== null) return contour;
+  }
+  return null;
 }
 
 /** The contour of an index's setting: its body under the header FolkFriend's

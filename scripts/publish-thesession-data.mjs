@@ -20,7 +20,9 @@
 // The export is read from TheSession-data only when one of the four files'
 // latest commit differs from what the published database.json was made from:
 // an unchanged week copies our own published file back. If GitHub cannot be
-// reached, the published one is kept as it is (a week late beats no index);
+// reached, or its LFS storage does not give the files (its quota is not ours),
+// the published one is kept as it is, under its own sha, so that the next run
+// tries again (a week late beats no index, and beats a deploy that fails);
 // with neither, the step fails.
 //
 // tunes.json and aliases.json are published as well, as they are, for the
@@ -51,6 +53,9 @@ const SOURCES = {
 const LEGACY_FILES = ['tunes', 'aliases'];
 const PUBLISHED = 'https://batpapa.github.io/Cadence/data/thesession';
 
+/** A server that takes the request and says nothing must not hold the deploy. */
+const TIMEOUT_MS = 120_000;
+
 const args = process.argv.slice(2);
 const arg = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
 const out = arg('--out', 'dist/data/thesession');
@@ -65,7 +70,7 @@ const POINTER_HEAD = 'version https://git-lfs.github.com/spec/';
 /** The latest commit touching `path`: { sha, date }. */
 async function latestCommit(path) {
   const url = `https://api.github.com/repos/${OWNER}/${REPO}/commits?path=${encodeURIComponent(path)}&per_page=1`;
-  const res = await fetch(url, { headers: apiHeaders });
+  const res = await fetch(url, { headers: apiHeaders, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!res.ok) throw new Error(`GitHub commits fetch failed for ${path}: ${res.status}`);
   const [c] = await res.json();
   if (!c) throw new Error(`no commit for ${path}`);
@@ -73,7 +78,7 @@ async function latestCommit(path) {
 }
 
 async function text(url) {
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   return res.text();
 }
@@ -113,13 +118,35 @@ async function keepLegacy() {
   }
 }
 
+/** database.json made from the export's four files, with those files; null,
+ *  said in the log, when one of them cannot be had. */
+async function makeDatabase() {
+  try {
+    const bodies = {};
+    for (const [name, path] of Object.entries(SOURCES)) {
+      bodies[name] = await fromRepository(path, latest[name].sha);
+      console.log(`[thesession-data] ${name}: fetched ${latest[name].sha.slice(0, 7)} (${latest[name].date})`);
+    }
+    const rows = Object.fromEntries(Object.entries(bodies).map(([name, body]) => [name, checkedRows(name, body)]));
+    return { bodies, rows, database: buildDatabase(rows.tunes, rows.aliases, rows.setting_popularity, rows.tune_popularity) };
+  } catch (e) {
+    console.log(`::warning::[thesession-data] the new export could not be read (${e.message})`);
+    return null;
+  }
+}
+
 /** One name for an export: its files' commit, the one they share every week —
  *  all of them when they do not. */
 const exportSha = commits => [...new Set(commits.map(c => c.sha))].join('+');
 
 const published = from === 'none' ? null : await text(`${from}/meta.json`).then(JSON.parse).catch(() => null);
 const old = published?.files?.database;
-const meta = { files: {} };
+/** `source` and `license`: for whoever comes across these files on their own. */
+const meta = {
+  source: `https://github.com/${OWNER}/${REPO}`,
+  license: 'https://opendatacommons.org/licenses/odbl/1-0/',
+  files: {},
+};
 mkdirSync(out, { recursive: true });
 
 const latest = {};
@@ -127,37 +154,36 @@ for (const [name, path] of Object.entries(SOURCES)) {
   try {
     latest[name] = await latestCommit(path);
   } catch (e) {
-    console.warn(`[thesession-data] ${e.message}`);
+    console.log(`::warning::[thesession-data] ${e.message}`);
   }
 }
 const known = Object.keys(SOURCES).every(name => latest[name]);
 const sha = known ? exportSha(Object.values(latest)) : null;
 
-// Unchanged upstream (or GitHub unreachable): our own published copy — when it
-// reads as one of this format: one of another (DATABASE_FORMAT raised since)
-// is made again.
+// A new export: read, checked and made into one before anything is written.
+const upToDate = known && old?.sha === sha;
+let made = known && !upToDate ? await makeDatabase() : null;
+
+// Unchanged upstream, or not to be had: our own published copy — when it reads
+// as one of this format: one of another (DATABASE_FORMAT raised since) is made
+// again.
 let kept = null;
-if (old && (!known || old.sha === sha)) {
+if (old && !made) {
   try {
     kept = checkedDatabase(await text(`${from}/database.json`));
   } catch (e) {
     console.warn(`[thesession-data] database: published copy not kept (${e.message})`);
+    if (upToDate) made = await makeDatabase();
   }
 }
 
 if (kept) {
-  console.log(`[thesession-data] database: published copy kept (${old.sha.slice(0, 7)}, ${old.date})${known ? '' : ' — GitHub unreachable'}`);
+  console.log(`[thesession-data] database: published copy kept (${old.sha.slice(0, 7)}, ${old.date})`);
   writeFileSync(join(out, 'database.json'), kept);
   meta.files.database = old;
   await keepLegacy();
-} else if (known) {
-  const bodies = {};
-  for (const [name, path] of Object.entries(SOURCES)) {
-    bodies[name] = await fromRepository(path, latest[name].sha);
-    console.log(`[thesession-data] ${name}: fetched ${latest[name].sha.slice(0, 7)} (${latest[name].date})`);
-  }
-  const rows = Object.fromEntries(Object.entries(bodies).map(([name, body]) => [name, checkedRows(name, body)]));
-  const database = buildDatabase(rows.tunes, rows.aliases, rows.setting_popularity, rows.tune_popularity);
+} else if (made) {
+  const { bodies, rows, database } = made;
   writeFileSync(join(out, 'database.json'), JSON.stringify(database));
   meta.files.database = {
     sha,
@@ -170,11 +196,11 @@ if (kept) {
     meta.files[name] = { ...latest[name], rows: rows[name].length };
   }
 } else if (published?.files?.tunes && published?.files?.aliases) {
-  // GitHub unreachable, and no database.json of this format to keep (the
+  // The export not to be had, and no database.json of this format to keep (the
   // first run since it, or one of another format): the legacy files kept,
   // without it — devices keep what they have, and the next run makes it. A
   // deploy is not failed for that week.
-  console.warn('[thesession-data] database: GitHub unreachable and none to keep — left out this run');
+  console.log('::warning::[thesession-data] database: not to be had, and none to keep — left out this run');
   await keepLegacy();
 } else {
   throw new Error('[thesession-data] database: neither TheSession-data nor a published copy');

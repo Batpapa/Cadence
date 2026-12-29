@@ -1,8 +1,7 @@
 // ── Drive reconciliation policy ──────────────────────────────────────────────
 // The decision table for "local vs Drive", extracted PURE so it can be unit
-// tested exhaustively (driveService.ts touches localStorage at module eval and
-// cannot be imported under node). driveService feeds it from its bookkeeping
-// and applies its verdict — no I/O happens here.
+// tested exhaustively. driveService feeds it from its bookkeeping and applies
+// its verdict — no I/O happens here.
 //
 // Trust model (2026-08-31 redesign, after a real user lost hours of work):
 //  - "Did Drive move?" is answered by Drive's own server-side file `version`

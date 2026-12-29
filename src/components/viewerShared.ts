@@ -86,6 +86,15 @@ export interface ViewerHooks {
  *  device, typically). */
 export type ViewerSaveOutcome = 'saved' | 'refused' | 'failed';
 
+/** `url` — an object URL of a file shown in the dialog — let go of as the
+ *  dialog goes, and returned: until then the browser keeps the whole file,
+ *  a copy at every opening. No sooner: a PDF given the whole page is read
+ *  again from it, an enlarged picture too. */
+export function untilClosed(ctx: Pick<ViewerContext, 'whenClosed'>, url: string): string {
+  ctx.whenClosed(() => URL.revokeObjectURL(url));
+  return url;
+}
+
 // ── MIME helpers ──────────────────────────────────────────────────────────────
 
 export function isText(entry: FileEntry): boolean {
@@ -114,6 +123,9 @@ export interface PreviewModalOpts {
    *  opened from a detection, in the key it was played in (2026-11-07). The
    *  reader's own transposition from there, never stored either. */
   initialTranspose?: number;
+  /** A line said over an ABC score for as long as it is open: what its reader
+   *  would otherwise take for granted, and be wrong about. */
+  notice?: string;
   /** Called when the user stars a version as the new default. Independent of
    *  `onSave` — available in read-only contexts (study) too, since picking a
    *  favorite version isn't "editing" the card's content. */

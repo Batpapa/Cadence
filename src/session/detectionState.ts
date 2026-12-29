@@ -1,6 +1,6 @@
 import type { Detection, DetectionAlternate, DetectionEvent, TunesetRecord } from './model';
 import { reconcileTunesets } from './tunesets';
-import { chainsOf } from './ui/timelineModel';
+import { chainsOf } from './timelineModel';
 import { viterbiPickOf, withManualAlternate } from './model';
 import { alignKey, alignedBounds } from './boundSuggest';
 
@@ -71,8 +71,13 @@ export interface DetectionConfirmation {
    *  re-analysis's only (carryOver, 2026-12-17): a confirmation given while
    *  the recording runs vouches for a tune, never for where it starts. */
   bounds?: { start: number; end: number };
+  /** Carried over by a re-analysis (carryOver): it needs a real overlap to
+   *  take one of the decoder's detections (coversEnough). Never on one given
+   *  while the recording runs. */
+  carried?: true;
   /** The detection as last shown — what stays on screen should the decoder
-   *  abandon the whole range. */
+   *  abandon the whole range. Of a carried one, as the analysis being redone
+   *  held it, whatever it stood on while the decoder was still at work. */
   last: Detection;
 }
 
@@ -91,6 +96,17 @@ export function provisionalEnd(d: Detection): number {
 function overlap(c: { start: number; end: number }, d: Detection): number {
   const cEnd = Math.max(c.end, c.start + 1e-3);
   return Math.max(0, Math.min(cEnd, provisionalEnd(d)) - Math.max(c.start, d.start));
+}
+
+/** Whether an overlap of `o` seconds is the two being one stretch: at least
+ *  half of the shorter. What a re-analysis asks before anything the user put on
+ *  the old list goes to a detection of the new one (2026-12-29). A detection
+ *  added by hand fills the very hole its neighbour runs a few seconds into —
+ *  the bounds the decoder gives are not yet put on the passes — and any
+ *  overlap at all made it take that neighbour's place, or be taken by it: a
+ *  whole tune gone from the list either way. */
+function coversEnough(o: number, a: { start: number; end: number }, b: { start: number; end: number }): boolean {
+  return o > 0 && o >= Math.min(a.end - a.start, b.end - b.start) / 2;
 }
 
 /** The version a confirmation shows its tune in. A confirmation vouches for a
@@ -176,6 +192,7 @@ export function resolveDetections(
       // Sorted by start: past the range's end, nothing can overlap it.
       if (d.start >= Math.max(c.end, c.start + 1e-3)) break;
       const o = overlap(c, d);
+      if (c.carried && !coversEnough(o, c, { start: d.start, end: provisionalEnd(d) })) continue;
       if (o > pickOverlap || (o > 0 && o === pickOverlap && d.id === c.id)) {
         pick = d;
         pickOverlap = o;
@@ -267,7 +284,13 @@ export class DetectionTracker {
   finish(events: readonly DetectionEvent[]): void {
     this.final = true;
     this.apply(events);
-    this.settleCarried();
+  }
+
+  /** The end without the decoder's last events (its worker is gone): what it
+   *  had not settled is closed as it stands, at `end` when still open. */
+  finishWithout(end: number): void {
+    this.finish([...this.raw.values()].filter(d => !d.finalized)
+      .map(d => ({ type: 'close', detection: { ...d, end: d.end ?? Math.max(d.start, end), finalized: true } })));
   }
 
   list(): Detection[] {
@@ -382,7 +405,7 @@ export class DetectionTracker {
   // fixed. So it is anchored on WHEN that detection started, and lands after
   // every update on the detection starting nearest that instant — following it
   // as its start moves.
-  private readonly setMarks: Array<{ at: number; opens: boolean }> = [];
+  private readonly setMarks: Array<{ at: number; opens: boolean; carriedFrom?: string }> = [];
   /** Shown id → the mark it carries. */
   private markOf = new Map<string, { at: number; opens: boolean }>();
 
@@ -440,7 +463,9 @@ export class DetectionTracker {
   //  • a detection confirmed — or rated, which confirms (2026-10-10), or added
   //    by hand — is a confirmation from the start, under its own id (so its
   //    rating stays linked), with its tune, its heart, its note and the tunes
-  //    named by hand; set by hand, its bounds too, over the decoder's;
+  //    named by hand; set by hand, its bounds too, over the decoder's. It goes
+  //    to the detection it shares most with, at least half of the shorter of
+  //    the two; none, and it stays as it was, its neighbours giving way;
   //  • a heart or a note on a detection NOT confirmed belongs to that stretch
   //    of the recording, not to the tune (the user): it goes to the detection
   //    found there once the decoder is done, whatever its tune — one that
@@ -458,15 +483,37 @@ export class DetectionTracker {
    *  decoder is done. */
   private targets = new Map<string, string>();
 
-  /** Lays what `previous` carries over this re-analysis — before any window.
-   *  `rated`: whether a detection holds a rating (on a card, which this
-   *  cannot see). */
+  /** The analysis as last laid (carryOver), by detection. */
+  private laid = new Map<string, Detection>();
+  /** Its detections laid as confirmations: one missing from
+   *  `confirmations` since was handed back to the decoder on this screen. */
+  private readonly seeded = new Set<string>();
+
+  /** Lays what `previous` carries over this re-analysis — before any window,
+   *  and again at the end with the analysis as it stands THEN (2026-12-29): its
+   *  summary stays open to edits while this runs, and a Drive copy can bring
+   *  some too. What was put on it meanwhile counts as if it had been there from
+   *  the start, except where this screen changed the same thing: the answer
+   *  given on what the re-analysis shows stands. `rated`: whether a detection
+   *  holds a rating (on a card, which this cannot see). */
   carryOver(previous: { annotations: readonly Detection[]; tunesets?: readonly TunesetRecord[] }, rated: (d: Detection) => boolean): void {
+    const was = this.laid;
+    this.laid = new Map(previous.annotations.map(d => [d.id, d]));
+    // Deleted meanwhile, a hand-added one with it.
+    for (const id of was.keys()) if (!this.laid.has(id) && this.confirmations.get(id)?.seq === 0) this.confirmations.delete(id);
+    this.carried = [];
     for (const d of previous.annotations) {
+      const before = was.get(d.id);
+      if (before?.opensSet !== d.opensSet) {
+        const at = this.setMarks.findIndex(m => m.carriedFrom === d.id);
+        if (at !== -1) this.setMarks.splice(at, 1);
+        if (d.opensSet !== undefined) this.setMarks.push({ at: d.start, opens: d.opensSet, carriedFrom: d.id });
+      }
+      const held = this.confirmations.get(d.id);
+      if (this.seeded.has(d.id) && !held) continue;
       const end = d.end ?? d.start;
-      if (d.opensSet !== undefined) this.setMarks.push({ at: d.start, opens: d.opensSet });
       if (d.userConfirmed || d.manual || rated(d)) {
-        this.confirmations.set(d.id, {
+        const next: DetectionConfirmation = {
           id: d.id,
           start: d.start,
           end,
@@ -476,9 +523,19 @@ export class DetectionTracker {
           manualAlternates: d.manualAlternates,
           ...(d.notes ? { notes: d.notes } : {}),
           ...(d.boundsByHand ? { bounds: { start: d.start, end } } : {}),
+          carried: true,
           last: { ...d, end, finalized: true },
-        });
-      } else {
+        };
+        if (held && before) {
+          if (held.seq > 0) { next.seq = held.seq; next.pick = held.pick; }
+          if (held.liked !== before.liked) next.liked = held.liked;
+          if ((held.notes ?? '') !== (before.notes ?? '')) next.notes = held.notes;
+          if (held.manualAlternates !== before.manualAlternates) next.manualAlternates = held.manualAlternates;
+        }
+        this.confirmations.set(d.id, next);
+        this.seeded.add(d.id);
+      } else if (!held || held.seq === 0) {
+        this.confirmations.delete(d.id);
         this.carried.push({ id: d.id, start: d.start, end, liked: d.liked, ...(d.notes ? { notes: d.notes } : {}) });
       }
     }
@@ -493,9 +550,10 @@ export class DetectionTracker {
     return this.targets;
   }
 
-  /** Once the decoder is done: the hearts and notes carried go to their
+  /** The end of a re-analysis, once the decoder is done (finish) and before
+   *  the analysis is saved: the hearts and notes carried go to their
    *  stretches, and the sets follow their detections. */
-  private settleCarried(): void {
+  settleCarried(): void {
     if (this.carriedSettled) return;
     this.carriedSettled = true;
     const shown = this.list();
@@ -512,7 +570,7 @@ export class DetectionTracker {
       for (const d of shown) {
         const dEnd = provisionalEnd(d);
         const o = Math.min(m.end, dEnd) - Math.max(m.start, d.start);
-        if (o <= 0 || o < Math.min(m.end - m.start, dEnd - d.start) / 2) continue;
+        if (!coversEnough(o, m, { start: d.start, end: dEnd })) continue;
         if (o > most) { best = d; most = o; }
       }
       if (best) this.targets.set(m.id, best.id);
@@ -659,34 +717,43 @@ export class DetectionTracker {
     // should the decoder abandon its range.
     for (const d of this.resolution.detections) {
       const c = this.confirmations.get(d.id);
-      if (c && this.resolution.claims.has(c.id)) c.last = d;
+      if (c && !c.carried && this.resolution.claims.has(c.id)) c.last = d;
     }
     this.placeSetMarks();
   }
 
-  /** A re-analysis's bounds set by hand (DetectionConfirmation.bounds), over
-   *  the decoder's and the passes': each confirmed detection carrying them
-   *  shows them, and its neighbours give way — shortened to its edge, or gone
-   *  when they lie wholly inside it. Never two detections over one stretch
-   *  (the user: no overlaps). A confirmed neighbour is shortened, never
-   *  dropped. */
+  /** A re-analysis's bounds over the decoder's: those set by hand
+   *  (DetectionConfirmation.bounds), and those of a carried confirmation
+   *  standing on nothing — shown, their neighbours give way: shortened to
+   *  their edge, or gone when they lie wholly inside. Never two detections
+   *  over one stretch (the user: no overlaps). A confirmed neighbour is
+   *  shortened, never dropped; two standing on nothing were side by side in
+   *  the analysis being redone, and stay as they were. */
   private withHandBounds(dets: Detection[]): Detection[] {
-    const held = dets.flatMap(d => {
-      const b = this.confirmations.get(d.id)?.bounds;
-      return b && this.resolution.claims.has(d.id) ? [{ id: d.id, ...b }] : [];
-    });
+    const byHand = new Map<string, { start: number; end: number }>();
+    const alone = new Set<string>();
+    for (const d of dets) {
+      const c = this.confirmations.get(d.id);
+      if (c?.bounds) byHand.set(d.id, c.bounds);
+      if (c?.carried && !this.resolution.claims.has(d.id)) alone.add(d.id);
+    }
+    const held = [...[...byHand.keys()].filter(id => !alone.has(id)), ...alone];
     if (held.length === 0) return dets;
     let out = dets.map(d => {
-      const b = held.find(h => h.id === d.id);
+      const b = byHand.get(d.id);
       return b ? { ...d, start: b.start, end: b.end, boundsByHand: true as const } : d;
     });
-    for (const b of held) {
+    for (const id of held) {
+      // As it stands now: one held before it may have shortened it already.
+      const b = out.find(d => d.id === id);
+      if (!b) continue;
+      const bEnd = provisionalEnd(b);
       out = out.flatMap(d => {
-        if (d.id === b.id) return [d];
+        if (d.id === id || (alone.has(id) && alone.has(d.id))) return [d];
         const dEnd = provisionalEnd(d);
-        if (dEnd <= b.start || d.start >= b.end) return [d];
+        if (dEnd <= b.start || d.start >= bEnd) return [d];
         if (d.start < b.start) return [{ ...d, end: d.end === null ? null : Math.min(d.end, b.start) }];
-        if (dEnd > b.end) return [{ ...d, start: b.end }];
+        if (dEnd > bEnd) return [{ ...d, start: bEnd }];
         return this.confirmations.has(d.id) ? [d] : [];
       });
     }

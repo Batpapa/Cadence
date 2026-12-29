@@ -4,7 +4,7 @@ import { recoverOrphanedSessions } from '../recovery';
 import { showRecoveryFailures } from './RecoveryFailureModal';
 import { showLiveBackupOffers } from './LiveBackupOfferModal';
 import { sweepLiveBackups } from '../liveBackup';
-import { activeLive } from './sessionStore';
+import { activeLive } from '../sessionStore';
 import type { Analysis } from '../model';
 
 /** Every analysis, read once the recovery pass has run — for the two pages

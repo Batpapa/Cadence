@@ -4,9 +4,11 @@ import { learnedSoundLevel, recordSoundLevel } from './micLevel';
 import type { VersionWatchRequest, VersionWatchResponse } from './recognition/versionWatchWorker';
 import { attachStampedPcmWorklet } from './audio/pcmWorklet';
 import { openMicForMusic } from './audio/capture';
+import { startContext } from './audio/sources';
+import { t } from '../services/i18nService';
 import { WakeLockManager } from '../services/wakeLock';
 import { beginCaptureSession, endCaptureSession } from '../services/audioSession';
-import { MemoryRecorder } from '../thesessionEmbed/memoryRecorder';
+import { MemoryRecorder } from './audio/memoryRecorder';
 import { ANALYSIS_SAMPLE_RATE, FF_SAMPLE_RATE_MIN, FF_SAMPLE_RATE_MAX } from './sessionConfig';
 import type { LiveTap } from './audio/liveTap';
 
@@ -134,49 +136,71 @@ interface Feed {
 /** Starts listening to the microphone — following nothing until
  *  `setScore`. Call it from the tap: it is asked for before anything is
  *  awaited — an iPhone's audio session must allow recording first.
- *  `onEnded`: the microphone went (unplugged, taken by the system). */
-export async function startPlayAlong(onEnded: () => void): Promise<PlayAlong> {
+ *  `onEnded`: the microphone went (unplugged, taken by the system).
+ *  `closed`: the view closed while it opens — the microphone is given back at
+ *  once, whatever is still waited for. */
+export async function startPlayAlong(onEnded: () => void, closed?: AbortSignal): Promise<PlayAlong> {
   beginCaptureSession();
-  const opening = openMicForMusic();
-  let stream: MediaStream;
+  let stream: MediaStream | null = null;
+  let ctx: AudioContext | null = null;
+  const wake = new WakeLockManager();
+  let captured = true;
+  // Everything given back, whatever got as far as being opened: a microphone
+  // left open refused every other recording for the page (2026-12-29). Twice
+  // is once.
+  const release = () => {
+    stream?.getTracks().forEach(trk => trk.stop());
+    if (ctx && (ctx.state as string) !== 'closed') void ctx.close().catch(() => { /* closing */ });
+    wake.stop();
+    if (captured) { captured = false; endCaptureSession(); }
+  };
+  const goOn = () => { if (closed?.aborted) throw new DOMException('Closed while opening', 'AbortError'); };
+  closed?.addEventListener('abort', release);
   try {
-    stream = await opening;
+    stream = await openMicForMusic();
+    goOn();
+    ctx = playAlongContext();
+    // Asked for until it runs, as a live's: an iPhone refuses now and then,
+    // and leaves the asking unanswered while the system holds the audio.
+    await startContext(ctx);
+    goOn();
+    // Unlike a live, nothing here waits for it to come back.
+    if ((ctx.state as string) !== 'running') throw new Error(t('fileViewer.abc.playAlong.error.notStarted'));
+    const track = stream.getAudioTracks()[0];
+    const settings = (track?.getSettings?.() ?? {}) as MediaTrackSettings & { latency?: number };
+    const inputLatency = typeof settings.latency === 'number' && settings.latency >= 0 ? settings.latency : null;
+    const input = ctx.createMediaStreamSource(stream);
+    const made = await follow({
+      ctx, input, inputLatency: () => inputLatency, recordingStream: stream, recordingChannels: 1, borrowed: false,
+      release: () => {
+        try { input.disconnect(); } catch { /* already gone */ }
+        release();
+      },
+    });
+    if (closed?.aborted) made.client.stop();
+    goOn();
+    void wake.start();
+    track?.addEventListener('ended', () => { if (made.end()) onEnded(); });
+    return made.client;
   } catch (err) {
-    endCaptureSession();
+    release();
     throw err;
+  } finally {
+    closed?.removeEventListener('abort', release);
   }
-  let ctx = new AudioContext();
+}
+
+function playAlongContext(): AudioContext {
+  const ctx = new AudioContext();
   // A rate outside FolkFriend's range (sources.ts) gets a 48 kHz context,
   // which the browser resamples into — kept with the unified decoder, which
   // resamples any rate itself, by straight interpolation: the browser's
   // filters are the better way down from a very high rate.
   if (ctx.sampleRate < FF_SAMPLE_RATE_MIN || ctx.sampleRate > FF_SAMPLE_RATE_MAX) {
     void ctx.close().catch(() => { /* never started */ });
-    ctx = new AudioContext({ sampleRate: ANALYSIS_SAMPLE_RATE });
+    return new AudioContext({ sampleRate: ANALYSIS_SAMPLE_RATE });
   }
-  if (ctx.state === 'suspended') await ctx.resume().catch(() => { /* the next tap will */ });
-  const track = stream.getAudioTracks()[0];
-  const settings = (track?.getSettings?.() ?? {}) as MediaTrackSettings & { latency?: number };
-  const inputLatency = typeof settings.latency === 'number' && settings.latency >= 0 ? settings.latency : null;
-  const input = ctx.createMediaStreamSource(stream);
-  const wake = new WakeLockManager();
-  // Refused — an engine that will not load the worklet (the Fairphone 3's,
-  // 2026-12-10): the microphone given back, and the capture with it, which
-  // would otherwise hold a required update's screen for the page
-  // (services/updateRequired.ts) — release() is called then too.
-  const made = await follow({
-    ctx, input, inputLatency: () => inputLatency, recordingStream: stream, recordingChannels: 1, borrowed: false,
-    release: () => {
-      try { input.disconnect(); } catch { /* already gone */ }
-      stream.getTracks().forEach(trk => trk.stop());
-      void ctx.close().catch(() => { /* closing */ });
-      wake.stop();
-      endCaptureSession();
-    },
-  });
-  void wake.start();
-  track?.addEventListener('ended', () => { if (made.end()) onEnded(); });
-  return made.client;
+  return ctx;
 }
 
 /** Listens to a live recording's sound (liveTap.ts) — the live's own

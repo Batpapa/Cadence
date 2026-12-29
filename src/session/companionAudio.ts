@@ -3,7 +3,8 @@ import type { SyncedAudio } from './model';
 import { onNetworkChange, onUnmeteredNetwork } from './network';
 import { userKey, type UserKey } from '../userLocalKeys';
 import { bootSettled } from '../bootSettled';
-import { NetworkFailure, isOffline } from '../services/networkRequest';
+import { NetworkFailure, DeviceFullError, isOffline } from '../services/networkRequest';
+import { isQuotaError } from '../services/saveHealth';
 
 // ── A module's recordings, on this device and on Drive ───────────────────────
 // Written for the analyser (session/db.ts, where every rule below was learnt,
@@ -32,9 +33,8 @@ import { NetworkFailure, isOffline } from '../services/networkRequest';
 // One exception, the user's (2026-12-13): a copy here made out of date by a
 // repair elsewhere is replaced when its analysis is opened (refreshIfStale).
 //
-// store.ts and driveService are imported lazily, for session/db.ts's reason
-// (its storeModule): they read sessionStorage at evaluation, which a test
-// importing this without them would trip over.
+// store.ts and driveService are imported lazily, for session/db.ts's reason:
+// the workers import that module, and this one with it.
 
 function storeModule(): Promise<typeof import('../store')> {
   return import('../store');
@@ -134,9 +134,26 @@ export function companionAudio(host: CompanionAudioHost) {
     return host.syncByDefault(appState.value);
   }
 
-  async function recordSynced(id: string, entry: SyncedAudio): Promise<void> {
+  /** Records deleted since this page opened. An upload can end after its
+   *  record went, and its file is then nobody's — but a record merely ABSENT
+   *  says nothing: a recording is saved, and sent, before its analysis is. */
+  const _deleted = new Set<string>();
+
+  /** Called before the write that deletes them. */
+  function recordsDeleted(ids: readonly string[]): void {
+    for (const id of ids) _deleted.add(id);
+  }
+
+  /** False when the record was deleted while its recording was going up:
+   *  nothing is recorded then (2026-12-29). */
+  async function recordSynced(id: string, entry: SyncedAudio): Promise<boolean> {
     const { mutate } = await storeModule();
-    await mutate(user => host.record(user, id, entry));
+    let kept = true;
+    await mutate(user => {
+      kept = !_deleted.has(id) || host.ids(user).includes(id);
+      if (kept) host.record(user, id, entry);
+    });
+    return kept;
   }
 
   /** Drops the Drive record, and sends the Drive file to the user's trash unless
@@ -430,9 +447,12 @@ export function companionAudio(host: CompanionAudioHost) {
     const mimeType = audio.type || await host.mimeType(id) || 'audio/webm';
     const drive = await driveModule();
     const fileId = await drive.uploadCompanionFile(host.fileName(id, mimeType), audio, interactive);
-    await recordSynced(id, { fileId, mimeType, bytes: audio.size });
+    const kept = await recordSynced(id, { fileId, mimeType, bytes: audio.size });
     markUploadWanted(id, false);
-    host.onUploaded?.(id);
+    if (kept) host.onUploaded?.(id);
+    // As the deletion would have done, had the file been there. The orphans'
+    // sweep finds it otherwise: no record names it.
+    else await drive.trashCompanionFile(fileId).catch(e => console.warn(`${log} could not trash the recording of a deleted record`, e));
   }
 
   /** The recordings this device holds that are NOT on Drive.
@@ -512,6 +532,9 @@ export function companionAudio(host: CompanionAudioHost) {
     const drive = await driveModule();
     if (!drive.isDriveConnected() || !drive.hasDriveToken()) return 0;
 
+    // Read before the folder is listed: a copy recorded in between is not in
+    // the listing, and would pass for one deleted from the Drive.
+    const believed = Object.entries(await syncedNow());
     let onDrive: Set<string>;
     try {
       const root = await drive.findCompanionPath([], false);
@@ -522,14 +545,19 @@ export function companionAudio(host: CompanionAudioHost) {
       return 0;
     }
 
-    const stale = Object.entries(await syncedNow())
-      .filter(([, entry]) => entry && !onDrive.has(entry.fileId))
-      .map(([id]) => id);
+    const stale = believed.filter(([, entry]) => entry && !onDrive.has(entry.fileId));
     if (stale.length === 0) return 0;
 
     const { mutate } = await storeModule();
-    await mutate(user => host.drop(user, stale));
-    return stale.length;
+    let dropped = 0;
+    await mutate(user => {
+      // Those still naming the file looked for: a new copy may have replaced it.
+      const now = host.synced(user) ?? {};
+      const ids = stale.filter(([id, entry]) => now[id]?.fileId === entry.fileId).map(([id]) => id);
+      dropped = ids.length;
+      if (dropped) host.drop(user, ids);
+    });
+    return dropped;
   }
 
   /** The mirror of the backlog above: the recordings this device holds whose
@@ -639,9 +667,9 @@ export function companionAudio(host: CompanionAudioHost) {
     await dropSynced(id);
   }
 
-  /** After a conflict settled in THIS device's favour: takes back out of the
-   *  trash the recordings that decision resurrected — records another device
-   *  deleted, whose Drive copy went to the trash with them. Same reasoning, and
+  /** After a conflict: takes back out of the trash the recordings that the
+   *  decision resurrected — records deleted on the side it discarded, whose
+   *  Drive copy went to the trash with them. Same reasoning, and
    *  same narrowing to what the discarded state no longer had, as the
    *  attachments' reuploadResurrected. Drive unreachable: nothing touched. */
   async function untrashResurrected(discarded: AppStateLike): Promise<number> {
@@ -681,7 +709,7 @@ export function companionAudio(host: CompanionAudioHost) {
   async function refreshIfStale(id: string): Promise<void> {
     const local = await host.local.get(id);
     const entry = local ? await syncedOf(id) : undefined;
-    if (!local || !entry || !(entry.bytes > local.size)) return;
+    if (!local || !entry || !(entry.bytes > local.size) || noRoomFor.has(id)) return;
     await fetch(id, false).catch(() => null);
   }
 
@@ -750,11 +778,22 @@ export function companionAudio(host: CompanionAudioHost) {
     void attemptWantedUpload(id);
   }
 
+  /** Recordings this device had no room for, once down: not fetched again on
+   *  their own before the next start (2026-12-29 — an analysis opened over an
+   *  outdated copy brought the whole of it down each time, for nothing). */
+  const noRoomFor = new Set<string>();
+
   /** Keeps on this device a recording already brought down for one visit
    *  (downloadOnce), without fetching it again — what runDownload does once it
    *  has the bytes. */
   async function keepHere(id: string, blob: Blob): Promise<void> {
-    await host.local.put(id, blob);
+    try { await host.local.put(id, blob); }
+    catch (e) {
+      if (!isQuotaError(e)) throw e;
+      noRoomFor.add(id);
+      throw new DeviceFullError(blob);
+    }
+    noRoomFor.delete(id);
     audioFreed.set(id, false);
     arrivals.value = new Set([...arrivals.value, id]);
     void (await import('../services/storageService')).refreshStorageEstimate();
@@ -768,7 +807,8 @@ export function companionAudio(host: CompanionAudioHost) {
    *  Returns null when the Drive file is gone: the user may have deleted it from
    *  their own Drive, which is their right. The record is dropped in that case
    *  rather than left pointing at nothing, so the UI stops offering a download
-   *  that cannot work. */
+   *  that cannot work. Throws DeviceFullError, the bytes in it, when this
+   *  device has no room to keep them. */
   function fetch(id: string, interactive = true): Promise<Blob | null> {
     // One download per recording, whoever asks: the background pass and a tap on
     // the same passage would otherwise fetch it twice.
@@ -798,12 +838,9 @@ export function companionAudio(host: CompanionAudioHost) {
     // Drive can hand back a generic content type; keep the one that was recorded
     // so the <audio> element and the clip decoder get what they expect.
     const typed = blob.type ? blob : new Blob([blob], { type: entry.mimeType });
-    await host.local.put(id, typed);
     // Here again, so no longer "freed on purpose": whoever brought it back
     // wanted it.
-    audioFreed.set(id, false);
-    arrivals.value = new Set([...arrivals.value, id]);
-    void (await import('../services/storageService')).refreshStorageEstimate();
+    await keepHere(id, typed);
     return typed;
   }
 
@@ -857,6 +894,6 @@ export function companionAudio(host: CompanionAudioHost) {
     save, replaceCopy, refreshIfStale, queueUpload, upload, pendingUploads, uploadPending,
     reconcile, freeable, freeSynced, verifyCopies, unsync, untrashResurrected,
     load, probe, downloadOnce, keepHere, fetch, downloadProgress, arrivals,
-    freedIds, driveOnly, forget, forgetMarks,
+    freedIds, driveOnly, forget, forgetMarks, recordsDeleted,
   };
 }

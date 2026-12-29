@@ -24,7 +24,7 @@ export function sanitizeFileBase(name: string): string {
 }
 
 /** The name a file is SAVED under: its base cleaned as above, its extension as
- *  it was. Applied by every download (utils.ts's downloadBlob) since
+ *  it was. Applied by every download (fileTransfer.ts's downloadBlob) since
  *  2026-10-16, when a name template made "22:14" in an analysis's name
  *  ordinary — a name the app keeps as typed, and that Windows and Android
  *  refuse for a file. A base with nothing left is kept as it was. */

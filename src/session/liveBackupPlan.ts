@@ -1,4 +1,5 @@
 import type { Analysis, WindowResult } from './model';
+import type { DetectionConfirmation } from './detectionState';
 
 // ── Live backup: the decisions, without the I/O (2026-09-17) ────────────────────
 // A live recording can be copied to Drive while it runs (liveBackup.ts does the
@@ -70,6 +71,31 @@ export interface LiveBackupMeta {
    *  LEGACY until 2027-03-17 — live backups without a device signature, not written since 2026-09-17 (0c3f2a2): the fallback on deviceModel (stop writing deviceModel first). */
   device?: DeviceSignature;
   updatedAt: number;
+  /** What the local draft holds that the parts do not say: where the recording
+   *  was paused and for how long (Analysis.pauses, pauseDurations), and the
+   *  user's verdicts, applied again to the replayed detections. Absent when
+   *  there is none, and on backups written before 2026-12-29. */
+  pauses?: number[];
+  pauseDurations?: (number | null)[];
+  confirmations?: DetectionConfirmation[];
+}
+
+const isNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+
+/** Only what a recovery can use: a confirmation missing its range or its tune
+ *  is left out, never the whole backup with it. */
+function parseUserWord(m: Partial<LiveBackupMeta>): Pick<LiveBackupMeta, 'pauses' | 'pauseDurations' | 'confirmations'> {
+  const pauses = Array.isArray(m.pauses) && m.pauses.every(isNumber) ? m.pauses : [];
+  const durations = Array.isArray(m.pauseDurations) ? m.pauseDurations.map(d => (isNumber(d) ? d : null)) : [];
+  const confirmations = (Array.isArray(m.confirmations) ? m.confirmations as Partial<DetectionConfirmation>[] : [])
+    .filter((c): c is DetectionConfirmation => !!c && typeof c === 'object' && typeof c.id === 'string'
+      && isNumber(c.start) && isNumber(c.end) && isNumber(c.seq)
+      && typeof c.pick?.tuneId === 'string' && !!c.last && typeof c.last === 'object');
+  return {
+    ...(pauses.length ? { pauses } : {}),
+    ...(pauses.length && durations.length ? { pauseDurations: durations } : {}),
+    ...(confirmations.length ? { confirmations } : {}),
+  };
 }
 
 function parseSignature(raw: unknown): DeviceSignature | undefined {
@@ -101,6 +127,7 @@ export function parseBackupMeta(raw: unknown): LiveBackupMeta | null {
     deviceId: m.deviceId,
     deviceModel: typeof m.deviceModel === 'string' ? m.deviceModel : '',
     updatedAt: typeof m.updatedAt === 'number' ? m.updatedAt : 0,
+    ...parseUserWord(m),
   };
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectGaps, fillersFor, lostFrame, opusPacketSamples, repairGaps, repairLiveRecording } from './webmGapRepair';
+import { detectGaps, fillersFor, lostFrame, opusPacketSamples, recordedMs, repairGaps, repairLiveRecording } from './webmGapRepair';
 import { openAudioInput } from './clipExtract';
 import { fetchRemotePassage } from './remotePassage';
 
@@ -320,5 +320,21 @@ describe('repairLiveRecording', () => {
     expect(await repairLiveRecording(new Blob([Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3, 0x42)]), 1000)).toBeNull();
     // The recorder's duration says the timeline ran through a pause.
     expect(await repairLiveRecording(webm(GAPPY), 30_000)).toBeNull();
+  });
+});
+
+describe('recordedMs', () => {
+  it('is the end of the last packet, the file cut anywhere', async () => {
+    const file = webm(schedule(1000, () => 60));
+    const whole = await recordedMs(file);
+    expect(whole).toBeGreaterThan(59_900);
+    expect(whole).toBeLessThan(60_100);
+    const cut = await recordedMs(new Blob([file.slice(0, Math.floor(file.size / 2))], { type: file.type }));
+    expect(cut).toBeGreaterThan(29_000);
+    expect(cut).toBeLessThan(31_000);
+  });
+
+  it('is unknown for what cannot be read', async () => {
+    expect(await recordedMs(new Blob(['not a recording'], { type: 'audio/webm' }))).toBeNull();
   });
 });

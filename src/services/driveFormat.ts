@@ -13,8 +13,8 @@
  *  finds the data file by name anywhere in the Drive, and with several
  *  identities on one account would bind to someone else's.
  *
- *  Its own module: updateService reads it at its start, and driveService
- *  reads localStorage at its evaluation. */
+ *  Its own module: updateService reads it at its start, and imports
+ *  driveService later (a cycle otherwise). */
 export const DRIVE_FORMAT = 3;
 
 /** The last `minDriveFormat` a deployed version.json asked for, kept: the

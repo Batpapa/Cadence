@@ -191,8 +191,17 @@ const driveNote = (): unknown => (drive.payload() as unknown as { note?: string 
 /** A tab: a fresh module instance over the SHARED localStorage — which is
  *  exactly what a second tab of the same browser is. */
 async function openTab(local: AppState): Promise<Session> {
+  return openIn(await loadPage(), local);
+}
+
+async function loadPage(): Promise<Drive> {
   vi.resetModules();
-  const mod = await import('./driveService');
+  return import('./driveService');
+}
+
+/** The user opened in a page loaded sooner: it was on the notice « open in
+ *  another window » meanwhile (userWindow.ts). */
+function openIn(mod: Drive, local: AppState): Session {
   mod.initDriveForUser(USER);
   const s: Session = { mod, local, duringFlush: [] };
   // Mirrors main.ts's reconcileWithDrive, which is what flushSync's precondition
@@ -636,16 +645,53 @@ describe('the other routes to identical + same device', () => {
     // second later: under the frozen test clock, its stamp would otherwise be
     // that very write's, which no real clock produces.
     advance(1_000);
-    reboot.mod.adoptDriveVersionAsBase(result.version);
+    reboot.mod.adoptDriveVersionAsBase(result.version, result.driveTs);
     drive.nextUpload = 'error-before-commit';
     reboot.mod.syncToCloud(reboot.local);
     await reboot.mod.manualSync();
 
-    // Adopting a version without a content stamp leaves the phantom-bump guard
-    // with nothing to match on, so the next server-side churn re-raises the
-    // same question. A repeat, not a new cause.
+    // The answer stands: the content stamp was recorded with the version, so
+    // server-side churn is told from a write. Until 2026-12-29 only the version
+    // was, and the same question came back.
     drive.phantomBump();
-    expect(await reconcile(await openTab(reboot.local))).toEqual(SAME_DEVICE_IDENTICAL);
+    expect(await reconcile(await openTab(reboot.local))).toEqual({ screen: 'none' });
+  });
+
+  // 2026-12-29, on a real test account: the version read for the dialog was
+  // 127, Drive had moved it to 128 by itself before the answer.
+  it('"keep local" while Drive moved the version by itself: pushed, not asked again', async () => {
+    const s = await connectedAndInSync();
+    advance(60_000);
+    drive.writeAs(state({ note: 'from the other device' }), 'other-device', Date.now());
+    edit(s, u => { u.note = 'kept'; });
+    const result = s.mod.reconcileDriveData(await s.mod.readDriveFile(true));
+    expect(result.action).toBe('conflict');
+    if (result.action !== 'conflict') return;
+
+    drive.phantomBump();
+    advance(1_000);
+    s.mod.adoptDriveVersionAsBase(result.version, result.driveTs);
+    s.mod.syncToCloud(s.local);
+    await s.mod.manualSync();
+    expect(s.duringFlush.at(-1)).toEqual({ screen: 'none' });
+    expect(driveNote()).toBe('kept');
+  });
+
+  it('"keep local" while the other device wrote again: asked again, nothing overwritten', async () => {
+    const s = await connectedAndInSync();
+    advance(60_000);
+    drive.writeAs(state({ note: 'from the other device' }), 'other-device', Date.now());
+    edit(s, u => { u.note = 'kept'; });
+    const result = s.mod.reconcileDriveData(await s.mod.readDriveFile(true));
+    if (result.action !== 'conflict') throw new Error(result.action);
+
+    advance(1_000);
+    drive.writeAs(state({ note: 'a third write' }), 'other-device', Date.now());
+    s.mod.adoptDriveVersionAsBase(result.version, result.driveTs);
+    s.mod.syncToCloud(s.local);
+    await s.mod.manualSync();
+    expect(s.duringFlush.at(-1)?.screen).not.toBe('none');
+    expect(driveNote()).toBe('a third write');
   });
 
   it('a second tab flushing WHILE the first upload is in flight sees the same screen', async () => {
@@ -678,19 +724,39 @@ describe('the other routes to identical + same device', () => {
     expect(await reconcile(await openTab(s.local))).toEqual({ screen: 'none' });
   });
 
-  it('two tabs one after the other, no overlap: no divergence at all', async () => {
+  it('two tabs one after the other: the second replaces the first, and no conflict says so', async () => {
     // The bookkeeping lives in localStorage, which both tabs share, so a second
-    // tab pushing after the first simply reads the base the first recorded.
+    // tab pushing after the first simply reads the base the first recorded —
+    // and takes a copy it has never seen for its own. Nothing here can tell:
+    // it is why a user is open in one window at a time (userWindow.ts).
+    // Until 2026-12-29 this test counted the pushes and called it fine.
     const s = await connectedAndInSync();
     const other = await openTab(structuredClone(s.local));
     advance(60_000);
-    edit(s, u => { u.note = 'from tab A'; });
+    edit(s, u => { u.note = 'from tab A'; u['onlyInA'] = true; });
     await s.mod.manualSync();
     edit(other, u => { u.note = 'from tab B'; });
     await other.mod.manualSync();
     expect(drive.commits).toBe(3);
+    expect(drive.payload()).not.toHaveProperty('onlyInA');
     expect(other.duringFlush).toEqual([]);
     expect(await reconcile(await openTab(other.local))).toEqual({ screen: 'none' });
+  });
+
+  it('a tab whose user another window has taken sends nothing more', async () => {
+    const s = await connectedAndInSync();
+    vi.stubGlobal('navigator', { onLine: true, locks: { request: (_n: string, _o: unknown, cb: (l: object) => unknown) => Promise.resolve(cb({})) } });
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload });
+    const mine = await import('./userWindow');   // the instance this tab's driveService reads
+    expect(await mine.claimUserWindow(USER)).toBe(true);
+    advance(60_000);
+    storage.setItem('cadence_active_window:' + USER, 'the other window');
+    edit(s, u => { u.note = 'too late'; });
+    void s.mod.manualSync();
+    await flushMicrotasks();
+    expect(drive.commits).toBe(1);
+    expect(reload).toHaveBeenCalled();
   });
 });
 
@@ -848,6 +914,83 @@ describe('the cloud during a flush (2026-10-19)', () => {
   });
 });
 
+describe('disconnecting while something is under way', () => {
+  /** Holds the first request `which` matches: answered or cut by the test. */
+  const hold = (which: string): { answer: () => void; cut: () => void } => {
+    const held = { answer: () => {}, cut: () => {} };
+    const real = globalThis.fetch;
+    let taken = false;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (taken || !String(url).includes(which)) return real(url, init);
+      taken = true;
+      return new Promise((resolve, reject) => {
+        held.answer = () => resolve(real(url, init));
+        held.cut = () => reject(new TypeError('Failed to fetch'));
+      });
+    });
+    return held;
+  };
+  const LEFT = ['cadence_drive_synced_version_', 'cadence_drive_synced_ts_', 'cadence_drive_sync_failed_'].map(k => k + USER);
+  const expectDisconnected = (s: Session) => {
+    expect(s.mod.getDriveStatus()).toBe('disconnected');
+    expect(s.mod.driveSyncScheduled()).toBe(false);
+    expect(LEFT.map(k => storage.getItem(k))).toEqual([null, null, null]);
+  };
+
+  it.each(['answer', 'cut'] as const)('an upload that ends afterwards changes nothing (%s)', async (end) => {
+    const s = await connectedAndInSync();
+    expect(LEFT.map(k => storage.getItem(k) !== null)).toEqual([true, true, false]);
+    edit(s, u => { u.note = 'second'; });
+    const held = hold('/upload/');
+    const click = s.mod.manualSync();
+    await flushMicrotasks();
+    s.mod.disconnectDrive();
+    held[end]();
+    await click;
+    expectDisconnected(s);
+  });
+
+  it.each(['fields=version', 'alt=media'])('a Drive read that ends afterwards is not applied (%s)', async (which) => {
+    const s = await connectedAndInSync();
+    drive.writeAs(state({ note: 'theirs' }), 'other-device', Date.now());
+    const held = hold(which);
+    const read = s.mod.refreshFromDrive();
+    await flushMicrotasks();
+    s.mod.disconnectDrive();
+    held.answer();
+    await read;
+    expectDisconnected(s);
+    expect((s.local as unknown as { note: string }).note).toBe('first');
+  });
+
+  it('a copy still being written here when it is disconnected leaves no sync point', async () => {
+    const s = await connectedAndInSync();
+    s.mod.disconnectDrive();
+    s.mod.markSyncedAfterApply(Date.now(), '9');
+    expectDisconnected(s);
+  });
+
+  it('reconnected meanwhile, the next upload waits for the old one to end', async () => {
+    const s = await connectedAndInSync();
+    edit(s, u => { u.note = 'second'; });
+    const held = hold('/upload/');
+    const click = s.mod.manualSync();
+    await flushMicrotasks();
+    s.mod.disconnectDrive();
+    const r = await s.mod.connectDrive();
+    expect(r.action).toBe('conflict');
+    if (r.action === 'conflict') s.mod.adoptDriveVersionAsBase(r.version, r.driveTs);
+    edit(s, u => { u.note = 'third'; });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(driveNote()).toBe('first');
+    held.cut();
+    await click;
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(driveNote()).toBe('third');
+    expect(s.mod.getDriveStatus()).toBe('connected');
+  });
+});
+
 // ── Connecting reads before it binds (2026-12-06) ────────────────────────────
 // A search for the data file that Drive answered with an error used to read as
 // "no file": a SECOND cadence-data.json was created and this device synced it
@@ -942,6 +1085,80 @@ describe('connecting reads before it binds (2026-12-06)', () => {
     // the data file in it (driveLayout.createIdentity).
     expect(seen.created).toBe(3);
     expect(bound()).toBe('new-file');
+  });
+});
+
+describe('a Drive that keeps refusing', () => {
+  /** Every upload refused by `answer`; the times they left, in seconds. */
+  const refuse = (answer: () => unknown): number[] => {
+    const at: number[] = [];
+    const t0 = Date.now();
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!String(url).startsWith('https://www.googleapis.com/upload/')) return real(url, init);
+      at.push(Math.round((Date.now() - t0) / 1000));
+      return answer();
+    });
+    return at;
+  };
+  const full = () => new Response(JSON.stringify({ error: { errors: [{ reason: 'storageQuotaExceeded' }] } }), { status: 403 });
+  const down = () => response(500, {});
+
+  it('without room, the library is sent once, and the click is told why', async () => {
+    const s = await connectedAndInSync();
+    edit(s, u => { u.note = 'second'; });
+    const at = refuse(full);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(at).toEqual([30]);
+    expect(s.mod.getDriveStatus()).toBe('error');
+    expect(s.mod.driveSyncScheduled()).toBe(false);
+    await s.mod.manualSync();
+    expect(at).toHaveLength(2);
+    expect(s.mod.lastDriveSyncError()).toMatchObject({ name: 'DriveFullError' });
+    // Going on working does not send it again every 30 s; much later, a change
+    // finds out whether room was made.
+    for (let i = 0; i < 20; i++) { edit(s, u => { u.n = i; }); await vi.advanceTimersByTimeAsync(30_000); }
+    expect(at).toHaveLength(2);
+    expect(s.mod.getDriveStatus()).toBe('error');
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    vi.unstubAllGlobals();
+    vi.stubGlobal('localStorage', storage);
+    installFetch(drive);
+    edit(s, u => { u.note = 'third'; });
+    expect(s.mod.getDriveStatus()).toBe('pending');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(driveNote()).toBe('third');
+    expect(s.mod.getDriveStatus()).toBe('connected');
+  });
+
+  it('any other failure is tried again less and less often, whatever is edited meanwhile', async () => {
+    const s = await connectedAndInSync();
+    edit(s, u => { u.note = 'second'; });
+    const at = refuse(down);
+    for (let i = 0; i < 100; i++) { await vi.advanceTimersByTimeAsync(20_000); if (i > 2) edit(s, u => { u.n = i; }); }
+    const waits = at.map((x, i) => x - (at[i - 1] ?? 0));
+    expect(waits).toEqual([30, 30, 60, 120, 300, 900]);
+    // A click tries at once, and the waits start over.
+    await s.mod.manualSync();
+    expect(at).toHaveLength(7);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(at).toHaveLength(8);
+  });
+
+  it('a big recording refused for want of room is not taken up again by itself', async () => {
+    const s = await connectedAndInSync();
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) =>
+      String(url).includes('uploadType=multipart') ? (sent.push(init), full()) : real(url, init));
+    const sent: unknown[] = [];
+    const send = (bytes: number, asked = false) => s.mod.uploadCompanionFileInto('folder', 'x', new Blob([new Uint8Array(bytes)]), asked);
+    await expect(send(1000)).rejects.toThrow('drive_full');
+    await expect(send(2000)).rejects.toThrow('drive_full');
+    expect(sent).toHaveLength(1);
+    await expect(send(10)).rejects.toThrow('drive_full');     // might have fitted
+    expect(sent).toHaveLength(2);
+    await expect(send(1000, true)).rejects.toThrow('drive_full');
+    expect(sent).toHaveLength(3);
   });
 });
 
@@ -1159,5 +1376,43 @@ describe('an upload that lands after a newer one', () => {
     drive.write(earlier);                         // restored from Drive's history
     expect(await reconcile(s)).toEqual({ screen: 'apply' });
     expect(localNote(s)).toBe('first');
+  });
+});
+
+describe('a page left on the notice « open in another window », then used', () => {
+  it('knows for its own device\'s the upload the other window was cut in', async () => {
+    const other = await connectedAndInSync();
+    const page = await loadPage();
+    advance(60_000);
+    edit(other, u => { u.note = 'second'; });
+    drive.nextUpload = 'commit-then-hang';
+    void other.mod.manualSync();
+    await flushMicrotasks();
+    edit(other, u => { u.note = 'third'; });
+    advance(1_000);
+    const here = openIn(page, other.local);
+    expect(await reconcile(here)).toEqual({ screen: 'none' });
+    expect((here.local as unknown as { note: string }).note).toBe('third');
+  });
+
+  it('does not go back to an upload of the other window that lands late', async () => {
+    const other = await connectedAndInSync();
+    const page = await loadPage();
+    advance(60_000);
+    edit(other, u => { u.note = 'second'; });
+    drive.nextUpload = 'land-later';
+    void other.mod.manualSync();
+    await flushMicrotasks();
+    const land = drive.landLate!;
+    await vi.advanceTimersByTimeAsync(120_000);   // no answer: given up
+    edit(other, u => { u.note = 'third'; });
+    await other.mod.manualSync();
+    expect(driveNote()).toBe('third');
+    advance(1_000);
+    const here = openIn(page, other.local);
+    expect(await reconcile(here)).toEqual({ screen: 'none' });
+    land();
+    await reconcile(here);
+    expect((here.local as unknown as { note: string }).note).toBe('third');
   });
 });

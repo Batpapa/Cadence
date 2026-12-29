@@ -31,6 +31,47 @@ fn reads_a_whole_file_as_its_setting() {
 }
 
 #[test]
+fn reads_a_hornpipe_as_written() {
+    // abc2midi swings the equal quavers of an R: hornpipe: the quantiser then lost every other note
+    let tune = |r: &str, body: &str| contour_of_abc(&format!("X:1\nT:x\nR:{}\nM:4/4\nL:1/8\nK:C\n{}", r, body));
+    assert_eq!(tune("hornpipe", "CDEF GABc|").as_deref(), Some("moqrtvxy"));
+    for body in ["CDEF GABc|cBAG FEDC|", "C>DE>F G>AB>c|", "(3CDE FG A2 Bc|"] {
+        assert_eq!(tune("hornpipe", body), tune("reel", body), "{}", body);
+        assert_eq!(tune(" Hornpipe", body), tune("reel", body), "{}", body);
+    }
+}
+
+#[test]
+fn reads_a_dotted_pair_as_two_quavers() {
+    // the quantiser gave the long note two quavers and lost the short one: C>D E>F was C C E E
+    for body in ["C>D E>F G>AB>c|", "C3/2D/ E3/2F/ G3/2A/ B3/2c/|", "CDEFGABc|"] {
+        assert_eq!(c(body), "moqrtvxy", "{}", body);
+    }
+    assert_eq!(c("[EC]>D F>E|"), "qorq"); // (the highest note of a chord)
+    assert_eq!(c("C>>D E|"), "moq");
+    // the short note before the long one, longer notes, and the notes before they are quantised: untouched
+    assert_eq!(c("C<D E2|"), "mooqq");
+    assert_eq!(c("C2>D2 E2|"), "mmmoqq");
+    let notes = notes_of_abc("X:1\nT:x\nM:4/4\nL:1/8\nK:C\nC>D|", Ornaments::Plain).unwrap();
+    assert_eq!(notes, vec![(60, 359), (62, 119)]);
+}
+
+#[test]
+fn stops_at_the_end_of_a_line_that_ends_on_a_decoration() {
+    // abc2midi read on, into what a longer line before had left, or into the comment
+    assert_eq!(c("GABc GABc|\nCDEF T\n"), c("GABc GABc|\nCDEF \n"));
+    assert_eq!(c("CDEF|u% dance bee\n"), "moqr");
+    assert_eq!(c("CDEF|.\nGA|"), "moqrtv");
+}
+
+#[test]
+fn bounds_the_bars_of_rest_and_the_parts() {
+    assert_eq!(c("CD|Z100000000|EF|"), "moqr");
+    // (the order P: gives is not followed, the tune is read once as written: only its memory was at stake)
+    assert_eq!(contour_of_abc("X:1\nT:x\nP:(A9999)9999\nM:4/4\nL:1/8\nK:C\nP:A\nCD|").as_deref(), Some("mo"));
+}
+
+#[test]
 fn unfolds_repeats_and_endings() {
     assert_eq!(c("|:CD:|E|"), "momoq");
     assert_eq!(c("|:CD|1E:|2F|"), "moqmor");

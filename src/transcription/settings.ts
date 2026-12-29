@@ -62,11 +62,24 @@ export function transcribeSettingsOf(settings: TranscriptionSettings): Transcrib
   };
 }
 
-const MODE_WORD: Record<string, string> = { maj: 'major', min: 'minor', dor: 'dorian', mix: 'mixolydian' };
+/** ABC reads a mode by its first three letters. */
+const MODE_WORD: Record<string, string> = {
+  maj: 'major', ion: 'major', min: 'minor', aeo: 'minor',
+  dor: 'dorian', mix: 'mixolydian', lyd: 'lydian', phr: 'phrygian', loc: 'locrian',
+};
 
 /** The key of an ABC text as TheSession writes a key ("Gmajor", "F#minor") —
- *  the card's key tag (tagGroups.ts keyTag) — or null. */
+ *  the card's key tag (tagGroups.ts keyTag) — or null. The transcriber writes
+ *  "Gmaj"; corrected by hand it may be any of ABC's spellings: "G", "Em",
+ *  "D major", "D Mixolydian". */
 export function sessionKeyOf(abc: string): string | null {
-  const m = /^K:\s*([A-G][#b]?)(maj|min|dor|mix)/m.exec(abc);
-  return m ? m[1]! + MODE_WORD[m[2]!]! : null;
+  const m = /^K:[ \t]*([A-G][#b]?)([ \t]*)([A-Za-z]*)/m.exec(abc);
+  if (!m) return null;
+  const [, tonic, space, word] = m as unknown as [string, string, string, string];
+  if (word === 'm') return `${tonic}minor`;
+  const mode = MODE_WORD[word.slice(0, 3).toLowerCase()];
+  if (mode) return tonic + mode;
+  // No mode is major, whatever else the line says ("K: G clef=treble") — but
+  // an explicit signature ("K: D exp ^f"), which is no key by name.
+  return !word || (space && word !== 'exp') ? `${tonic}major` : null;
 }

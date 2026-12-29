@@ -31,8 +31,10 @@ export function driveFileIdOf(url: string): string | null {
   try { u = new URL(url.trim()); } catch { return null; }
   const host = u.hostname.toLowerCase();
   if (host !== 'drive.google.com' && host !== 'docs.google.com' && host !== 'drive.usercontent.google.com') return null;
-  const inPath = /^\/file\/d\/([^/]+)/.exec(u.pathname)?.[1];
-  const id = inPath ?? (/^\/(open|uc|download)\/?$/.test(u.pathname) ? u.searchParams.get('id') : null);
+  // `/u/<n>`: which of the browser's Google accounts, in an address copied from
+  // its bar when it has several.
+  const inPath = /^\/file(?:\/u\/\d+)?\/d\/([^/]+)/.exec(u.pathname)?.[1];
+  const id = inPath ?? (/^(?:\/u\/\d+)?\/(open|uc|download)\/?$/.test(u.pathname) ? u.searchParams.get('id') : null);
   return id && ID.test(id) ? id : null;
 }
 

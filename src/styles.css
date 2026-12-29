@@ -324,6 +324,9 @@
      iPhone app, so what sat at the very top went under the clock (Android 16,
      the expanded audio player's header, 2026-10-12). Padding, not margin: the
      layer's own background still fills the bars' area. */
+  /* A dialog's frame has the focus while nothing in it does (dialogLayer.ts):
+     a place for the keys to go, not a control to show. */
+  [role="dialog"]:focus { outline: none; }
   .safe-area-pad { padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left); }
   .label      { @apply block text-xs font-medium text-muted uppercase tracking-wider mb-1; }
   .card-block { @apply bg-elevated border border-border rounded-lg p-4; }
@@ -475,15 +478,21 @@
 /* Respect de la préférence système : on montre l'écran final, sans mouvement */
 @media (prefers-reduced-motion: reduce) {
   .cadence-mark path,
-  .mark-in, .fade-in, .rise-in {
+  .mark-in, .fade-in, .rise-in, .view-enter {
     animation-duration: .01ms !important;
     animation-delay: 0ms !important;
   }
   /* A loop at .01ms would be a flicker: the drawn mark, still. */
   .cadence-mark.looping path { animation: none; stroke-dashoffset: 0; }
+  /* The spinners stay: they are what says something is still working. */
+  .animate-pulse, .animate-ping { animation: none; }
 }
 
 /* Markdown */
+/* Whatever a note's HTML positions stays inside the note, fixed included, and
+   is cut at its edge: a note received from someone else could otherwise cover
+   the whole app (markdown.ts). */
+.markdown { contain: paint; }
 .markdown h1 { @apply text-xl font-bold text-primary mb-3 mt-4; }
 .markdown h2 { @apply text-lg font-semibold text-primary mb-2 mt-4; }
 .markdown h3 { @apply text-base font-semibold text-primary mb-2 mt-3; }
@@ -572,7 +581,7 @@
 .abc-transport .abcjs-inline-audio .abcjs-btn:hover path { fill: currentColor; stroke: currentColor; }
 
 /* Play, stop and repeat, drawn exactly as the audio player draws them
-   (audioPlayer.ts's `mkBtn`): a bordered square, muted at rest, accent border
+   (audioPlayer.tsx): a bordered square, muted at rest, accent border
    and brighter glyph on hover, accent through and through once it is on. The
    same three controls doing the same three jobs should not look like two
    different apps, and the audio player's is the shape this one is copying. */
@@ -821,7 +830,7 @@ body > svg[style*="height: 1px"][style*="position: absolute"] {
 .abcjs-cursor { stroke: var(--abc-cursor, #e11d48); stroke-width: 2px; }
 .abcjs-highlight { fill: var(--abc-cursor, #e11d48) !important; }
 
-/* The passage's bounds on the stave (fileViewer's drawBoundFlags): a dashed
+/* The passage's bounds on the stave (abcViewer.ts's drawBoundFlags): a dashed
    pole in the paper's own colour for each — green for the start, blue for the
    end — so neither reads as the solid cursor passing it. Only the pennant at
    the top answers a click — see boundFlag for why the pole must not. */

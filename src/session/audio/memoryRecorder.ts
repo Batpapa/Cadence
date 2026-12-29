@@ -1,5 +1,5 @@
-import { pickRecorderMime, recorderBitrate } from '../session/audio/recorder';
-import { patchWebmDuration } from '../session/audio/webmDuration';
+import { pickRecorderMime, recorderBitrate } from './recorder';
+import { patchWebmDuration } from './webmDuration';
 
 // ── A live run's sound, kept in memory so its detections can be played ───────
 // The analyser's recorder without the database: same mime choice, same

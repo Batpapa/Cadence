@@ -121,3 +121,25 @@ function formatSize(bytes: number, base: number, lang: Lang): string {
 export function pct(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
+
+/** A number of days, in the unit that suits its size. */
+export function formatDays(d: number): string {
+  if (d >= 365) return t('common.durationYears',  { n: (d / 365).toFixed(1) });
+  if (d >= 30)  return t('common.durationMonths', { n: Math.round(d / 30) });
+  if (d >= 1)   return t('common.durationDays',   { n: Math.round(d) });
+  return t('common.durationLessThanDay');
+}
+
+/** One CSV field, RFC 4180-ish: quoted only when needed, the quotes inside
+ *  doubled, and line ends flattened rather than kept in a multi-line field. */
+export function csvField(v: string): string {
+  const s = v.replace(/\n|\r\n?/g, '\\n');
+  return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** The tune numbers of a pasted list ("12; 34, 56"), once each — none when the
+ *  text is anything else, a single number included. */
+export function parseIdList(text: string): number[] {
+  if (!/^\d+(?:[;,\s]+\d+)+[;,\s]*$/.test(text)) return [];
+  return [...new Set(text.split(/[;,\s]+/).filter(Boolean).map(Number).filter(n => Number.isFinite(n) && n > 0))];
+}

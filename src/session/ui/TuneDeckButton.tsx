@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { cardOfTuneId } from '../detections';
+import { shownCardOf } from './shownCards';
 import type { AppContext, Card } from '../../types';
 import { t } from '../../services/i18nService';
 import { PlusIcon } from '../../components/icons';
@@ -9,7 +9,6 @@ import { addCardsToDecks } from '../../services/deckService';
 import { theSessionNumberOf } from '../recognition/indexedId';
 import { showDeckChoiceModal, decksContainingCard, isInEveryDeck, deckAddIcon } from '../../components/deckSelector';
 import { mutateWithRule } from '../../services/attachmentStore';
-import { getContext } from '../../store';
 import { hasLibrary } from '../../services/pageMode';
 import { alertModal } from '../../components/modal';
 import { describeFailure, HttpError } from '../../services/networkRequest';
@@ -36,7 +35,7 @@ export interface TuneDeckButtonProps {
 }
 
 export function TuneDeckButton({ tuneId, ctx, getPinnedDeckIds, onCardAdded, cardOf }: TuneDeckButtonProps) {
-  const known = cardOf ? cardOf(tuneId) : cardOfTuneId(tuneId, getContext().user.cards);
+  const known = (cardOf ?? shownCardOf)(tuneId);
   const [busy, setBusy] = useState(false);
 
   /** Writes the already-fetched card. Split from the fetch on purpose: the tune

@@ -1,5 +1,6 @@
 import LZString from 'lz-string';
 import { mountToolsButton, ToolHint, type ToolsControl } from './viewerTools';
+import { effect } from '@preact/signals';
 import { h } from 'preact';
 import { render } from 'preact';
 // The play controls' own stylesheet (playControls, below), imported here
@@ -12,16 +13,17 @@ import { qualityColour, faded } from './followColour';
 import { keyGapText } from '../session/keyName';
 import {
   starIconElement, iconElement, TrashIcon, PlusIcon, SaveIcon, ExpandIcon, CollapseIcon,
-  MetronomeIcon, TuningForkIcon, WarningTriangleIcon, ChevronDownIcon, WaveformIcon, CloudIcon, ArrowLeftIcon, ArrowRightIcon, MicIcon, MusicNoteIcon,
-  MinusIcon, CrossIcon, PencilIcon
+  TuningForkIcon, WarningTriangleIcon, ChevronDownIcon, WaveformIcon, CloudIcon, ArrowLeftIcon, ArrowRightIcon, MicIcon, MusicNoteIcon,
+  CrossIcon, PencilIcon
 } from './icons';
 import { t } from '../services/i18nService';
 import { unlockAbcjsAudio, claimAudioFocus, releaseAudioFocus } from '../services/audioSession';
 import {
-  injectDefaultTempo, stripForRender, decodeAbc, splitAbcTunes, parseAbcBlock, abcOpenMode, maxVersionNumber,
+  injectDefaultTempo, stripForRender, decodeAbc, abcOpenMode,
   showAbcSyntaxCheck, suggestPlayedVersion, blankForRender, locateAbcWarning, abcWarningRange,
-  abcPaper, abcSwingAtOpen, meterCanSwing, ABC_PAPERS, abcMinNotePercent
+  abcPaper, ABC_PAPERS, abcMinNotePercent
 } from '../services/abcService';
+import { EditedAbc } from '../services/abcEditing';
 import { engraveScore, type ScoreMeasure } from '../services/abcLineBreaks';
 import { ENGRAVE_HYSTERESIS, engraveOptions, engraveWidthOf, cropToInk } from './scoreEngraving';
 import { getZoom } from '../services/zoomService';
@@ -34,20 +36,21 @@ import { bindFaceSplit } from './faceSplit';
 import { rangeInSource, posInDrawn, type ScoreEditor } from './scoreEditor';
 import { tapTracks, tappedNote, secondsPerWhole, playTap, stopTap, tapPlaysNote, type MidiPitch } from '../services/abcTapNote';
 import { shiftPosition, boundNote, notesAcross, regionOf, setBound, type Bounds } from '../services/abcBounds';
-import { showModal, setModalMaxWidth, confirmModal, askUnsavedChanges } from './modal';
+import { soundFailure } from '../services/soundSamples';
+import { describeFailure } from '../services/networkRequest';
+import { showModal, setModalMaxWidth, alertModal, confirmModal, askUnsavedChanges } from './modal';
 import { playIcon, pauseIcon, stopIcon, rewindIcon, repeatIcon, boundIcon } from './playbackIcons';
 import { appState } from '../store';
+import { liveAtMicrophone } from '../session/audio/liveTap';
 import { mountPlayAlong } from '../session/ui/PlayAlongView';
-import {
-  DEFAULT_TEMPO_PERCENT, MIN_TEMPO_PERCENT, MAX_TEMPO_PERCENT, TEMPO_STEP_PERCENT, abcTempoPercent, mkSwingButton
-} from './abcPlaybackPrefs';
-import { showTransposeModal } from './abcTransposeModal';
+import { mountPlaybackSettings } from './playbackSettings';
 import { readingPage } from './readingPage';
 import { bindLongPress } from './longPress';
 import {
   BOTH_FACES_WIDTH, modalWidth,
   type AudioSyncState, type AudioSyncView, type PlayAlongView, type ViewerContext,
 } from './viewerShared';
+import { scrollMotion } from './motion';
 
 // ── A score in the file viewer ────────────────────────────────────────────────
 // The stave and its ABC, their versions, the transport, the passage and the
@@ -243,26 +246,14 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   body.classList.replace('items-center', 'items-start');
   /** See ScoreEngine: null until abcjs has loaded. */
   let engine: ScoreEngine | null = null;
-  let abcText = decodeAbc(entry);
-
-  // Reassignable, because a derived score can be rebuilt under the open
-  // viewer — see PreviewModalOpts.reloadEntry.
-  let tunes = splitAbcTunes(abcText);
-  let versionCount = tunes.length;
-  let currentIndex = Math.max(0, Math.min(versionCount - 1, opts?.initialIndex ?? 0));
-  let favoriteIndex = opts?.favoriteIndex;
-  // The edit typed in the source box and not saved yet, for the version it
-  // was typed in. It outlives the box: the stave draws it (the score on
-  // screen is the one being written, saved or not), and leaving the version
-  // or the dialog asks what to do with it instead of dropping it — which is
-  // what both did, silently, until 2026-10-13.
-  let draft: { index: number; body: string } | null = null;
-  /** What a version reads as right now — its edit when it has one. Every
-   *  reader of the TUNE goes through this (the stave, its sound, the swing
-   *  chip, abcTools); only what WRITES the file reads `tunes` itself. */
-  function shownBlock(index: number): string {
-    return draft && draft.index === index ? withXLine(index, draft.body) : (tunes[index] ?? '');
-  }
+  // The positions given and told outside are the file's blocks, the ones in
+  // here its versions: `offset` apart (abcVersions.ts).
+  const abc = new EditedAbc(decodeAbc(entry));
+  let currentIndex = Math.max(0, Math.min(abc.count - 1, (opts?.initialIndex ?? 0) - abc.offset));
+  let favoriteIndex = opts?.favoriteIndex === undefined ? undefined : opts.favoriteIndex - abc.offset;
+  const tellFavorite = (): void => {
+    opts?.onSetPreferredIndex?.(favoriteIndex === undefined ? undefined : favoriteIndex + abc.offset);
+  };
   // Where this score lands, from the user's preference — the stave unless
   // they said otherwise. Read once, at opening: the tabs below reassign it
   // freely and never write it back. Never the "both" face: that one is a
@@ -275,33 +266,11 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // re-render is deferred until the Sheet tab is actually reopened instead
   // of running immediately into the hidden view.
   let sheetNeedsRerender = false;
-  // Both come from the user's preferences now; the score itself has no say,
-  // and no per-score override — one place to set it, one place to look.
-  let selectedProgram: number | undefined = appState.value.abcInstrument;
-  // Read ONCE, when the score opens, and never again. The setting is "how
-  // fast a score starts", so changing it must leave the score already open
-  // exactly as it is — including a speed the user has since dialled in on the
-  // transport. The instrument, by contrast, is re-read on every re-prime:
-  // hearing the change at once is the point of choosing one.
-  const openingTempoPercent = abcTempoPercent();
-
-  // ── How this score READS and SOUNDS, for as long as it is open ──
   // The paper is the user's stored preference and is written back the moment
   // it is changed here: unlike the opening speed, it describes how the
   // reader wants to see a score, and a reader who turns the page dark wants
   // the next one dark too.
   let paper: AbcPaper = abcPaper(appState.value);
-  // The swing is the opening speed's kind, not the paper's (2026-10-22, a
-  // tester's request): a reel swung for one tune went on swinging every
-  // score opened after it. It starts from the preferences' setting, and the
-  // button changes this score only.
-  let swing = abcSwingAtOpen(appState.value);
-  // Transposition is the exception: it belongs to the READING, not to the
-  // reader — a whistle player in D does not want every score they open
-  // shifted for the one tune they were reading in B flat. It starts at zero
-  // on every opening and is never stored — save where the opening asks for a
-  // key: a detection's, the one it was played in.
-  let transpose = Math.max(-12, Math.min(12, Math.round(opts?.initialTranspose ?? 0)));
 
   const container = document.createElement('div');
   // `abc-viewer`: the container the "both" face asks how wide it is, to put
@@ -361,14 +330,14 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // Its audio sync handed over with it when it is on: the copy is opened to
   // be corrected along the recording (2026-11-23, the user).
   bothTabBtn.onclick  = () => (editGate
-    ? editGate(currentIndex, audioSyncView && audioSync ? { binding: audioSync, forced: audioSyncForced } : undefined)
+    ? editGate(currentIndex + abc.offset, audioSyncView && audioSync ? { binding: audioSync, forced: audioSyncForced } : undefined)
     : chooseMode('both'));
   tabBar.append(sheetTabBtn, textTabBtn);
   if (save || editGate) tabBar.appendChild(bothTabBtn);
   tabBar.dataset.tour = 'abc-tabs';
 
   const versionNav = document.createElement('div');
-  versionNav.className = `flex items-center gap-1 p-1 bg-bg rounded-lg w-fit ${versionCount <= 1 ? 'hidden' : ''}`;
+  versionNav.className = `flex items-center gap-1 p-1 bg-bg rounded-lg w-fit ${abc.count <= 1 ? 'hidden' : ''}`;
   const mkNavBtn = (icon: typeof ArrowLeftIcon, label: string): HTMLButtonElement => {
     const b = document.createElement('button');
     b.append(iconElement(icon, 16));
@@ -381,7 +350,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   const versionLabel = document.createElement('span');
   versionLabel.className = 'px-1 text-xs font-medium text-muted tabular-nums';
   const nextBtn = mkNavBtn(ArrowRightIcon, t('fileViewer.abc.nextVersion'));
-  // Leaving a version with an edit pending asks first — see `draft`.
+  // Leaving a version with an edit pending asks first — see `settleDraft`.
   prevBtn.onclick = () => settleDraft(() => goToVersion(currentIndex - 1));
   nextBtn.onclick = () => settleDraft(() => goToVersion(currentIndex + 1));
   // ── Adding / deleting a version ───────────────────────────────────────────
@@ -459,8 +428,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // star sits against the figures and a press anywhere on them toggles it,
   // which saves the width of a second target in a row a phone already wraps.
   let updateStarBtn: (() => void) | null = null;
-  const onSetPreferredIndex = opts?.onSetPreferredIndex;
-  if (onSetPreferredIndex) {
+  if (opts?.onSetPreferredIndex) {
     const starBtn = document.createElement('button');
     starBtn.className = 'abc-tool-btn gap-1 group hover:bg-elevated';
     versionLabel.className = 'text-xs font-medium text-muted tabular-nums group-hover:text-primary';
@@ -485,7 +453,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       // Back to no favourite, not to another one.
       const clearing = currentIndex === favoriteIndex;
       favoriteIndex = clearing ? undefined : currentIndex;
-      onSetPreferredIndex(favoriteIndex);
+      tellFavorite();
       updateStarBtn!();
     };
     updateStarBtn();
@@ -495,7 +463,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // The way out to abcTools is the dialog header's, beside the gear, since
   // 2026-10-10 (the user): it acts on the whole tune, like the preferences,
   // not on the page being read. It opens the version on screen.
-  ctx.hooks.openInAbcTools = () => { window.open(abcToolsShareUrl(shownBlock(currentIndex)), '_blank', 'noopener,noreferrer'); };
+  ctx.hooks.openInAbcTools = () => { window.open(abcToolsShareUrl(abc.shown(currentIndex)), '_blank', 'noopener,noreferrer'); };
 
   // ── What is left in the row ──────────────────────────────────────────────
   // The paper and the bars per line lived here until the user moved them
@@ -521,6 +489,12 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   } else topRow.append(facesGroup, versionNav);
   container.appendChild(topRow);
   container.appendChild(toolHint);
+  if (opts?.notice) {
+    const notice = document.createElement('p');
+    notice.className = 'shrink-0 px-1 text-xs text-muted';
+    notice.textContent = opts.notice;
+    container.appendChild(notice);
+  }
 
   // ── Who plays the score: tabs (2026-11-20, the user) ─────────────────────
   // The synth, the recording (audio sync) or the one playing (Play-along):
@@ -673,7 +647,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // where one comes from.
   const audioSyncBtn = sourcesOn ? document.createElement('button') : null;
   /** Whether the version on screen can be played along its recording. */
-  const audioSyncUsable = (): boolean => !!audioSync && audioSync.plays(shownBlock(currentIndex));
+  const audioSyncUsable = (): boolean => !!audioSync && audioSync.plays(abc.shown(currentIndex));
   /** How the alignment of the version on screen stands: the toggle shows it
    *  (AudioSyncState) instead of anything over the score. Kept when the
    *  toggle is turned off once it is known — the alignment is still the
@@ -727,7 +701,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     if (on && percent !== undefined && gap !== 0) {
       const extra = document.createElement('span');
       extra.className = 'abc-source-extra';
-      extra.append(`, ${gap > 0 ? '+' : '−'}${Math.abs(gap)}`, iconElement(TuningForkIcon, 11));
+      extra.append(`, ${gap > 0 ? '+' : '−'}${Math.abs(gap)}`, iconElement(TuningForkIcon, 11));   // ui-ok: the size of the text beside it, where every pixel counts
       const [before, after] = t('fileViewer.abc.audioSync.percentKeyShort', { percent, gap: GAP_MARK }).split(GAP_MARK);
       audioSyncLabel.short.replaceChildren(before ?? '', extra, after ?? '');
     } else {
@@ -745,12 +719,12 @@ export function mountAbcViewer(ctx: ViewerContext): void {
    *  source tabs with it, between its score and its player. */
   const mountAudioSync = (host: HTMLElement): void => {
     audioSyncState = null;
-    audioSyncView = audioSync!.mount(host, shownBlock(currentIndex), currentMode, modalExpanded, (s) => {
+    audioSyncView = audioSync!.mount(host, abc.shown(currentIndex), currentMode, modalExpanded, (s) => {
       // Not once it is turned off: an alignment stopped half-way says nothing.
       if (!audioSyncView) return;
       audioSyncState = s;
       paintAudioSync();
-    }, audioSyncForced, transpose, sourcesOn ? sourceRow : undefined, save ? syncEditor : undefined);
+    }, audioSyncForced, playback.now().transpose, sourcesOn ? sourceRow : undefined, save ? syncEditor : undefined);
     lendEditor();
   };
   /** The hidden way round the verdict (2026-10-29, the user): a right click
@@ -782,7 +756,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     }
     if (choosing) return;
     choosing = true;
-    void audioSync.choose(shownBlock(currentIndex)).then((ok) => {
+    void audioSync.choose(abc.shown(currentIndex)).then((ok) => {
       choosing = false;
       if (!ok || ctx.closed() || audioSyncView) return;
       audioSyncForced = forced;
@@ -819,8 +793,8 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     if (!audioSync) return;
     audioSyncState = null;
     if (audioSyncView) {
-      if (audioSync.plays(shownBlock(currentIndex))) {
-        audioSyncView.setVersion(shownBlock(currentIndex));
+      if (audioSync.plays(abc.shown(currentIndex))) {
+        audioSyncView.setVersion(abc.shown(currentIndex));
       } else {
         setAudioSync(false);
       }
@@ -866,7 +840,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   playAlongLabel.full.textContent = t('fileViewer.abc.playAlong');
   playAlongLabel.short.textContent = t('fileViewer.abc.playAlong.short');
   /** Offered on a version with a key, as the audio sync's is. */
-  const playsAlong = (): boolean => /^K:/m.test(shownBlock(currentIndex));
+  const playsAlong = (): boolean => /^K:/m.test(abc.shown(currentIndex));
   const paintPlayAlong = (): void => {
     paintSynthTab();
     paintSourceTab(playAlongBtn, !!playAlongView, playsAlong());
@@ -878,7 +852,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       if (audioSyncView) setAudioSync(false);
       // Within the tap: the microphone is asked for at once.
       playAlongView = mountPlayAlong(lendViewer(), {
-        versions: Array.from({ length: versionCount }, (_, i) => shownBlock(i)),
+        versions: Array.from({ length: abc.count }, (_, i) => abc.shown(i)),
         index: currentIndex,
         suggest: suggestPlayedVersion(appState.value),
         // The offer taken: that version on screen, as its arrow would.
@@ -886,7 +860,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
         face: currentMode,
         expanded: modalExpanded,
         onKeepRecording: opts?.onKeepRecording,
-        transpose,
+        transpose: playback.now().transpose,
         below: sourcesOn ? sourceRow : undefined,
       });
     } else {
@@ -894,13 +868,14 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       playAlongView = null;
       reclaimViewer();
     }
+    paintVersionNav();
     paintPlayAlong();
   };
   /** Another version on screen: followed in its turn — or no Play-along,
    *  for one without a key. */
   const versionChangedForPlayAlong = (): void => {
     if (playAlongView) {
-      if (playsAlong()) playAlongView.setVersion(shownBlock(currentIndex), currentIndex);
+      if (playsAlong()) playAlongView.setVersion(abc.shown(currentIndex), currentIndex);
       else setPlayAlong(false);
     }
     paintPlayAlong();
@@ -1237,182 +1212,20 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     engine?.redrawBounds();
   };
 
-  // The rest of the row: the key, the speed, the click and the swing, in the
-  // app's own language. All of it has been one option away in abcjs since
-  // the beginning and none of it was ever asked for.
-  const practiceRow = document.createElement('div');
-  practiceRow.className = 'flex items-center gap-1.5 flex-wrap';
-  practiceRow.dataset.tour = 'abc-practice';
-  transportBar.appendChild(practiceRow);
-
-  /** A group of three: down, the value, up. The value itself is a button and
-   *  resets — a stepper you can only walk back one press at a time is the
-   *  reason nobody ever returns to the written key. */
-  const mkStepper = (titles: { down: string; up: string; reset: string }, onStep: (d: -1 | 1) => void, onReset: () => void) => {
-    const group = document.createElement('div');
-    group.className = 'flex items-center rounded-lg border border-border bg-bg';
-    const down = document.createElement('button');
-    down.className = 'abc-tool-btn text-muted hover:text-primary';
-    down.title = titles.down;
-    down.setAttribute('aria-label', titles.down);
-    down.appendChild(iconElement(MinusIcon, 14));
-    const value = document.createElement('button');
-    value.className = 'px-2 min-h-[2.25rem] text-xs font-medium tabular-nums text-primary cursor-pointer transition-colors hover:text-accent';
-    value.title = titles.reset;
-    const up = document.createElement('button');
-    up.className = 'abc-tool-btn text-muted hover:text-primary';
-    up.title = titles.up;
-    up.setAttribute('aria-label', titles.up);
-    up.appendChild(iconElement(PlusIcon, 14));
-    down.onclick = () => { down.blur(); onStep(-1); };
-    up.onclick = () => { up.blur(); onStep(1); };
-    value.onclick = () => { value.blur(); onReset(); };
-    group.append(down, value, up);
-    return { group, value };
-  };
-
-  /** An on/off chip. Its state is in its colour and in `aria-pressed`, not in
-   *  a tick: these are three switches in a row and a row of ticks reads as a
-   *  list of things rather than as three independent answers. */
-  const mkToggleChip = (icon: Element | null, label: string | null, title: string, initial: boolean, onChange: (on: boolean) => void) => {
-    const b = document.createElement('button');
-    let on = initial;
-    b.title = title;
-    // Named for a screen reader even when the chip is an icon on its own —
-    // and `aria-pressed` rather than a tick, because the row is three
-    // independent switches and not a list of things.
-    b.setAttribute('aria-label', title);
-    const paint = () => {
-      b.className = `abc-chip ${on ? 'abc-chip-on' : ''}`;
-      b.setAttribute('aria-pressed', String(on));
-    };
-    if (icon) b.appendChild(icon);
-    if (label) {
-      const span = document.createElement('span');
-      span.textContent = label;
-      b.appendChild(span);
-    }
-    paint();
-    b.onclick = () => { b.blur(); on = !on; paint(); onChange(on); };
-    return b;
-  };
-
-  // ── Transposition ──
-  // Not stored, unlike everything beside it: it belongs to the reading, not
-  // to the reader. A whistle player who shifts one tune to B flat does not
-  // want every score they open afterwards shifted with it.
-  // One round button that opens a dialog, as the analyser's pitch control did
-  // until 2026-11-07 — the user's call, and for the same reason it was built
-  // that way there: a "− value +" stepper inline is about
-  // three times the width of a button in a bar that is already full, and the
-  // room a dialog buys is what lets the question be asked in words.
-  //
-  // Icon at rest, its own value once set. A colour change alone would say
-  // "something is on" without saying what, which is the whole failure this
-  // shape exists to avoid.
-  const TRANSPOSE_LIMIT = 12;
-  const transposeBtn = document.createElement('button');
-  transposeBtn.className = 'abc-chip';
-  // Opens a dialog of its own, which a walkthrough's veil would cover.
-  transposeBtn.dataset.tour = 'abc-transpose';
-  const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
-  function updateTranspose(): void {
-    transposeBtn.replaceChildren();
-    if (transpose === 0) {
-      transposeBtn.appendChild(iconElement(TuningForkIcon, 14));
-    } else {
-      transposeBtn.appendChild(iconElement(TuningForkIcon, 14));
-      const v = document.createElement('span');
-      v.className = 'font-mono tabular-nums';
-      v.textContent = signed(transpose);
-      transposeBtn.appendChild(v);
-    }
-    transposeBtn.classList.toggle('abc-chip-on', transpose !== 0);
-    transposeBtn.title = t('fileViewer.abc.transpose');
-    transposeBtn.setAttribute('aria-label', t('fileViewer.abc.transpose'));
-  }
-  updateTranspose();
-  transposeBtn.onclick = () => {
-    transposeBtn.blur();
-    showTransposeModal(transpose, TRANSPOSE_LIMIT, (next) => {
-      if (next === transpose) return;
-      transpose = next;
-      updateTranspose();
-      // The dots move, and the sound with them — and the Play-along's
-      // score, which follows the key on screen.
+  const playback = mountPlaybackSettings({
+    initialTranspose: opts?.initialTranspose,
+    tune: () => abc.shown(currentIndex),
+    onChange: () => engine?.transport.retime(),
+    // The dots move, and the sound with them — and the Play-along's score,
+    // which follows the key on screen.
+    onTranspose: (semitones) => {
       engine?.redrawScore();
       engine?.transport.retime();
-      playAlongView?.setTranspose(transpose);
-      audioSyncView?.setTranspose(transpose);
-    });
-  };
-
-  // ── Speed ──
-  // A percentage of the tune's written tempo. A change is heard at once, at
-  // the same note: the player rebuilds the tune at the new speed.
-  let tempoPercent = openingTempoPercent;
-  const tempoStepper = mkStepper(
-    { down: t('fileViewer.abc.slower'), up: t('fileViewer.abc.faster'), reset: t('fileViewer.abc.prefs.speed') },
-    (d) => {
-      // A percentage OF THE WRITTEN TEMPO, five points a press. It was a BPM
-      // stepper for a few hours and the user asked for the percentage back:
-      // "half speed" and "three-quarter speed" are how this music is
-      // practised, and they are the same instruction whatever the tune is
-      // written at — 95 BPM means nothing without knowing the tune.
-      const next = Math.max(MIN_TEMPO_PERCENT, Math.min(MAX_TEMPO_PERCENT, tempoPercent + d * TEMPO_STEP_PERCENT));
-      if (next === tempoPercent) return;
-      tempoPercent = next;
-      updateTempo();
-      engine?.transport.retime();
+      playAlongView?.setTranspose(semitones);
+      audioSyncView?.setTranspose(semitones);
     },
-    () => {
-      if (tempoPercent === DEFAULT_TEMPO_PERCENT) return;
-      tempoPercent = DEFAULT_TEMPO_PERCENT;
-      updateTempo();
-      engine?.transport.retime();
-    },
-  );
-  function updateTempo(): void {
-    tempoStepper.value.textContent = `${tempoPercent} %`;
-    tempoStepper.value.classList.toggle('text-accent', tempoPercent !== DEFAULT_TEMPO_PERCENT);
-    tempoStepper.value.classList.toggle('text-primary', tempoPercent === DEFAULT_TEMPO_PERCENT);
-  }
-  updateTempo();
-
-  // ── The click, and the swing ──
-  // Neither is stored from here. The metronome starts off on every score
-  // (the user's call): a click is something you put on for a passage you are
-  // working out, not a way you like scores to sound — and one that came back
-  // by itself on the next tune would be a small annoyance every time. The
-  // swing starts where the preferences put it, for the same reason.
-  let metronome = false;
-  const metronomeChip = mkToggleChip(iconElement(MetronomeIcon, 14), null, t('fileViewer.abc.metronome'), metronome, (on) => {
-    metronome = on;
-    // The drum is baked into the audio buffer, so it takes a rebuild.
-    engine?.transport.retime();
   });
-
-  // abcjs does the work (its `addSwing`); all this chooses is the number.
-  const swingBtn = mkSwingButton(swing, (v) => {
-    swing = v;
-    // Swing is applied when the note map is built, so it needs the buffer
-    // rebuilt — same as the metronome.
-    engine?.transport.retime();
-  });
-  /** Whether this tune's metre swings at all — see meterCanSwing. */
-  const swingApplies = () => meterCanSwing(parseAbcBlock(shownBlock(currentIndex)).meter);
-  const updateSwing = () => {
-    // GONE, not greyed out, where the metre cannot swing (5/8, 3/2… — see
-    // meterCanSwing): the control has nothing to offer there, and a
-    // disabled chip is a question the reader has to answer before moving
-    // on. It comes back by itself on a version that can.
-    swingBtn.style.display = swingApplies() ? '' : 'none';
-  };
-  updateSwing();
-
-  // Order: what you change while playing first (speed), then the feel, then
-  // the key — which is set once for a tune and then left alone.
-  practiceRow.append(tempoStepper.group, metronomeChip, swingBtn, transposeBtn);
+  transportBar.appendChild(playback.el);
 
   // A frame AROUND the score, holding both it and the controls that float
   // over it. The controls cannot sit inside the score itself: that box
@@ -1599,7 +1412,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   textarea.className = 'relative block w-full h-full font-mono text-xs p-3 border border-border rounded-lg bg-transparent text-primary resize-none outline-none focus:border-accent';
   textarea.spellcheck = false;
   textarea.readOnly = !save;
-  textarea.value = tunes[0] ?? '';
+  textarea.value = abc.stored(0);
   textBox.append(textBackdrop, textarea);
   facesBox.appendChild(textBox);
 
@@ -1622,6 +1435,13 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   bottomBlock.className = BOTTOM_BLOCK_CLASS;
   if (sourcesOn) bottomBlock.appendChild(sourceRow);
   bottomBlock.appendChild(bottomRow);
+  // Said, never refused: with headphones on, a score played during a live is
+  // fine. The live's screen has no other player, for this very reason.
+  const liveNote = document.createElement('p');
+  liveNote.className = 'px-1 text-xs text-dim';
+  liveNote.textContent = t('fileViewer.abc.liveHears');
+  bottomBlock.appendChild(liveNote);
+  ctx.whenClosed(effect(() => { liveNote.hidden = !liveAtMicrophone.value; }));
   container.appendChild(bottomBlock);
   /** The source tabs back over the transport, from a view that had them. */
   const homeSources = (): void => { if (sourcesOn) bottomBlock.prepend(sourceRow); };
@@ -1818,52 +1638,10 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   body.appendChild(container);
 
 
-  // The "X:n" header line is the tune's identity within the file (what
-  // splitAbcTunes keys the version split on) — never shown/editable, so the
-  // user can't desync it from its position and corrupt the file structure.
-  //
-  // Matched on `X:` alone, without requiring the number splitAbcTunes wants:
-  // a hand-made file whose block opens on a bare `X:` has an identity line all
-  // the same, and leaving it in the editable body would put it back in reach.
-  function splitXLine(tune: string): { xLine: string; body: string } {
-    const nl = tune.indexOf('\n');
-    const firstLine = nl === -1 ? tune : tune.slice(0, nl);
-    if (/^X:/.test(firstLine)) return { xLine: firstLine, body: nl === -1 ? '' : tune.slice(nl + 1) };
-    return { xLine: '', body: tune };
-  }
-  const currentBody = (): string => splitXLine(tunes[currentIndex] ?? '').body;
+  const currentBody = (): string => abc.body(currentIndex);
 
-  /** The edited body put back under the `X:` line its version already had —
-   *  and stripped of any OTHER `X:` line it may have gained.
-   *
-   *  An `X:` line anywhere in a block opens a new tune: that is what
-   *  splitAbcTunes cuts on, and what abcjs cuts on too. Pasting a whole tune
-   *  into the box (TheSession and abcTools both hand out blocks starting with
-   *  `X: 1`) would otherwise split this version in two behind the user's back:
-   *  every later version shifts by one, and every position stored into this
-   *  file — the ★ `preferredIndex`, the block a set fuses, the setting a
-   *  detection opens on — would then designate its neighbour. The block itself
-   *  would be broken too, parseAbcBlock reading everything after the FIRST
-   *  `K:` as music.
-   *
-   *  Dropped rather than refused: the line carries nothing the pasted music
-   *  needs — it is a position in a file, and this block already has one. The
-   *  cut is visible the moment it is made, the box being refilled from what
-   *  was written.
-   *
-   *  `^X:` is deliberately wider than the splitter's own `^X:\s*\d+`: an `X:`
-   *  with no number splits for abcjs alone, which is worse still — two tunes
-   *  drawn inside one "version", of which only the first is playable, and
-   *  nothing in the nav to say so. */
-  const withXLine = (index: number, body: string): string => {
-    const { xLine } = splitXLine(tunes[index] ?? '');
-    const clean = body.split('\n').filter(l => !/^X:/.test(l)).join('\n');
-    return xLine ? `${xLine}\n${clean}` : clean;
-  };
-
-  /** The current version's unsaved edit, on either face — see `draft`. */
-  const pendingBody = (): string | null =>
-    draft && draft.index === currentIndex ? draft.body : null;
+  /** The current version's unsaved edit, on either face. */
+  const pendingBody = (): string | null => abc.edit(currentIndex);
 
   /** The text of the version on screen, on either face: its edit, if any. */
   const shownBody = (): string => pendingBody() ?? currentBody();
@@ -1872,7 +1650,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
    *  along by an edit made since they were placed, dropped with the note
    *  they named, and gone with the version they were placed in. Called
    *  before every reading of them, so no path that changes the text —
-   *  typing, a draft thrown away, a save — has to remember to. */
+   *  typing, an edit thrown away, a save — has to remember to. */
   const syncBounds = (): void => {
     const body = shownBody();
     if (boundsIndex === currentIndex && boundsBody === body) return;
@@ -1896,7 +1674,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   const markDraft = (): void => {
     textTabBtn.replaceChildren(abcGlyph);
     textTabBtn.title = t('fileViewer.abc.textTab');
-    if (!draft) return;
+    if (!abc.pending) return;
     const dot = document.createElement('span');
     dot.className = 'w-1.5 h-1.5 rounded-full bg-warn ml-1 shrink-0';
     textTabBtn.appendChild(dot);
@@ -1904,7 +1682,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   };
 
   // Assigned by the editable branch below; a viewer without a save has
-  // nothing to save and so never a draft to ask about.
+  // nothing to save and so never an edit to ask about.
   let saveDraft: () => Promise<boolean> = async () => false;
   /** The autoSave's write (PreviewModalOpts.autoSave): the edit stored, and
    *  nothing else touched — the box, its caret and the stave stay as they
@@ -1915,12 +1693,12 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   /** Runs `proceed` once no edit is pending: straight away when there is
    *  none, otherwise after asking whether to save it, drop it or stay. */
   function settleDraft(proceed: () => void): void {
-    if (!draft) { proceed(); return; }
+    if (!abc.pending) { proceed(); return; }
     askUnsavedChanges({
       message: t('unsaved.message.text'),
       save: () => saveDraft(),
       discard: () => {
-        draft = null;
+        abc.drop();
         markDraft();
         saveBtn.disabled = true; paintSave();
         // The stave was drawing the edit: stale now. Whatever proceeds next
@@ -1932,10 +1710,10 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       proceed,
     });
   }
-  // Read-only viewers never have a draft, so this holds nothing for them.
-  // The Play-along's take first, then the draft.
+  // Read-only viewers never have an edit, so this holds nothing for them.
+  // The Play-along's take first, then the edit.
   const guardDraft = (dismiss: () => void): boolean => {
-    if (!draft) return false;
+    if (!abc.pending) return false;
     // saved as typed: nothing to ask — the edit written, then on
     // — or, when it could not be written, asked as anywhere else
     if (autoSave) { void saveQuietly().then(ok => (ok ? dismiss() : settleDraft(dismiss))); return true; }
@@ -1946,24 +1724,23 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     if (playAlongView?.settleTake(() => { if (!guardDraft(dismiss)) dismiss(); })) return true;
     return guardDraft(dismiss);
   };
-  ctx.hooks.pendingText = () => {
-    if (!draft) return null;
-    const next = [...tunes];
-    next[draft.index] = withXLine(draft.index, draft.body);
-    return next.join('\n');
-  };
+  ctx.hooks.pendingText = () => abc.pendingText();
+
+  /** Which version, of how many. Recomputed on every move rather than once at
+   *  build time: adding or deleting a version changes the count under an open
+   *  viewer. Deleting is hidden on a single-version file rather than offered
+   *  and refused — the last version cannot go without the file going with it. */
+  function paintPlace(): void {
+    prevBtn.disabled = currentIndex === 0;
+    nextBtn.disabled = currentIndex === abc.count - 1;
+    versionLabel.textContent = `${currentIndex + 1}/${abc.count}`;
+    paintVersionNav();
+  }
 
   function goToVersion(index: number): void {
     stopPlay();
-    currentIndex = Math.max(0, Math.min(versionCount - 1, index));
-    prevBtn.disabled = currentIndex === 0;
-    nextBtn.disabled = currentIndex === versionCount - 1;
-    versionLabel.textContent = `${currentIndex + 1}/${versionCount}`;
-    // Recomputed on every move rather than once at build time: adding or
-    // deleting a version changes the count under an open viewer. Deleting is
-    // hidden on a single-version file rather than offered and refused — the
-    // last version cannot go without the file going with it.
-    paintVersionNav();
+    currentIndex = Math.max(0, Math.min(abc.count - 1, index));
+    paintPlace();
     updateStarBtn?.();
     versionChangedForAudioSync();
     versionChangedForPlayAlong();
@@ -1980,7 +1757,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     }
     // The sound of the version now on screen.
     engine?.prepareSound();
-    ctx.versionShown?.(tunes[currentIndex] ?? '');
+    ctx.versionShown?.(abc.stored(currentIndex));
   }
 
   /** The editor's face: the stave and its text together, of a file that can
@@ -1998,7 +1775,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
    *  them: its arrows judged again. */
   function paintVersionNav(): void {
     const editing = editsText();
-    versionNav.classList.toggle('hidden', versionCount <= 1 && !editing);
+    versionNav.classList.toggle('hidden', abc.count <= 1 && !editing);
     toolsHolder.style.display = editing ? '' : 'none';
     if (!editing) toolsControl.stop();
     if (autoSave) {
@@ -2010,7 +1787,9 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       return;
     }
     addVersionBtn.style.display = editing ? '' : 'none';
-    deleteVersionBtn.style.display = editing && versionCount > 1 ? '' : 'none';
+    // Not under the Play-along, which follows the versions by the places they
+    // had when it opened.
+    deleteVersionBtn.style.display = editing && abc.count > 1 && !playAlongView ? '' : 'none';
     // Save too, BEFORE the row is fitted: shown after, on a narrow screen
     // the editor's face opened overflowing until the next resize
     // (2026-11-20, the user).
@@ -2065,10 +1844,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
 
     paintVersionNav();
     textarea.readOnly = !editsText();
-    if (showsSheet(mode) && sheetNeedsRerender) {
-      sheetNeedsRerender = false;
-      engine?.renderTune(currentIndex);
-    }
+    if (showsSheet(mode) && sheetNeedsRerender) engine?.renderTune(currentIndex);
     if (showsText(mode) && !textShown) {
       fillBox(pendingBody() ?? currentBody());
       saveBtn.disabled = pendingBody() === null;
@@ -2139,21 +1915,13 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   });
 
   if (save) {
-    /** Writes a new version list to the attachment, then re-reads everything
-     *  the viewer holds about the file from it. One place for the three
-     *  actions that rewrite it (saving the text, adding a version, deleting
-     *  one), because they all have the same two subtleties: the save may be
-     *  REFUSED — a TheSession score is written to a copy, and the user may
-     *  cancel that — in which case nothing here may move; and `versionCount`
-     *  has to follow `tunes`, which is exactly what used not to happen when
-     *  an `X:` line slipped into an edit. */
-    async function persist(nextTunes: string[], nextIndex: number): Promise<boolean> {
-      // Tunes already carry their trailing separator from splitAbcTunes —
-      // plain '\n' join reconstructs the file without doubling blank lines.
-      const nextText = nextTunes.join('\n');
-      // Awaited, and only then applied: a save may ask first (a TheSession
-      // score is saved as a copy) and the answer may be no.
-      const outcome = await save!(nextText);
+    /** One of the three actions that rewrite the file (saving the text, adding
+     *  a version, deleting one) done, and everything the viewer shows of the
+     *  file read from it again. A save may be REFUSED — a TheSession score is
+     *  written to a copy, and the user may cancel that — in which case nothing
+     *  here moves. */
+    async function persist(write: Promise<'saved' | 'refused' | 'failed'>, nextIndex: () => number): Promise<boolean> {
+      const outcome = await write;
       if (outcome === 'failed') {
         // Say so where the edit is, keep the editor as it is, and do not
         // pretend it was saved.
@@ -2161,65 +1929,25 @@ export function mountAbcViewer(ctx: ViewerContext): void {
         return false;
       }
       if (outcome === 'refused') return false;
-      tunes = nextTunes;
-      abcText = nextText;
-      versionCount = tunes.length;
-      // Every writer folds the edit in (or deletes its version), so once the
-      // file is written there is nothing pending any more.
-      draft = null;
       markDraft();
+      if (pendingBody() !== null) {
+        // Typed on while it was written: the writer stays where they are, the
+        // caret with them, and this newer text is still to be saved.
+        saveBtn.disabled = false; saveFailed = false;
+        paintPlace();
+        ctx.versionShown?.(abc.stored(currentIndex));
+        return false;
+      }
       // Refreshes the nav, the label, the ★, the share link and the box —
       // and the stave, now when it is on screen, else once it is reopened.
-      goToVersion(nextIndex);
+      goToVersion(nextIndex());
       return true;
     }
 
-    /** A fresh, empty version: the current one's header, no music.
-     *
-     *  Carrying `T:/R:/M:/L:/Q:/K:` over rather than starting from a bare
-     *  `X:` is what makes the new block usable straight away — another
-     *  setting of the same tune is in the same key and the same metre far
-     *  more often than not, and either is one line to change. What is NOT
-     *  carried is everything identifying: a `S:` line above all, which is how
-     *  settingIndexInScore recognises a TheSession setting and which would
-     *  then match two blocks at once.
-     *
-     *  The `X:` number is the file's highest plus one, so it collides with
-     *  nothing even after deletions have left gaps in the numbering. */
-    function newVersionBlock(blocks: string[]): string {
-      // Read from the list being written, not from `tunes` — a header the
-      // user has just changed in the box and not yet saved is the one to copy.
-      const src = parseAbcBlock(blocks[currentIndex] ?? '');
-      const maxX = maxVersionNumber(blocks);
-      return [
-        `X: ${maxX + 1}`,
-        ...(src.title ? [`T: ${src.title}`] : []),
-        ...(src.rhythm ? [`R: ${src.rhythm}`] : []),
-        ...(src.meter ? [`M: ${src.meter}`] : []),
-        `L: ${src.unitLength || '1/8'}`,
-        ...(src.tempo ? [`Q: ${src.tempo}`] : []),
-        // K: closes the ABC header — everything after it is music, so it goes
-        // last, and the empty line after it IS the (empty) body.
-        `K: ${src.key || 'D'}`,
-        '',
-      ].join('\n');
-    }
-
-    /** The version list with the box's unsaved edit folded in. Adding a
-     *  version rewrites the whole file and then moves away from this one, so
-     *  an edit left behind would vanish without a trace — it goes in. */
-    function tunesWithPendingEdit(): string[] {
-      const pending = pendingBody();
-      const next = [...tunes];
-      if (pending !== null) next[currentIndex] = withXLine(currentIndex, pending);
-      return next;
-    }
-
     textarea.addEventListener('input', () => {
-      const body = textarea.value;
-      draft = body === currentBody() ? null : { index: currentIndex, body };
+      abc.type(currentIndex, textarea.value);
       markDraft();
-      saveBtn.disabled = draft === null;
+      saveBtn.disabled = !abc.pending;
       const failedBefore = saveFailed;
       saveFailed = false;
       // under autoSave the box is Save after a failure: it goes with it —
@@ -2229,7 +1957,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
         window.clearTimeout(autoSaveTimer);
         autoSaveTimer = window.setTimeout(() => { if (!ctx.closed()) void saveQuietly(); }, AUTO_SAVE_AFTER_TYPING_MS);
       }
-      // The stave is drawn from the draft, so it is stale from now on:
+      // The stave is drawn from the edit, so it is stale from now on:
       // redrawn as it is typed when it is on screen beside the text, else
       // when it is next shown. Under the audio sync, the stave on screen
       // is its own: the edit aligned anew there.
@@ -2250,16 +1978,14 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       window.clearTimeout(realignTimer);
       realignTimer = window.setTimeout(() => {
         if (ctx.closed() || !audioSyncView) return;
-        audioSyncView.setVersion(shownBlock(currentIndex), draft?.index === currentIndex);
+        audioSyncView.setVersion(abc.shown(currentIndex), pendingBody() !== null);
       }, REALIGN_AFTER_TYPING_MS);
     };
 
     saveDraft = async () => {
-      if (!draft) return true;
-      const nextTunes = [...tunes];
-      nextTunes[draft.index] = withXLine(draft.index, draft.body);
+      if (!abc.pending) return true;
       saveBtn.disabled = true; paintSave();
-      if (!await persist(nextTunes, currentIndex)) {
+      if (!await persist(abc.save(save), () => currentIndex)) {
         saveBtn.disabled = pendingBody() === null; paintSave();
         return false;
       }
@@ -2270,38 +1996,28 @@ export function mountAbcViewer(ctx: ViewerContext): void {
 
     saveQuietly = async () => {
       window.clearTimeout(autoSaveTimer);
-      const saving = draft;
-      if (!saving) return true;
-      const nextTunes = [...tunes];
-      nextTunes[saving.index] = withXLine(saving.index, saving.body);
-      const nextText = nextTunes.join('\n');
-      const outcome = await save!(nextText);
+      const outcome = await abc.save(save);
       if (outcome !== 'saved') {
         if (outcome === 'failed') { saveFailed = true; saveBtn.disabled = false; paintVersionNav(); }
         return false;
       }
-      tunes = nextTunes;
-      abcText = nextText;
-      versionCount = tunes.length;
-      // typed on meanwhile: what is pending is newer than what was written
-      if (draft === saving || draft?.body === saving.body) { draft = null; markDraft(); }
+      markDraft();
       if (saveFailed) { saveFailed = false; paintVersionNav(); }
-      return true;
+      // Typed on meanwhile: not everything is written.
+      return !abc.pending;
     };
 
     addVersionBtn.onclick = async () => {
-      const nextTunes = tunesWithPendingEdit();
-      nextTunes.push(newVersionBlock(nextTunes));
       // Straight onto the new one: it is empty, and there is nothing else to
       // do with it than write in it.
-      if (await persist(nextTunes, nextTunes.length - 1)) setAbcMode('both');
+      if (await persist(abc.add(save, currentIndex), () => abc.count - 1)) setAbcMode('both');
     };
 
     deleteVersionBtn.onclick = () => {
-      if (versionCount <= 1) return;
+      if (abc.count <= 1) return;
       confirmModal(
         t('fileViewer.abc.deleteVersion.title'),
-        t('fileViewer.abc.deleteVersion.message', { n: String(currentIndex + 1), total: String(versionCount) }),
+        t('fileViewer.abc.deleteVersion.message', { n: String(currentIndex + 1), total: String(abc.count) }),
         t('fileViewer.abc.deleteVersion.confirm'),
         () => { void deleteCurrentVersion(); },
       );
@@ -2309,19 +2025,17 @@ export function mountAbcViewer(ctx: ViewerContext): void {
 
     async function deleteCurrentVersion(): Promise<void> {
       const removed = currentIndex;
-      const nextTunes = [...tunes];
-      nextTunes.splice(removed, 1);
       // The version that FOLLOWED the deleted one now sits at its index, so
       // staying put is landing on it; deleting the last one falls back to the
       // new last, which goToVersion's own clamp does without a special case.
-      if (!await persist(nextTunes, removed)) return;
+      if (!await persist(abc.remove(save!, removed), () => removed)) return;
       // Only once the write went through — a cancelled copy must not move the
       // ★. Deleting the favourite CLEARS the preference rather than handing
       // it to whichever version slid into that slot: nobody picked that one,
       // and "no favourite" is a state this viewer already knows how to show.
       if (favoriteIndex !== undefined && favoriteIndex >= removed) {
         favoriteIndex = favoriteIndex === removed ? undefined : favoriteIndex - 1;
-        onSetPreferredIndex?.(favoriteIndex);
+        tellFavorite();
         updateStarBtn?.();
       }
     }
@@ -2335,7 +2049,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   // Handed an audio sync that was on (PreviewModalOpts.audioSyncCarry): on
   // again at once, its recording chosen already — once the dialog is up.
   const carried = opts?.audioSyncCarry;
-  if (carried && audioSync?.plays(shownBlock(currentIndex))) {
+  if (carried && audioSync?.plays(abc.shown(currentIndex))) {
     requestAnimationFrame(() => {
       if (ctx.closed() || audioSyncView) return;
       audioSyncForced = carried.forced;
@@ -2383,7 +2097,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       if (Math.abs(delta) < 1) return;
       scroller.scrollBy({
         top: delta,
-        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        behavior: scrollMotion(),
       });
     };
 
@@ -2411,7 +2125,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     let readCache: { ps: PlayableSource; notes: ParsedNote[] } | null = null;
     const readShown = (): { ps: PlayableSource; notes: ParsedNote[] } => {
       syncBounds();
-      const xLine = splitXLine(tunes[currentIndex] ?? '').xLine;
+      const xLine = abc.xLine(currentIndex);
       const body = shownBody();
       const key = `${xLine}\n${body}`;
       if (key !== readKey || !readCache) {
@@ -2548,15 +2262,20 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     const player: AbcPlayer = createAbcPlayer(abcjs, {
       // The version on screen as it reads now — its edit, if any.
       source: () => readShown().ps,
-      settings: () => ({ program: selectedProgram, transpose, metronome, swing, tempoPercent }),
+      settings: playback.now,
       region: () => shownRegion(),
       looping: () => looping,
       beforeBuild: () => { stopTap(); warmAudioOutput(); },
+      onError: (err) => {
+        if (ctx.closed()) return;
+        alertModal(t('fileViewer.abc.playFailed.title'),
+          describeFailure(soundFailure(err), message => t('fileViewer.abc.playFailed.message', { message })));
+      },
       onState: (state) => {
         paintPlay(state);
         if (state === 'playing') claimAudioFocus(pauseForFocus);
-        else if (state === 'idle') {
-          releaseAudioFocus(pauseForFocus);
+        else if (state !== 'loading') releaseAudioFocus(pauseForFocus);
+        if (state === 'idle') {
           // Stopped — the button, the end of the tune without the loop,
           // a keystroke: the cursor goes back to where play started, unless
           // the reader has put it somewhere since.
@@ -2577,7 +2296,8 @@ export function mountAbcViewer(ctx: ViewerContext): void {
         if (showsText(currentMode)) lightText(noteRanges(run.ps, ev));
       },
     });
-    /** Another app took the sound (Android app): as the pause button does. */
+    /** Another player, or another app (Android app), took the sound: as the
+     *  pause button does. */
     const pauseForFocus = (): void => player.pause();
 
     // ── The sound made ahead (2026-11-04, the user) ──
@@ -2822,7 +2542,8 @@ export function mountAbcViewer(ctx: ViewerContext): void {
         const pitches = (ev.midiPitches as (MidiPitch & { startChar?: number })[])
           .filter(p => p.startChar === undefined || p.startChar === startChar);
         unlockAbcjsAudio();
-        playTap(abcjs, tapTracks(pitches, ev.midiGraceNotePitches, secondsPerWhole(sheetVisual, tempoPercent), selectedProgram));
+        const { tempoPercent, program } = playback.now();
+        playTap(abcjs, tapTracks(pitches, ev.midiGraceNotePitches, secondsPerWhole(sheetVisual, tempoPercent), program));
       }
     };
     notation.addEventListener('pointerup', onScoreTap);
@@ -2835,7 +2556,8 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     let lastEngravedWidth = 0;
     const renderTune = (index: number): void => {
       const ink = ABC_PAPERS[paper].ink;
-      const source = injectDefaultTempo(stripForRender(shownBlock(index)));
+      const { program, transpose } = playback.now();
+      const source = injectDefaultTempo(stripForRender(abc.shown(index)));
       lastEngravedWidth = engraveWidth();
       // The drawing is replaced wholesale — on the "both" face at every
       // pause in the typing: the reader's place in it is kept.
@@ -2865,7 +2587,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       scoreScroll.scrollTop = scrollTop;
       // The metre can change from one version of a file to the next, and it
       // is the metre that decides whether the swing does anything at all.
-      updateSwing();
+      playback.updateSwing();
 
       lastCursorTop = null;
       sheetVisual = visualObj?.[0] ?? null;
@@ -2878,13 +2600,16 @@ export function mountAbcViewer(ctx: ViewerContext): void {
         // sound. Nothing is played: it only builds the note sequence.
         try {
           sheetVisual.setUpAudio({
-            ...(selectedProgram !== undefined ? { program: selectedProgram } : {}),
+            ...(program !== undefined ? { program } : {}),
             ...(transpose !== 0 ? { midiTranspose: transpose } : {}),
           });
         } catch { /* no pitches: a tapped note is silent */ }
         try { sheetTimings = new abcjs.TimingCallbacks(sheetVisual, {}).noteTimings; } catch { /* nothing to time */ }
       }
       drawBoundFlags();
+      // The stave is the text's again, whoever asked for it: said before the
+      // cursor, which is not put on a stale one.
+      sheetNeedsRerender = false;
       paintSheetCursor();
     };
 
@@ -3055,8 +2780,9 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       if (!showsText(currentMode) || state === 'playing' || state === 'loading') return;
       if (!tapPlaysNote(appState.value)) return;
       const text = textarea.value;
-      const xLine = splitXLine(tunes[currentIndex] ?? '').xLine;
-      const key = `${transpose}|${selectedProgram ?? ''}|${xLine}\n${text}`;
+      const xLine = abc.xLine(currentIndex);
+      const { program, transpose, tempoPercent } = playback.now();
+      const key = `${transpose}|${program ?? ''}|${xLine}\n${text}`;
       if (key !== tapKey) {
         tapKey = key;
         tapPs = playableSource(xLine, text);
@@ -3064,7 +2790,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
         try {
           const tune = abcjs.parseOnly(tapPs.source)[0];
           // As the player builds it, so that the pitch is the one play gives.
-          tune?.setUpAudio({ ...(selectedProgram !== undefined ? { program: selectedProgram } : {}), ...(transpose !== 0 ? { midiTranspose: transpose } : {}) });
+          tune?.setUpAudio({ ...(program !== undefined ? { program } : {}), ...(transpose !== 0 ? { midiTranspose: transpose } : {}) });
           tapTune = tune ?? null;
         } catch { /* text abcjs cannot read: nothing to play */ }
       }
@@ -3073,7 +2799,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       if (!note) return;
       unlockAbcjsAudio();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      playTap(abcjs, tapTracks(note.pitches, note.graces, secondsPerWhole(tapTune as any, tempoPercent), selectedProgram));
+      playTap(abcjs, tapTracks(note.pitches, note.graces, secondsPerWhole(tapTune as any, tempoPercent), program));
     }
 
     // ── The transport ──
@@ -3153,9 +2879,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       sheetNeedsRerender = true;
       window.clearTimeout(typingTimer);
       typingTimer = window.setTimeout(() => {
-        if (!showsSheet(currentMode) || !sheetNeedsRerender) return;
-        sheetNeedsRerender = false;
-        renderTune(currentIndex);
+        if (showsSheet(currentMode) && sheetNeedsRerender) renderTune(currentIndex);
       }, TYPING_REDRAW_MS);
     };
 
@@ -3177,7 +2901,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       // lines rather than going, and the default tempo is not injected — a
       // `Q:` line of our own making cannot be wrong, and would push every
       // line after the `K:` one further down.
-      const { xLine } = splitXLine(tunes[currentIndex] ?? '');
+      const xLine = abc.xLine(currentIndex);
       const text = textarea.value;
       const boxLines = text.split('\n').map(l => (/^X:/.test(l) ? '%' : l));
       const source = blankForRender([...(xLine ? [xLine] : []), ...boxLines].join('\n'));
@@ -3245,16 +2969,14 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     // the paper is set in that dialog too — and the music rebuilt at the
     // same note.
     const reapplyPrefs = (): void => {
-      selectedProgram = appState.value.abcInstrument;
+      playback.reloadInstrument();
       paper = abcPaper(appState.value);
       applyPaper();
       // A derived score may have just been rebuilt differently under us.
       const fresh = opts?.reloadEntry?.();
       const freshText = fresh ? decodeAbc(fresh) : null;
-      if (freshText !== null && freshText !== abcText) {
-        abcText = freshText;
-        tunes = splitAbcTunes(abcText);
-        versionCount = tunes.length;
+      if (freshText !== null && freshText !== abc.text) {
+        abc.reload(freshText);
         // goToVersion clamps the index, refreshes the nav label and the share
         // link, and re-renders — everything that has to follow a rebuild.
         goToVersion(currentIndex);

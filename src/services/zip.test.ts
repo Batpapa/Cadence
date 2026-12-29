@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildZip, audioExtension, readZip, buildZipBlob, readZipBlob, isZipBlob, zipSize } from './zip';
+import { buildZip, audioExtension, buildZipBlob, readZipBlob, isZipBlob, zipSize } from './zip';
 
 const u8 = (...b: number[]) => new Uint8Array(b);
 const rd16 = (a: Uint8Array, o: number) => a[o]! | (a[o + 1]! << 8);
@@ -59,37 +59,39 @@ describe('audioExtension', () => {
   });
 });
 
-describe('readZip — the other half of the full backup', () => {
+describe('readZipBlob on an archive buildZip made', () => {
   const bytes = (...n: number[]) => new Uint8Array(n);
+  const read = (z: Uint8Array<ArrayBuffer>) => readZipBlob(new Blob([z]));
+  const bytesOf = async (blob: Blob) => Array.from(new Uint8Array(await blob.arrayBuffer()));
 
-  it('reads back exactly what buildZip wrote', () => {
+  it('reads back exactly what buildZip wrote', async () => {
     const entries = [
       { name: 'data.cdb', data: new TextEncoder().encode('{"cards":{}}') },
       { name: 'audio/s1.webm', data: bytes(1, 2, 3, 4, 5) },
     ];
-    const round = readZip(buildZip(entries));
+    const round = await read(buildZip(entries));
     expect(round.map(e => e.name)).toEqual(['data.cdb', 'audio/s1.webm']);
-    expect(new TextDecoder().decode(round[0]!.data)).toBe('{"cards":{}}');
-    expect(Array.from(round[1]!.data)).toEqual([1, 2, 3, 4, 5]);
+    expect(await round[0]!.text()).toBe('{"cards":{}}');
+    expect(await bytesOf(await round[1]!.copy())).toEqual([1, 2, 3, 4, 5]);
+    expect(round.some(e => e.damaged)).toBe(false);
   });
 
-  it('keeps UTF-8 names intact', () => {
-    const round = readZip(buildZip([{ name: 'audio/Si Bheag, Si Mhór.webm', data: bytes(9) }]));
+  it('keeps UTF-8 names intact', async () => {
+    const round = await read(buildZip([{ name: 'audio/Si Bheag, Si Mhór.webm', data: bytes(9) }]));
     expect(round[0]!.name).toBe('audio/Si Bheag, Si Mhór.webm');
   });
 
-  it('handles an empty entry, which a zero-byte recording would produce', () => {
-    const round = readZip(buildZip([{ name: 'empty.bin', data: new Uint8Array(0) }]));
+  it('handles an empty entry, which a zero-byte recording would produce', async () => {
+    const round = await read(buildZip([{ name: 'empty.bin', data: new Uint8Array(0) }]));
     expect(round).toHaveLength(1);
-    expect(round[0]!.data.length).toBe(0);
+    expect(await bytesOf(await round[0]!.copy())).toEqual([]);
   });
 
-  it('refuses something that is not a zip rather than returning nothing', () => {
-    expect(() => readZip(new TextEncoder().encode('this is a .cdb, not an archive')))
-      .toThrow('not_a_zip');
+  it('refuses something that is not a zip rather than returning nothing', async () => {
+    await expect(readZipBlob(new Blob(['this is a .cdb, not an archive']))).rejects.toThrow('not_a_zip');
   });
 
-  it('refuses a compressed entry by name instead of skipping it', () => {
+  it('refuses a compressed entry by name instead of skipping it', async () => {
     // A backup that quietly restores nine files out of ten is worse than one
     // that fails, so the method field is checked rather than assumed.
     const z = buildZip([{ name: 'audio/s1.webm', data: bytes(1, 2, 3) }]);
@@ -99,7 +101,7 @@ describe('readZip — the other half of the full backup', () => {
     for (let i = 0; i < z.length - 4; i++) if (view.getUint32(i, true) === 0x02014b50) { central = i; break; }
     expect(central).toBeGreaterThan(-1);
     view.setUint16(central + 10, 8, true);
-    expect(() => readZip(z)).toThrow('zip_compressed_unsupported:audio/s1.webm');
+    await expect(read(z)).rejects.toThrow('zip_compressed_unsupported:audio/s1.webm');
   });
 });
 
@@ -140,17 +142,22 @@ describe('buildZipBlob / readZipBlob', () => {
     expect(got.findIndex((b, i) => b !== big[i])).toBe(-1);
   });
 
-  it('reads an archive buildZip made, and its CRCs are the ones readZip accepts', async () => {
-    const z = buildZip([{ name: 'a.txt', data: new TextEncoder().encode('bonjour') }]);
-    const items = await readZipBlob(new Blob([z]));
-    expect(await items[0]!.text()).toBe('bonjour');
-    const blob = await buildZipBlob([{ name: 'a.txt', data: 'bonjour' }]);
-    expect(readZip(new Uint8Array(await blob.arrayBuffer()))[0]!.name).toBe('a.txt');
-  });
-
   it('tells JSON from an archive', async () => {
     expect(await isZipBlob(new Blob(['{"cards":[]}']))).toBe(false);
     expect(await isZipBlob(new Blob([]))).toBe(false);
+  });
+
+  it('tells an entry whose bytes are not the ones written, and still gives them', async () => {
+    const zip = await buildZipBlob([{ name: 'a', data: u8(1, 2, 3, 4) }, { name: 'b', data: 'text' }]);
+    const bytes = new Uint8Array(await zip.arrayBuffer());
+    bytes[31 + 2] = 9; // the third byte of 'a': 30 of header, 1 of name
+    const [a, b] = await readZipBlob(new Blob([bytes]));
+    expect(Array.from(new Uint8Array(await (await a!.copy()).arrayBuffer()))).toEqual([1, 2, 9, 4]);
+    expect(a!.damaged).toBe(true);
+    await a!.text();
+    expect(a!.damaged).toBe(true);
+    expect(await b!.text()).toBe('text');
+    expect(b!.damaged).toBe(false);
   });
 
   it('refuses a truncated archive rather than giving a short entry', async () => {

@@ -236,13 +236,23 @@ describe('after the browser test (2026-12-11)', () => {
 
 describe('a backup checked before the replace question', () => {
   it('refuses a newer one from its data alone, and says nothing of any other', async () => {
-    const { refuseNewerBackup, BACKUP_DATA_ENTRY } = await import('./fullBackup');
+    const { checkBackup, BACKUP_DATA_ENTRY } = await import('./fullBackup');
     const { buildZipBlob } = await import('./zip');
     const newer = { schemaVersion: SCHEMA_VERSION + 1, cards: {}, profiles: {} };
-    await expect(refuseNewerBackup(new File([JSON.stringify(newer)], 'b.cdb'))).rejects.toThrow(m.NewerVersionError);
+    await expect(checkBackup(new File([JSON.stringify(newer)], 'b.cdb'))).rejects.toThrow(m.NewerVersionError);
     const zip = await buildZipBlob([{ name: BACKUP_DATA_ENTRY, data: JSON.stringify(newer) }]);
-    await expect(refuseNewerBackup(new File([zip], 'b.cdbf'))).rejects.toThrow(m.NewerVersionError);
-    await expect(refuseNewerBackup(new File([JSON.stringify({ ...newer, schemaVersion: SCHEMA_VERSION })], 'b.cdb'))).resolves.toBeUndefined();
-    await expect(refuseNewerBackup(new File(['not json'], 'b.cdb'))).resolves.toBeUndefined();
+    await expect(checkBackup(new File([zip], 'b.cdbf'))).rejects.toThrow(m.NewerVersionError);
+    await expect(checkBackup(new File([JSON.stringify({ ...newer, schemaVersion: SCHEMA_VERSION })], 'b.cdb'))).resolves.toEqual({ damaged: false });
+    await expect(checkBackup(new File(['not json'], 'b.cdb'))).resolves.toEqual({ damaged: false });
   });
+});
+
+it('work held by holdUpdateDuring lets the screen go when it ends, failed or not', async () => {
+  let done!: () => void;
+  const work = m.holdUpdateDuring(() => new Promise<void>(r => { done = r; }));
+  expect(m.updateHeld.value).toBe(true);
+  done(); await work;
+  expect(m.updateHeld.value).toBe(false);
+  await expect(m.holdUpdateDuring(async () => { throw new Error('no'); })).rejects.toThrow('no');
+  expect(m.updateHeld.value).toBe(false);
 });

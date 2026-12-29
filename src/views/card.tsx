@@ -1,16 +1,18 @@
 import { useState, useEffect, useRef, useLayoutEffect, useMemo, useCallback } from 'preact/hooks';
 import { Fragment, render } from 'preact';
+import { signal } from '@preact/signals';
 import { RatingLabel } from '../components/ratingLabel';
 import { appState, navigate, mutate, leaveDeletedPage } from '../store';
 import { fromAttrs, originOf } from '../components/navOrigin';
 import { locatePresetHolder, writeAudioPresets } from '../services/audioPresets';
 import { uploadAttachmentSoon, condemnAttachmentFile, condemnCardAttachments, mutateWithRule } from '../services/attachmentStore';
 import { updateCardFile } from '../services/cardFiles';
-import { pct, externalSourceLink } from '../utils';
+import { pct, externalSourceLink, formatDays } from '../utils';
 import { focusIfDesktop } from '../services/device';
 import { addTouchDragSupport } from '../components/touchDrag';
+import { InlineTitle } from '../components/inlineTitle';
 import { TrashIcon, ExternalLinkIcon, iconElement, TuneIcon, TuneSetIcon, PencilIcon, PlusIcon, GearIcon, DeckAddIcon, ChevronDownIcon, LinkIcon } from '../components/icons';
-import { IconButton, Metric, EmptyState } from '../components/ui';
+import { IconButton, InlineStatus, Metric, EmptyState } from '../components/ui';
 import { confirmModal, showModal, closeModal, alertModal } from '../components/modal';
 import { AttachmentList, CardRefList, showCardPicker, cardToRef, openCardScore, hasScore,
   type AttachmentListOptions } from '../components/attachmentList';
@@ -23,7 +25,7 @@ import { tunesetAutoName } from '../services/stateNormalise';
 import { defaultTuneRepeat, addTunesetAbcOnBecomingSet } from '../services/abcService';
 import { IncipitRow } from '../components/incipit';
 import { cardAvailability, retentionWindowDays, replayFSRS } from '../services/knowledgeService';
-import { fetchLiveTuneById, applyTheSessionName, applyTheSessionAliases, applyTheSessionAbc, applyTheSessionImportance, applyTheSessionMigration, fetchSet, buildSetCards, parseSetExternalId, findByExternalId, type TuneResult } from '../services/theSessionService';
+import { fetchLiveTuneById, applyTheSessionName, applyTheSessionAliases, applyTheSessionAbc, starredScore, applyTheSessionImportance, applyTheSessionMigration, fetchSet, buildSetCards, parseSetExternalId, findByExternalId, type TuneResult } from '../services/theSessionService';
 import { showDuplicateCardsModal } from '../components/duplicateCardModal';
 import { showCardTagModal } from '../components/tagModal';
 import { ReviewSquares, ReviewList } from '../components/reviewHistory';
@@ -40,12 +42,13 @@ import { useContextMenu, type ContextMenuItem } from '../components/contextMenu'
 import { t } from '../services/i18nService';
 import { CustomSelect } from '../components/customSelect';
 import { showDeckPickerPopover } from '../components/deckSelector';
-import type { Card, SessionRating } from '../types';
+import type { Card, FileEntry, SessionRating } from '../types';
 import { fieldValueToDate } from '../services/dateFormat';
 import { mountDateField } from '../components/dateField';
 import { TagText } from '../components/tagText';
 import { newItemId } from '../services/attachmentIds';
 import { hasPinnedNotes } from '../services/notes';
+import { PRESSABLE } from '../components/pressable';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -79,13 +82,6 @@ function AliasLine({ aliases, onOpen }: { aliases: readonly string[]; onOpen: ()
   );
 }
 
-function formatDays(d: number): string {
-  if (d >= 365) return t('common.durationYears',  { n: (d / 365).toFixed(1) });
-  if (d >= 30)  return t('common.durationMonths', { n: Math.round(d / 30) });
-  if (d >= 1)   return t('common.durationDays',   { n: Math.round(d) });
-  return t('common.durationLessThanDay');
-}
-
 const RATING_DEFS: Array<{ rating: SessionRating; key: string; activeClass: string }> = [
   { rating: 'again', key: 'rating.again', activeClass: 'bg-danger/20 text-danger border-danger/40' },
   { rating: 'hard',  key: 'rating.hard',  activeClass: 'bg-warn/20 text-warn border-warn/40' },
@@ -111,14 +107,14 @@ const toInputVal = (ts: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-function mkSessionForm(defaultTs: number, defaultRating: SessionRating) {
+function mkSessionForm(defaultTs: number, defaultRating: SessionRating, onDate: (field: string) => void) {
   let selected: SessionRating = defaultRating;
   const body      = document.createElement('div'); body.className = 'space-y-4';
   const dtLbl     = document.createElement('label'); dtLbl.className = 'label'; dtLbl.textContent = t('card.logReview.dateLabel');
   // In the date format of the settings (dateField.tsx); never left empty —
   // a review has a moment.
   const dtHost    = document.createElement('div');
-  const dt        = mountDateField(dtHost, { value: toInputVal(defaultTs), withTime: true, allowEmpty: false, class: 'input' });
+  const dt        = mountDateField(dtHost, { value: toInputVal(defaultTs), withTime: true, allowEmpty: false, class: 'input', onChange: onDate });
   const ratingLbl = document.createElement('div'); ratingLbl.className = 'label'; ratingLbl.textContent = t('card.logReview.qualityLabel');
   const ratingRow = document.createElement('div'); ratingRow.className = 'grid grid-cols-4 gap-2';
   for (const def of RATING_DEFS) {
@@ -148,21 +144,34 @@ function openSessionModal(
   defaultRating: SessionRating,
   onSave: (ts: number, rating: SessionRating) => void,
 ) {
-  const { body, dt, dtHost, getRating } = mkSessionForm(defaultTs, defaultRating);
+  // The field holds minutes; a review's instant often has seconds and
+  // milliseconds (a detection's rating is filed at the instant its tune
+  // ended). A date left as it was keeps that instant: read back from the
+  // field it would come out a few seconds off — a review quietly moved,
+  // and one given from an analysis no longer found there (2026-11-18).
+  const tsOf = (field: string) => field === toInputVal(defaultTs) ? defaultTs : (fieldValueToDate(field)?.getTime() ?? defaultTs);
+  // A review is something done: a wrong month put one in the future
+  // (2026-12-28). Said under the field, with Save greyed, rather than given to
+  // the field as a `max`: a date past it goes back to the one before without a
+  // word, and Save would have filed the review at that one.
+  const inFuture = signal(false);
+  const warning = document.createElement('div');
+  const { body, dt, dtHost, getRating } = mkSessionForm(defaultTs, defaultRating, (field) => {
+    const ts = tsOf(field);
+    inFuture.value = ts !== defaultTs && ts > Date.now();
+    warning.hidden = !inFuture.value;
+  });
+  render(<InlineStatus tone="error">{t('card.logReview.futureDate')}</InlineStatus>, warning);
+  warning.hidden = true;
+  dtHost.after(warning);
   // The field is a Preact tree of its own: down with the dialog, whichever way
   // it goes (a footer button closes without running onDismiss).
   const close = () => { closeModal(); dt.unmount(); };
   // The primary alone, no Cancel (the user's call, 2026-11-18): the ✕, Escape
   // and a click outside close it.
   showModal(mode === 'edit' ? t('card.logReview.editTitle') : t('card.logReview.title'), body, [
-    { label: t('common.save'), primary: true, onClick: () => {
-      // The field holds minutes; a review's instant often has seconds and
-      // milliseconds (a detection's rating is filed at the instant its tune
-      // ended). A date left as it was keeps that instant: read back from the
-      // field it would come out a few seconds off — a review quietly moved,
-      // and one given from an analysis no longer found there (2026-11-18).
-      const field = dt.getValue();
-      const ts = field === toInputVal(defaultTs) ? defaultTs : (fieldValueToDate(field)?.getTime() ?? defaultTs);
+    { label: t('common.save'), primary: true, disabled: inFuture, onClick: () => {
+      const ts = tsOf(dt.getValue());
       close(); onSave(ts, getRating());
     }},
   ], { onDismiss: () => dt.unmount() });
@@ -307,14 +316,16 @@ const messageOf = (e: unknown): string =>
 async function refreshFromTheSession(
   cardId: string,
   sessionId: number,
-  apply: (card: Card, tune: TuneResult) => void,
+  apply: (card: Card, tune: TuneResult, starred?: FileEntry) => void,
   errorKey: 'card.contextMenu.refreshError' | 'card.contextMenu.refreshNameError' | 'card.contextMenu.refreshAliasesError' | 'card.contextMenu.refreshImportanceError',
 ): Promise<void> {
   try {
     const tune = await fetchLiveTuneById(sessionId);
+    const before = appState.value.cards[cardId];
+    const starred = before && apply === applyTheSessionAbc ? await starredScore(before) : undefined;
     await mutateWithRule(s => {
       const card = s.cards[cardId]; if (!card) return;
-      apply(card, tune);
+      apply(card, tune, starred);
     });
   } catch (e) {
     showContextMenuError(t(errorKey, { message: messageOf(e) }));
@@ -390,7 +401,9 @@ function TagPill({ tag, index, editing, scratch, onOpen, onRename, onRemove, onR
       e.dataTransfer?.setData('text/plain', String(index));
       setTimeout(() => el.classList.add('opacity-40'), 0);
     };
-    const onDragEnd = () => { el.classList.remove('opacity-40'); clearTagIndicator(scratch); };
+    // Dropped nowhere: forgotten, or the next thing dropped on a tag, whatever
+    // it was, would move this one.
+    const onDragEnd = () => { el.classList.remove('opacity-40'); clearTagIndicator(scratch); scratch.fromIdx = null; };
     const onDragOver = (e: DragEvent) => {
       if (scratch.fromIdx === null || scratch.fromIdx === index) return;
       e.preventDefault();
@@ -470,21 +483,14 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
   const work  = user.cardWorks[`${user.currentProfileId}:${cardId}`];
 
   // All hooks before conditional returns
-  const [isEditingName,  setIsEditingName]  = useState(false);
-  const [editName,       setEditName]       = useState('');
   const [editingTags,    setEditingTags]    = useState(false);
   const [historyAsList,  setHistoryAsList]  = useState(false);
   const [isEditingImportance, setIsEditingImportance] = useState(false);
   const [importanceDraft,     setImportanceDraft]     = useState('');
   const [importanceCtx,       setImportanceCtx]       = useState(contextDeckId ?? ''); // '' = Défaut
   const importanceRef = useRef<HTMLInputElement>(null);
-  const nameRef = useRef<HTMLInputElement>(null);
-  // Escape ends an edit by removing its field, and Chrome blurs a field as it
-  // is removed: the blur, which saves, then saved what Escape was cancelling
-  // (measured 2026-12-18, Chrome 159, the name of a card, a deck, a folder).
-  // Set by Escape, read once by that blur; cleared when an edit starts, for a
-  // browser that does not blur a removed field.
-  const nameEscaped = useRef(false);
+  // Escape ends an edit by removing its field, and the blur that follows must
+  // not save (InlineTitle).
   const importanceEscaped = useRef(false);
 
   // One scratchpad for the whole row: which pill is being dragged, and which
@@ -508,14 +514,6 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
       importanceRef.current.select();
     }
   }, [isEditingImportance]);
-  // Not `autoFocus`: browsers honour it only once per page load, so from the
-  // second rename on the field opened without the focus (measured 2026-12-18).
-  useLayoutEffect(() => {
-    if (isEditingName && nameRef.current) {
-      nameRef.current.focus({ preventScroll: true });
-      nameRef.current.select();
-    }
-  }, [isEditingName]);
 
   // `source` computed here (not just below, alongside the other derived
   // values) because the context-menu hook must be called unconditionally,
@@ -740,40 +738,17 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
            narrows and the name wraps inside it. */}
       <div class="flex flex-wrap items-start gap-x-4 gap-y-1.5">
         <div class="flex-1 min-w-0" data-tour="card-name">
-          {isEditingName ? (
-            <input
-              ref={nameRef}
-              type="text"
-              value={editName}
-              class="text-xl font-semibold bg-transparent border-b border-accent outline-none text-primary w-full"
-              onInput={(e) => setEditName((e.target as HTMLInputElement).value)}
-              onBlur={() => {
-                if (nameEscaped.current) { nameEscaped.current = false; return; }
-                const val = editName.trim();
-                if (val && val !== card.name) mutate(s => {
-                  const c = s.cards[cardId];
-                  if (!c) return;
-                  c.name = val;
-                  // Typing a name is taking it back. Without this the next
-                  // normalisation would silently undo what was just typed.
-                  delete c.computedName;
-                });
-                setIsEditingName(false);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter')  (e.target as HTMLInputElement).blur();
-                if (e.key === 'Escape') { nameEscaped.current = true; setIsEditingName(false); }
-              }}
-            />
-          ) : (
-            <h1
-              class="text-xl font-semibold text-primary cursor-text hover:text-accent transition-colors"
-              title={t('common.clickToRename')}
-              onClick={() => { nameEscaped.current = false; setEditName(card.name); setIsEditingName(true); }}
-            >
-              {card.name}
-            </h1>
-          )}
+          <InlineTitle
+            value={card.name}
+            onSave={(name) => mutate(s => {
+              const c = s.cards[cardId];
+              if (!c) return;
+              c.name = name;
+              // Typing a name is taking it back. Without this the next
+              // normalisation would silently undo what was just typed.
+              delete c.computedName;
+            })}
+          />
           <AliasLine aliases={cardAliases(card)} onOpen={() => showAliasModal(cardId)} />
         </div>
 
@@ -829,6 +804,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
                 key={dId}
                 class="deck-pin"
                 title={deckPath(dId, user)}
+                {...PRESSABLE}
                 onClick={() => navigate({ view: 'deck', deckId: dId })}
               >
                 {deck.name}
@@ -889,6 +865,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
             <input
               ref={importanceRef}
               type="number" min={importanceCtx === '' ? '0.1' : '0'} step="0.1"
+              aria-label={t('card.section.importance')}
               value={importanceDraft}
               class="text-sm font-mono font-semibold bg-transparent border-b border-accent outline-none text-primary w-16 p-0 leading-none"
               onInput={(e) => setImportanceDraft((e.target as HTMLInputElement).value)}
@@ -926,6 +903,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
                 user.decks[importanceCtx]?.entries.find(e => e.cardId === cardId)?.importance === undefined
                   ? 'text-dim' : 'text-primary'
               }`}
+              {...PRESSABLE}
               onClick={() => {
                 const ctxEntry = importanceCtx !== ''
                   ? user.decks[importanceCtx]?.entries.find(e => e.cardId === cardId)
@@ -968,7 +946,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
           title={typeLocked ? t('card.type.lockedTitle') : t('card.type.change')}
           onClick={(e) => typeLocked
             ? showTypeLockedModal(inSets)
-            : typeMenu.open(e.clientX, e.clientY)}
+            : typeMenu.openFrom(e)}
         >
           {cardTypeIcon(card.type)}
           <span>{t(cardTypeLabelKey(card.type))}</span>
@@ -1139,6 +1117,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
                 <span
                   class="text-xs font-mono truncate flex-1 text-muted hover:text-primary cursor-pointer transition-colors"
                   title={t('card.backlinks.open')}
+                  {...PRESSABLE}
                   onClick={(e) => navigate({ view: 'card', cardId: set.id }, originOf(e))}
                 >{set.name}</span>
               </div>
@@ -1162,6 +1141,7 @@ export function CardView({ cardId, contextDeckId }: { cardId: string; contextDec
                 <span
                   class="text-xs font-mono truncate flex-1 text-muted hover:text-primary cursor-pointer transition-colors"
                   title={t('card.backlinks.open')}
+                  {...PRESSABLE}
                   onClick={(e) => navigate({ view: 'card', cardId: src.id }, originOf(e))}
                 >{src.name}</span>
               </div>

@@ -665,6 +665,16 @@ impl Abc {
         }
     }
 
+    /// A part more in the order played, up to MAX_PARTS of them.
+    fn push_part(&mut self, label: u8) -> bool {
+        if self.part.len() >= MAX_PARTS {
+            return false;
+        }
+        self.part.push(label);
+        self.parts += 1;
+        true
+    }
+
     /// read_spec(): a P: field of the header to its list of part labels, e.g. A(AB)3(CD)2 → AABABABCDCD.
     fn read_spec(&mut self, spec: &[u8]) {
         let mut stack: Vec<usize> = Vec::new();
@@ -685,8 +695,7 @@ impl Abc {
                 }
                 if at(spec, i).is_ascii_uppercase() {
                     let ch = at(spec, i);
-                    self.part.push(ch);
-                    self.parts += 1;
+                    self.push_part(ch);
                     lastch = ch;
                     i += 1;
                 }
@@ -701,10 +710,14 @@ impl Abc {
                     if let Some(start) = stack.pop() {
                         let repeats = if at(spec, i).is_ascii_digit() { readnump(spec, &mut i) } else { 1 };
                         let seg: Vec<u8> = self.part[start..].to_vec();
-                        for _ in 1..repeats {
+                        'unfold: for _ in 1..repeats {
                             for &x in &seg {
-                                self.part.push(x);
-                                self.parts += 1;
+                                if !self.push_part(x) {
+                                    break 'unfold;
+                                }
+                            }
+                            if seg.is_empty() {
+                                break;
                             }
                         }
                     }
@@ -713,8 +726,9 @@ impl Abc {
                     let repeats = readnump(spec, &mut i);
                     if !self.part.is_empty() {
                         for _ in 1..repeats {
-                            self.part.push(lastch);
-                            self.parts += 1;
+                            if !self.push_part(lastch) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -732,16 +746,9 @@ impl Abc {
         match k {
             b'T' => self.textfeature(TITLE, f),
             b'C' => self.textfeature(COMPOSER, f),
-            b'R' => {
-                let mut p = 0;
-                skipspace(f, &mut p);
-                let r = &f[p.min(f.len())..];
-                if r.starts_with(b"Hornpipe") || r.starts_with(b"hornpipe") {
-                    self.hornpipe = 1;
-                    self.ratio_a = 2;
-                    self.ratio_b = 4;
-                }
-            }
+            // The tune type says nothing of the notes: abc2midi swung the equal quavers of an R: hornpipe (as if each
+            // pair were written >), and the quantiser then lost every other note.
+            b'R' => {}
             _ => {
                 if f.len() < 256 {
                     let mut b = vec![k, b':'];
@@ -1072,7 +1079,6 @@ impl Abc {
         self.atext.clear();
         self.gfact_num = 1;
         self.gfact_denom = 4;
-        self.hornpipe = 0;
         self.karaoke = 0;
         self.numsplits = 0;
         self.splitdepth = 0;
@@ -1120,9 +1126,6 @@ impl Abc {
         self.bar_denom = 1;
         let (n, m) = (self.time_num, self.time_denom);
         self.set_meter(n, m);
-        if self.hornpipe != 0 && (self.time_denom != 4 || (self.time_num != 2 && self.time_num != 4)) {
-            self.hornpipe = 0;
-        }
         // tempo (in terms of 1/4 notes): trills are cut in notes of at most 1/10 s of it
         let (t_num, t_denom) = self.tempounits();
         let d = self.qtempo.wrapping_mul(4).wrapping_mul(t_num);
@@ -1352,9 +1355,6 @@ impl Abc {
         if self.vr().inchord != 0 || self.vr().ingrace != 0 {
             return;
         }
-        if self.hornpipe != 0 && self.f(self.notes - 1) == GT {
-            self.notes -= 1;
-        }
         let v = self.vv();
         v.brokentype = ty;
         v.brokenmult = mult;
@@ -1506,14 +1506,15 @@ impl Abc {
         if self.vr().ingrace == 0 && (self.vr().inchord == 0 || self.vr().chordcount == 1) {
             self.addunits(num, denom.wrapping_mul(dl));
         }
-        self.last_num = 3;
         self.addfeature(REST, 0, num.wrapping_mul(4), denom.wrapping_mul(dl));
         if self.vr().inchord == 0 {
             self.marknote();
         }
     }
 
+    /// Zn: a rest and a bar line for each of n bars, MAX_REST_BARS at most (no rest is in the contour).
     pub fn event_mrest(&mut self, n: i32, _m: i32) {
+        let n = n.min(MAX_REST_BARS);
         let decorators = [0i32; DECSIZE];
         for i in 0..n {
             if self.v.is_none() {
@@ -1667,23 +1668,6 @@ impl Abc {
         self.microtone = 1;
     }
 
-    fn hornp(&mut self, num: i32, denom: i32) {
-        if self.hornpipe != 0 && self.notes > 0 && self.f(self.notes - 1) != GT {
-            if num.wrapping_mul(self.last_denom) == self.last_num.wrapping_mul(denom)
-                && num == 1
-                && denom.wrapping_mul(self.time_num) == 32
-                && ((self.time_num == 4 && self.bar_denom == 8) || (self.time_num == 2 && self.bar_denom == 16))
-            {
-                let v = self.vv();
-                v.brokentype = GT;
-                v.brokenmult = 1;
-                v.brokenpending = 0;
-            }
-            self.last_num = num;
-            self.last_denom = denom;
-        }
-    }
-
     /// A decoration leaves the note as written, the length it is held, as abcjs plays it: a fermata (H), a staccato
     /// (.) or breath ('), a roll (R) or trill (T). abc2midi doubles a fermata, plays a staccato note half note half
     /// rest, and R and T as notes of their own; ~ never comes here, taken out with the other ornaments. Unless the
@@ -1716,11 +1700,6 @@ impl Abc {
             }
         }
         let dl = self.vr().default_length;
-        if self.vr().ingrace == 0 && self.vr().inchord == 0 {
-            self.hornp(num, denom.wrapping_mul(dl));
-        } else {
-            self.last_num = 3;
-        }
         if self.vr().ingrace == 0 && (self.vr().inchord == 0 || self.vr().chordcount == 1) {
             self.addunits(num, denom.wrapping_mul(dl));
         }

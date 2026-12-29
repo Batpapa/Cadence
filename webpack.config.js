@@ -2,6 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { execFile, execFileSync } = require('child_process');
+const { lazyParts } = require('./scripts/lazy-parts.js');
 const webpack = require('webpack');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
@@ -76,7 +77,7 @@ function inlineScriptHashes(html) {
  * defence behind the sanitiser in markdown.ts, not a rewrite of the app's
  * network policy — and a wrong `connect-src` would break Drive sync or the
  * tune imports for real users, which is a far worse outcome than the narrower
- * policy. The three directives here are the ones that actually blunt an
+ * policy. The four directives here are the ones that actually blunt an
  * injected payload:
  *   - script-src without 'unsafe-inline' kills inline event handlers
  *     (`<img src=x onerror=…>`, the realistic vector through imported notes);
@@ -87,7 +88,9 @@ function inlineScriptHashes(html) {
  *     browser (confirmed in Chrome with this exact policy; field report from
  *     a user whose PDFs "mostly" stopped opening);
  *   - base-uri 'self' stops an injected <base> from redirecting every
- *     relative URL, including the bundle.
+ *     relative URL, including the bundle;
+ *   - form-action 'self' stops an injected form from sending what is typed in
+ *     it to another site. Cadence itself has no form to submit.
  *
  * `blob:` is required by the PCM AudioWorklet, which loads its processor from
  * an object URL (session/audio/pcmWorklet.ts). It is a real limit on what this
@@ -118,15 +121,16 @@ function contentSecurityPolicy(html) {
     "'wasm-unsafe-eval'",
     'blob:',
     ...inlineScriptHashes(html),
-    // Google Identity Services: the gsi/client script itself, plus the two
-    // Google CDNs it is documented to pull from. Generous on purpose — a
-    // blocked auth script means users silently lose Drive sync.
-    'https://accounts.google.com',
-    'https://apis.google.com',
-    'https://www.gstatic.com',
+    // Google Identity Services, the only outside script (driveService.ts):
+    // Google documents /gsi/client, and the whole /gsi/ folder is let through
+    // in case that script calls a neighbour — a blocked one means users
+    // silently lose Drive sync. Not the three Google domains it was until
+    // 2026-12-28: accounts.google.com and www.gstatic.com also serve scripts
+    // listed as ways around a CSP (Google's csp-evaluator).
+    'https://accounts.google.com/gsi/',
     "'unsafe-eval'",
   ].join(' ');
-  return [`script-src ${script}`, "object-src 'self' blob:", "base-uri 'self'"].join('; ');
+  return [`script-src ${script}`, "object-src 'self' blob:", "base-uri 'self'", "form-action 'self'"].join('; ');
 }
 
 /** Substitutes the real policy into index.html once the document is final —
@@ -158,11 +162,14 @@ class TsPrunePlugin {
       // vendor/ is generated code (wasm-bindgen output) — not ours to prune.
       // transcriptor/src exports what its Node benches read too, and its `.ts` imports are
       // beyond ts-prune's TypeScript (4.x): every one would read as unused (.ts-prunerc).
-      execFile(process.execPath, [require.resolve('ts-prune/lib/index.js'), '--ignore', 'vendor|transcriptor.src'], { cwd: __dirname }, (_err, stdout) => {
+      execFile(process.execPath, [require.resolve('ts-prune/lib/index.js'), '--ignore', 'vendor|transcriptor.src'], { cwd: __dirname }, (err, stdout) => {
         const lines = stdout.trim().split('\n').filter(l => l && !l.includes('(used in module)'));
         for (const line of lines) {
           compilation.errors.push(new compilation.compiler.webpack.WebpackError(`[ts-prune] ${line.replace(/\\/g, '/')}`));
         }
+        // Unused exports are no failure of the tool's: without this, one that
+        // no longer starts would read as "nothing unused".
+        if (err) compilation.errors.push(new compilation.compiler.webpack.WebpackError(`[ts-prune] ${err.message}`));
         callback();
       });
     });
@@ -180,10 +187,10 @@ class TsPrunePlugin {
  * 439 commits, and a number someone has to remember to change is a number that
  * lies.
  *
- * `build` is the only field the update check compares, and it is unique per
- * build on purpose. The comparison asks "is the deployed app a different one
- * from this one", never "is it newer" — so it needs no ordering, and a redeploy
- * of the same commit costs at most one needless reload offer.
+ * `build` is what the update check compares, and it is unique per build on
+ * purpose. The comparison asks "is the deployed app a different one from this
+ * one", never "is it newer" — so it needs no ordering. A redeploy of the same
+ * commit, as every Monday, is told by `commit` and offered to nobody.
  */
 function buildInfo() {
   const git = (...args) => execFileSync('git', args, { cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -273,7 +280,7 @@ class VersionPlugin {
           const files = Object.keys(compilation.assets).filter(f => !f.endsWith('.LICENSE.txt'));
           const drive = minDriveFormat();
           const mandatory = mandatorySince(parseInt(this.info.build.slice(this.info.build.lastIndexOf('-') + 1), 36));
-          compilation.emitAsset('version.json', new webpack.sources.RawSource(JSON.stringify({ ...this.info, assets, files, ...drive, schemaVersion: schemaVersion(), ...mandatory })));
+          compilation.emitAsset('version.json', new webpack.sources.RawSource(JSON.stringify({ ...this.info, assets, files, parts: lazyParts(compilation, 'main', files), ...drive, schemaVersion: schemaVersion(), ...mandatory })));
         },
       );
     });

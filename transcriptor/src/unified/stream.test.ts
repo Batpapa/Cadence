@@ -218,6 +218,20 @@ describe('the unified decoder over 20 minutes', () => {
   });
 });
 
+describe('samples that are not numbers', () => {
+  it('are read as silence, the rest of the recording heard as if they were zeros', { timeout: 120_000 }, () => {
+    const zeros = goldenSignal(), broken = zeros.slice();
+    for (const [i, v] of [[RATE, NaN], [2 * RATE, Infinity], [2 * RATE + 1, -Infinity]] as const) { zeros[i] = 0; broken[i] = v; }
+    for (const [rate, cfg] of [[RATE, {}], [44100, {}], [RATE, { analyser: wasmAnalyser(Analyzer) }]] as const) {
+      const got = decodeFile(broken, rate, cfg);
+      expect(got.notes.length).toBeGreaterThan(20);
+      expect(got).toEqual(decodeFile(zeros, rate, cfg));
+    }
+    // (the caller's samples are left as they were)
+    expect([broken[RATE], broken[2 * RATE]]).toEqual([NaN, Infinity]);
+  });
+});
+
 describe('resampling', () => {
   it('streams decoder.ts resample() bit for bit, whatever the chunking', { timeout: 120_000 }, () => {
     const pcm = goldenSignal().subarray(0, 100_003);

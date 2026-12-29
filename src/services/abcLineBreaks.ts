@@ -191,7 +191,7 @@ export function cappedStaffWidth(
 
 // ── Drawing ──────────────────────────────────────────────────────────────────
 // Every full score of the app is drawn by `engraveScore`: the score viewer
-// (fileViewer.ts) and the score that follows a recording (syncedScore.tsx).
+// (abcViewer.ts) and the score that follows a recording (syncedScore.tsx).
 
 /** How much room a bar is given beyond its natural width — abcjs's own unit,
  *  1 being notes as close as it will set them — before a line of the ABC is

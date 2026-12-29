@@ -58,9 +58,7 @@ function ToolsButton({ tools, control, onRunning }: { tools: ViewerTool[]; contr
         data-tour="abc-tools"
         onClick={(e) => {
           if (on) { stop(); return; }
-          // from the keyboard (Enter, Space) the pointer says nothing: under the button
-          if (e.detail === 0) { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); menu.open(r.left, r.bottom); }
-          else menu.open(e.clientX, e.clientY);
+          menu.openFrom(e);
         }}
       >
         <Icon size={14} />

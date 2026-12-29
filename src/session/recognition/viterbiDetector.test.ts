@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { runViterbiDetection, filterShortSegments, countTop1Windows, hasClearWindow, hideUnclearTail, type DetectedTuneSegment } from './viterbiDetector';
+import { leadsAsGroup } from './temporalObservationBuilder';
 import { buildTemporalTimeline, UNKNOWN_STATE, type TemporalTimeline } from './temporalObservationBuilder';
 import type { DetectionTemporalConfig } from './detectionTemporalConfig';
 import type { WindowResult, WindowCandidate } from '../model';
@@ -557,6 +558,17 @@ describe('hasClearWindow / hideUnclearTail', () => {
     expect(hasClearWindow(tail, [win(['T', 0.70], ['B', 0.70], ['C', 0.60])], 0.06, 0.15)).toBe(false);
     // not at the top: never clear
     expect(hasClearWindow(tail, [win(['T', 0.80], ['B', 0.70], ['C', 0.40])], 0.06, 0.15)).toBe(false);
+  });
+
+  it('accepts a window led by three entries of the tune, whichever of them comes first', () => {
+    const tail = seg('B', 1, 0, 5, 0);
+    const group = (cs: readonly { score: number }[]) => leadsAsGroup(cs, 3, 0.05, { rank: 6, drop: 0.15 });
+    const three = win(['T', 0.70], ['U', 0.70], ['B', 0.70], ['C', 0.50], ['D', 0.48]);
+    expect(hasClearWindow(tail, [three], 0.06, 0.15)).toBe(false);
+    expect(hasClearWindow(tail, [three], 0.06, 0.15, group)).toBe(true);
+    expect(hasClearWindow(tail, [win(['T', 0.70], ['U', 0.70], ['B', 0.66], ['C', 0.50])], 0.06, 0.15, group)).toBe(false);
+    // a lead over the third is not a group: the rule stays as it was
+    expect(hasClearWindow(tail, [win(['B', 0.60], ['C', 0.57], ['D', 0.50], ['E', 0.44], ['F', 0.42], ['G', 0.40])], 0.06, 0.15, group)).toBe(false);
   });
 
   it('turns an unclear tune tail into UNKNOWN and leaves everything else alone', () => {

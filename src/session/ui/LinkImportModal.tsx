@@ -104,6 +104,7 @@ function LinkImportBody({ chosen, disabled, onSubmit }: {
           ref={inputRef}
           type="url"
           class="input text-xs"
+          aria-label={t('embed.url')}
           placeholder={t('embed.placeholder')}
           value={url}
           onInput={(e) => setUrl((e.target as HTMLInputElement).value)}

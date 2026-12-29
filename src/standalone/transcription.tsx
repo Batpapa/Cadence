@@ -7,6 +7,7 @@ import { setLanguage, tIn, type Lang } from '../services/i18nService';
 import { welcomeLanguage, ensureCurrentUser, ensureCurrentProfile } from '../services/userService';
 import { applyTheme } from '../services/themeService';
 import { applyZoom } from '../services/zoomService';
+import { watchSound } from '../services/audioSession';
 import { initPWA } from '../services/pwaService';
 import { emptyState } from '../services/migration';
 import { openEphemeralUser, routeSignal, canGoBack, goBack, navigate, appState } from '../store';
@@ -17,7 +18,7 @@ import { deleteTranscriptions } from '../transcription/actions';
 import { setup } from '../transcription/ui/state';
 import { stageTranscriptions } from '../services/transcriptionHandoff';
 import { ModalHost, alertModal } from '../components/modal';
-import { closeTopOverlay } from '../components/overlayStack';
+import { closeTopOnEscape } from '../components/overlayStack';
 import { TranscriptionsView } from '../views/transcriptions';
 import { StandaloneShell } from './shell';
 
@@ -35,6 +36,8 @@ import { StandaloneShell } from './shell';
 // page left normally drops everything, and the next visit starts empty.
 
 initPWA();
+// One player at a time (audioSession.ts).
+watchSound();
 
 const USER_ID = 'standalone-transcription';
 /** The app, one folder up. */
@@ -70,9 +73,7 @@ async function boot(): Promise<void> {
   }
   openEphemeralUser(user, { view: 'transcriptions' });
 
-  addEventListener('keydown', e => {
-    if (e.key === 'Escape' && closeTopOverlay()) e.preventDefault();
-  });
+  closeTopOnEscape();
 
   render(<TranscriptionPage />, document.getElementById('app')!);
 }
@@ -97,7 +98,7 @@ async function handOver(lang: Lang, setHanding: (v: boolean) => void): Promise<v
       }))));
       // Off the page too, not only out of its database: the browser's back
       // can bring this very page back from its cache, and must not offer them twice.
-      await deleteTranscriptions(records.map(r => r.id));
+      for (const leftover of await deleteTranscriptions(records.map(r => r.id))) await leftover.clear();
     }
     location.href = APP_URL;
   } catch (e) {

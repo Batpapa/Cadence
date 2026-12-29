@@ -2,8 +2,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   initSessionDbForUser, forgetSessionAudio, fetchSyncedAudio, driveOnlyAudio, freedAudioIds,
-  audioArrivals, loadSessionAudio,
+  audioArrivals, loadSessionAudio, refreshSessionAudioIfStale,
 } from './db';
+import { DeviceFullError } from '../services/networkErrors';
 import {
   runAutoDownloads, setAudioDownloadMode, setDownloadOnWifiOnly, autoDownloadStatus, downloadAllAudio,
 } from './audioDownloads';
@@ -22,7 +23,10 @@ vi.mock('idb', () => {
   const db = {
     get: (s: string, k: string) => Promise.resolve(store(s).get(k)),
     getAllKeys: (s: string) => Promise.resolve([...store(s).keys()]),
-    put: (s: string, v: unknown, k: string) => { store(s).set(k, v); return Promise.resolve(); },
+    put: (s: string, v: unknown, k: string) => {
+      if (device.full && s === 'audio') return Promise.reject(new DOMException('Encountered full disk while committing transaction.', 'QuotaExceededError'));
+      store(s).set(k, v); return Promise.resolve();
+    },
     delete: (s: string, k: string) => { store(s).delete(k); return Promise.resolve(); },
     transaction: () => ({ store: { delete: () => Promise.resolve() }, done: Promise.resolve() }),
     close: () => {},
@@ -30,6 +34,7 @@ vi.mock('idb', () => {
   return { openDB: () => Promise.resolve(db) };
 });
 
+const device = vi.hoisted(() => ({ full: false }));
 const drive = vi.hoisted(() => ({ downloads: [] as string[], fail: false }));
 vi.mock('../services/driveService', () => ({
   isDriveConnected: () => true,
@@ -83,6 +88,7 @@ beforeEach(async () => {
   store.state = { id: 'u1', modules: { 'tune-analyser': { sessions: {} } } };
   Object.assign(drive, { downloads: [], fail: false });
   Object.assign(storage, { usage: 0, quota: 1000 });
+  device.full = false;
   setConnection(undefined);
   await initSessionDbForUser('u1');
   setDownloadOnWifiOnly(true);
@@ -157,6 +163,38 @@ describe('the automatic mode', () => {
     setAudioDownloadMode('auto');
     await vi.waitFor(() => expect(autoDownloadStatus.value?.blocked).toBe('space'));
     expect(drive.downloads).toEqual([]);
+  });
+
+  // 2026-12-29: Chrome's figures say there is room; the write says there is not.
+  it('a device that is full: fetched once, not again until a choice is made', async () => {
+    addSynced('s1', '2026-10-01T00:00:00Z');
+    device.full = true;
+    setAudioDownloadMode('auto');
+    await vi.waitFor(() => expect(drive.downloads).toEqual(['file-s1']));
+    await vi.waitFor(() => expect(autoDownloadStatus.value?.blocked).toBe('space'));
+    for (let i = 0; i < 3; i++) await runAutoDownloads();
+    expect(drive.downloads).toEqual(['file-s1']);
+    expect(autoDownloadStatus.value?.blocked).toBe('space');
+    device.full = false;
+    setAudioDownloadMode('auto');
+    await vi.waitFor(async () => expect(await loadSessionAudio('s1')).toBeInstanceOf(Blob));
+  });
+
+  it('a device that is full, asked by a click: the recording comes with the reason', async () => {
+    addSynced('s1', '2026-10-01T00:00:00Z');
+    device.full = true;
+    const e = await fetchSyncedAudio('s1').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(DeviceFullError);
+    expect((e as DeviceFullError).blob.size).toBe(3);
+    expect(audioArrivals.value.has('s1')).toBe(false);
+    expect((await downloadAllAudio()).stoppedForSpace).toBe(true);
+  });
+
+  it('an outdated copy on a full device is brought down once, not at every opening', async () => {
+    addSynced('old1', '2026-10-01T00:00:00Z', 100, true);
+    device.full = true;
+    for (let i = 0; i < 3; i++) await refreshSessionAudioIfStale('old1');
+    expect(drive.downloads).toEqual(['file-old1']);
   });
 
   it('says so when a download fails, and leaves the rest for later', async () => {

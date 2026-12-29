@@ -352,10 +352,8 @@ export class StreamingFileSource implements PcmSource {
     /** Native frames handed on so far, padding included — the counter the gap
      *  arithmetic below measures against. */
     let produced = 0;
-    // Batched by HOP_S_IMPORT, not a larger arbitrary size: ffWorker.ts's ring
-    // buffer only carries ANALYSIS_WINDOW_S + hopS of slack (one hop's worth),
-    // and maybeAnalyzeLive() only catches up on a single missed hop per PCM
-    // message — a bigger batch would silently skip whole analysis windows.
+    // One hop at a time: little sound held in memory, and a progress that
+    // moves with every window.
     const targetChunk = Math.round(HOP_S_IMPORT * rate);
 
     const push = (mono: Float32Array): void => {
@@ -433,7 +431,13 @@ export class StreamingFileSource implements PcmSource {
           // safety margin to avoid mistaking ordinary decode lag for a gap;
           // reading the decoded samples' own timestamps needs no such margin.
           const wantAt = Math.round(Math.max(0, sample.timestamp) * rate);
-          if (wantAt > produced) push(new Float32Array(wantAt - produced)); // zero-filled
+          // Given a second at a time, at the worker's pace: a file whose
+          // clock starts hours in would ask for gigabytes at once.
+          while (wantAt > produced && !this.cancelled && !flushError) {
+            push(new Float32Array(Math.min(wantAt - produced, Math.ceil(rate)))); // zero-filled
+            queueFlush();
+            if (inFlight >= MAX_IN_FLIGHT) await pending;
+          }
 
           const frames = sample.numberOfFrames;
           const channels = sample.numberOfChannels;

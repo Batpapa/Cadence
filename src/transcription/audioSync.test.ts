@@ -133,7 +133,10 @@ describe("a transcription's recording on Drive", () => {
   it('goes to the Drive trash with the transcription, its records forgotten', async () => {
     const id = await addTranscription(record(), audio('x'));
     await settle();
-    await deleteTranscriptions([id]);
+    const [leftover] = await deleteTranscriptions([id]);
+    // The records first, in one write: the page can turn at once.
+    expect(drive.trashed).toEqual([]);
+    await leftover!.clear();
     expect(drive.trashed).toEqual(['file-1']);
     expect(mod()?.transcriptions[id]).toBeUndefined();
     expect(mod()?.syncedAudio).toBeUndefined();

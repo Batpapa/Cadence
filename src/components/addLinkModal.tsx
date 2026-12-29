@@ -3,7 +3,7 @@ import { signal, type Signal } from '@preact/signals';
 import type { Attachment, EmbedEntry, LinkMode } from '../types';
 import { generateId } from '../utils';
 import { focusIfDesktop } from '../services/device';
-import { showModal, closeModal, renderModalBody, askUnsavedChanges, MODAL_W } from './modal';
+import { showModal, closeModalOf, isTopModal, renderModalBody, askUnsavedChanges, MODAL_W } from './modal';
 import { Segmented } from './ui';
 import { t } from '../services/i18nService';
 import { checkEmbed, checkLink, detectPlatform, safeExternalUrl, linkMode, embedAutoTitle, type LinkCheck, type EmbedPlatform } from '../services/embedService';
@@ -242,6 +242,7 @@ function LinkBody({ draft, initial, state, known, saved, lookup, disabled, busy,
           ref={urlRef}
           type="url"
           class="input text-xs"
+          aria-label={t('embed.url')}
           placeholder={t('embed.placeholder')}
           value={url}
           onInput={(e) => apply({ url: (e.target as HTMLInputElement).value })}
@@ -265,6 +266,7 @@ function LinkBody({ draft, initial, state, known, saved, lookup, disabled, busy,
         <input
           type="text"
           class={`input text-xs ${mode === 'embed' && !auto ? 'placeholder:italic' : ''}`}
+          aria-label={t('embed.name')}
           placeholder={mode === 'link' ? t('embed.namePlaceholder') : auto || t('embed.namePlaceholderAuto')}
           value={name}
           onInput={(e) => apply({ name: (e.target as HTMLInputElement).value })}
@@ -398,6 +400,10 @@ function showLinkModal(title: string, confirmLabel: string, base: EmbedEntry | u
   };
 
   let leave = () => {};
+  // Once the dialog has gone, whichever way: an answer still out then adds
+  // nothing — Cancel pressed during "Checking…" means cancel (2026-12-29).
+  let left = false;
+  let inFront = () => true;
   // Barred while the oEmbed request is out, by the guard and by the greyed
   // button both: Enter and the footer reach the same place, and a slow answer
   // used to mean one fetch per impatient press.
@@ -406,16 +412,22 @@ function showLinkModal(title: string, confirmLabel: string, base: EmbedEntry | u
     busy.value = true; disabled.value = true; error.value = '';
     const entry = await buildEntry(draft, base, lookup, error);
     busy.value = false;
-    if (!entry) return false; // error on screen, dialog stays open
+    if (!entry || left) return false; // error on screen, dialog stays open
+    // "Unsaved changes?" is being asked over the dialog: its answer decides,
+    // not this one. The check is kept (see `lookups`), so "Add" there, or here
+    // after "Cancel", goes through at once.
+    if (!inFront()) return false;
     leave();
     onDone(entry);
     return true;
   };
 
-  const { el, cleanup } = renderModalBody(
+  const { el, cleanup: unmount } = renderModalBody(
     <LinkBody draft={draft} initial={initial} state={state} known={known} saved={base ? { url: base.url, mode: linkMode(base) } : null} lookup={lookup} disabled={disabled} busy={busy} error={error} onSubmit={() => { void commit(); }} />,
   );
-  leave = () => { closeModal(); cleanup(); };
+  const cleanup = () => { left = true; unmount(); };
+  leave = () => { closeModalOf(el); cleanup(); };
+  inFront = () => isTopModal(el);
 
   showModal(title, el, [
     { label: t('common.cancel'), onClick: leave },

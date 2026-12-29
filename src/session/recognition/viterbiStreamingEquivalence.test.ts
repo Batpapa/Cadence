@@ -161,6 +161,40 @@ describe('StreamingViterbiDecoder == runViterbiDetectionReference at every step 
     expect(allMismatches).toEqual([]);
   });
 
+  // The columns of the windows already settled are let go: one is as long as the
+  // number of tunes seen, so keeping them all grew with the square of the length.
+  it('a long recording: few columns kept, the same result — window by window, and fed in one go', () => {
+    const rng = mulberry32(8675309);
+    const tunes = Array.from({ length: 40 }, (_, i) => `T${i}`);
+    // tunes of 5 to 14 windows, never heard before the first of them, over passing candidates
+    const windows: WindowResult[] = [];
+    for (let n = 0; windows.length < 900; n++) {
+      const played = tunes[n % tunes.length]!;
+      const known = tunes.slice(0, Math.min(tunes.length, n + 1));
+      for (let k = 5 + Math.floor(rng() * 10); k > 0; k--) {
+        const others = [0, 1, 2].map(() => known[Math.floor(rng() * known.length)]!).filter(id => id !== played);
+        windows.push(win(windows.length, [cand(played, 0.6 + rng() * 0.3), ...[...new Set(others)].map(id => cand(id, 0.2 + rng() * 0.4))]
+          .sort((a, b) => b.score - a.score)));
+      }
+    }
+    const cfg = DETECTION_TEMPORAL_CONFIG;
+    const stepped = new StreamingViterbiDecoder();
+    let most = 0, last: ViterbiResult | null = null;
+    for (let t = 1; t <= windows.length; t++) {
+      const timeline = buildTemporalTimeline(windows.slice(0, t), cfg);
+      last = stepped.extend(timeline, cfg);
+      most = Math.max(most, stepped.heldColumns);
+      if (t % 100 === 0) expect(describeViterbiDivergence(last, runViterbiDetectionReference(timeline, cfg))).toBeNull();
+    }
+    expect(most).toBeLessThan(60);
+    const full = buildTemporalTimeline(windows, cfg), reference = runViterbiDetectionReference(full, cfg);
+    expect(reference.segments.length).toBeGreaterThan(50);
+    expect(describeViterbiDivergence(last!, reference)).toBeNull();
+    const batch = new StreamingViterbiDecoder();
+    expect(describeViterbiDivergence(batch.extend(full, cfg), reference)).toBeNull();
+    expect(batch.heldColumns).toBeLessThan(60);
+  }, 60000);
+
   // Real-session equivalence, streaming decoder specifically — nightly only
   // (scheduled GitHub Actions job, see .github/workflows/nightly.yml), NOT
   // part of `npm test`: unlike the synthetic suites above, comparing against

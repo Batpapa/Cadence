@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { IncrementalViterbiSegmenter } from './viterbiSegmenter';
 import { runViterbiDetection, filterShortSegments, mergeNearbySameTune } from './viterbiDetector';
 import { buildTemporalTimeline, filterFlatWindows, filterByTempoSpread, UNKNOWN_STATE } from './temporalObservationBuilder';
-import type { DetectionTemporalConfig } from './detectionTemporalConfig';
+import { DETECTION_TEMPORAL_CONFIG, type DetectionTemporalConfig } from './detectionTemporalConfig';
 import { keyOffsetOf, type WindowResult, type WindowCandidate, type Detection, type DetectionEvent } from '../model';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -470,6 +470,25 @@ describe('IncrementalViterbiSegmenter', () => {
     for (const w of windows) apply(storeWith, withFilter.step(w));
     apply(storeWith, withFilter.finalize());
     expect([...storeWith.values()]).toHaveLength(0);
+  });
+
+  it('names a tune the indexes hold three times, at the end of the recording too (2026-12-29)', () => {
+    // its TheSession entry, a card with a copy of the ABC, a third-party index
+    const rest = { X: 0.46, Y: 0.45, Z: 0.44 };
+    const windows = sequence([
+      { A: 0.72, A2: 0.72, A3: 0.72, ...rest }, { A: 0.70, A2: 0.70, A3: 0.68, ...rest }, { A: 0.74, A2: 0.74, A3: 0.74, ...rest },
+    ]);
+    const named = (cfg: DetectionTemporalConfig, after: WindowResult[]) => {
+      const seg = new IncrementalViterbiSegmenter(HOP, cfg);
+      const store = new Map<string, Detection>();
+      for (const w of [...windows, ...after]) apply(store, seg.step(w));
+      apply(store, seg.finalize());
+      return [...store.values()].map(d => d.tuneId);
+    };
+    const silence = sequence([{}, {}, {}, {}], windows.length);
+    const before = { ...DETECTION_TEMPORAL_CONFIG, flatWindowGroup: undefined };
+    expect([named(before, []), named(before, silence)]).toEqual([[], []]);
+    expect([named(DETECTION_TEMPORAL_CONFIG, []), named(DETECTION_TEMPORAL_CONFIG, silence)]).toEqual([['A'], ['A']]);
   });
 
   it('filterByTempoSpread wiring: a real tempoSpreadThreshold changes detection vs the disabled (0) default', () => {

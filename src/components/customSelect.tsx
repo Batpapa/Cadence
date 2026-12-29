@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef } from 'preact/hooks';
+import { useState, useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
 import type { ComponentChild } from 'preact';
 import { getZoom } from '../services/zoomService';
 import { registerOverlay } from './overlayStack';
+import { isKeyboardClick, menuKeyDown } from './menuKeys';
 import { ChevronDownIcon } from './icons';
 
 /** A panel is never narrower than this, whatever its trigger measures.
@@ -28,7 +29,7 @@ export function CustomSelect({ value, options, onChange, triggerClass, renderTri
   options: Array<{ value: string; label: string }>;
   onChange: (v: string) => void;
   triggerClass?: string;
-  renderTrigger?: (label: string, open: boolean, toggle: () => void) => ComponentChild;
+  renderTrigger?: (label: string, open: boolean, toggle: (e?: MouseEvent) => void) => ComponentChild;
   /** Which edge of the trigger the panel lines up with when it is wider than
    *  the trigger (MIN_PANEL_PX). 'right' for a small trigger at the end of a
    *  line — the analyser settings' network choice — whose list would
@@ -43,7 +44,18 @@ export function CustomSelect({ value, options, onChange, triggerClass, renderTri
   const [pos, setPos] = useState<PanelPos | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const toggle = () => setOpen(o => !o);
+  /** The button to give the focus back to, when the keyboard opened the list
+   *  (menuKeys.ts); null when a pointer did. */
+  const backTo = useRef<HTMLElement | null>(null);
+  const close = () => {
+    if (panelRef.current?.contains(document.activeElement)) backTo.current?.focus({ preventScroll: true });
+    setOpen(false);
+  };
+  const toggle = (e?: MouseEvent) => {
+    if (open) { close(); return; }
+    backTo.current = isKeyboardClick(e) ? e!.currentTarget as HTMLElement : null;
+    setOpen(true);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -63,7 +75,7 @@ export function CustomSelect({ value, options, onChange, triggerClass, renderTri
 
   // A dropdown is something on top too: the back gesture should put it away
   // rather than navigate out from under it.
-  useEffect(() => (open ? registerOverlay(() => setOpen(false)) : undefined), [open]);
+  useEffect(() => (open ? registerOverlay(close) : undefined), [open]);
 
   // Placed in viewport coordinates, so anything that moves the trigger
   // afterwards — a scroll, usually a container's (hence the capture phase), a
@@ -105,12 +117,20 @@ export function CustomSelect({ value, options, onChange, triggerClass, renderTri
     };
   }, [open]);
 
+  // The list drawn: the keyboard goes to the option chosen now.
+  const drawn = open && pos !== null;
+  useLayoutEffect(() => {
+    if (!drawn || !backTo.current) return;
+    const panel = panelRef.current!;
+    (panel.querySelector<HTMLElement>('[aria-selected=true]') ?? panel.querySelector('button'))?.focus();
+  }, [drawn]);
+
   const label = options.find(o => o.value === value)?.label ?? '';
 
   return (
     <div class="relative" ref={ref}>
       {renderTrigger ? renderTrigger(label, open, toggle) : (
-        <button type="button" class={triggerClass} onClick={toggle} aria-label={ariaLabel ? `${ariaLabel} : ${label}` : undefined} aria-expanded={open}>
+        <button type="button" class={triggerClass} onClick={toggle} aria-label={ariaLabel ? `${ariaLabel} : ${label}` : undefined} aria-haspopup="listbox" aria-expanded={open}>
           <span class="truncate flex-1 text-left">{label}</span>
           <span class={`shrink-0 flex transition-transform ${open ? 'rotate-180' : ''}`}><ChevronDownIcon size={12} /></span>
         </button>
@@ -123,6 +143,8 @@ export function CustomSelect({ value, options, onChange, triggerClass, renderTri
       {open && pos && createPortal((
         <div
           ref={panelRef}
+          role="listbox"
+          onKeyDown={(e) => menuKeyDown(e, panelRef.current, close)}
           class="fixed z-[100] menu-surface max-h-52 overflow-y-auto"
           style={{
             left: `${pos.left}px`, width: `${pos.width}px`, maxHeight: `${pos.maxHeight}px`,
@@ -133,8 +155,10 @@ export function CustomSelect({ value, options, onChange, triggerClass, renderTri
             <button
               key={opt.value}
               type="button"
+              role="option"
+              aria-selected={opt.value === value}
               class={`menu-item${opt.value === value ? ' menu-item-on' : ''}`}
-              onClick={() => { onChange(opt.value); setOpen(false); }}
+              onClick={() => { close(); onChange(opt.value); }}
             >
               <span class="truncate">{opt.label}</span>
             </button>

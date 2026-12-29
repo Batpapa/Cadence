@@ -5,7 +5,7 @@ import {
   reconcileTunesets, sameTunesets, recordOf, setCardFor, setCardIndex, findSetHearings, isSettled, chainSpan,
 } from './tunesets';
 import { buildTunesetCard } from '../services/tunesetCard';
-import { withChains, chainsOf } from './ui/timelineModel';
+import { withChains, chainsOf } from './timelineModel';
 import { DetectionTracker } from './detectionState';
 
 function ann(id: string, start: number, end: number | null, tuneId = id, finalized = true): Detection {

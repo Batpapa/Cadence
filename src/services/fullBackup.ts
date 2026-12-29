@@ -1,13 +1,16 @@
 import type { AppState } from '../types';
 import { toDateStr } from '../utils';
 import { downloadCadenceFile } from './fileTransfer';
-import { buildZipBlob, readZipBlob, isZipBlob, audioExtension, ZIP32_MAX_BYTES, type ZipBlobEntry } from './zip';
+import { buildZipBlob, readZipBlob, isZipBlob, audioExtension, ZIP32_MAX_BYTES, type ZipBlobEntry, type ZipBlobItem } from './zip';
 import { loadSessionAudio, saveSessionAudio } from '../session/db';
 import { analyserModuleOf } from '../session/model';
-import { externalAttachmentBlobs, externalAttachmentBytes, type ExportGate } from './attachmentStore';
+import { getTranscriptionAudio, getPendingTake, putPendingTake, type PendingTake } from '../transcription/audioDb';
+import { transcriptionModuleOf } from '../transcription/model';
+import { externalAttachmentBlobs, externalAttachmentBytes, restoreExternalAttachments, type ExportGate } from './attachmentStore';
 import { attachmentLists } from './attachmentOwners';
 import { SCHEMA_VERSION } from './schemaVersion';
 import { NewerVersionError } from './updateRequired';
+import { BadFileError } from './badFile';
 
 // ── Backups (.cdb, .cdbf) ────────────────────────────────────────────────────
 // Two choices of one format. The .cdbf (full backup) carries the recordings,
@@ -18,7 +21,11 @@ import { NewerVersionError } from './updateRequired';
 // than archiving a year of sessions.
 //
 // Both are a zip (zip.ts, STORE): `data.cdb` (the state, JSON), then
-// `attachments/<external id>` and, in a .cdbf, `audio/<session id>.<ext>`.
+// `attachments/<external id>` and, in a .cdbf, `audio/<session id>.<ext>` and,
+// since 2026-12-29, `transcription-audio/<transcription id>.<ext>` with the
+// take not transcribed yet (PENDING_ENTRY). Until then the recordings
+// transcribed were left out without a word. A version from before skips the
+// folders it does not know: one more may be added, none renamed.
 // Embedding bytes as base64 costs 33% and, worse, has to exist as ONE
 // JavaScript string, which throws outright somewhere past half a gigabyte.
 // Since 2026-11-15 the archive is a Blob of the stored Blobs, read in pieces
@@ -40,6 +47,11 @@ const AUDIO_DIR = 'audio/';
 // `data.cdb` stays a 6.3 MB string instead of a 34.5 MB one. Attachments are
 // the category most likely to grow.
 const ATTACH_DIR = 'attachments/';
+const TRANSCRIPTION_DIR = 'transcription-audio/';
+/** The take not transcribed yet (transcription/audioDb.ts, PendingTake): what
+ *  the module knows of it, its sound beside it under a name of its own. */
+const PENDING_ENTRY = 'transcription-pending.json';
+const PENDING_AUDIO = 'transcription-pending-audio';
 
 /** The zip format's own ceiling (ZIP32), less room for its headers. Memory is
  *  no longer the limit: nothing is held whole. */
@@ -49,9 +61,21 @@ export class BackupTooLarge extends Error {
   constructor(public readonly bytes: number) { super('backup_too_large'); }
 }
 
-function sessionsOf(user: AppState): Record<string, { mimeType?: string }> {
+function sessionsOf(user: AppState): Record<string, { mimeType?: string; name?: string }> {
   const mod = analyserModuleOf(user);
-  return (mod?.sessions ?? {}) as Record<string, { mimeType?: string }>;
+  return (mod?.sessions ?? {}) as Record<string, { mimeType?: string; name?: string }>;
+}
+
+function transcriptionsOf(user: AppState): Record<string, { mimeType?: string; name?: string }> {
+  return transcriptionModuleOf(user)?.transcriptions ?? {};
+}
+
+/** `cadence-backup-2026-12-29_14-32`: with the time, so that a second backup
+ *  of the day is not saved over the first — a shorter file written over a
+ *  longer one may keep the end of it, on some Androids. */
+export function backupFileName(kind: 'backup' | 'snapshot', at: Date): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `cadence-${kind}-${toDateStr(at)}_${two(at.getHours())}-${two(at.getMinutes())}`;
 }
 
 /** What a full backup would weigh, so the button can say so before it is
@@ -64,6 +88,14 @@ export async function fullBackupSize(user: AppState): Promise<{ audioBytes: numb
     audioBytes += blob.size;
     count++;
   }
+  for (const id of Object.keys(transcriptionsOf(user))) {
+    const blob = await getTranscriptionAudio(id);
+    if (!blob) continue;
+    audioBytes += blob.size;
+    count++;
+  }
+  const take = await getPendingTake();
+  if (take) { audioBytes += take.audio.size; count++; }
   // Read from the state rather than from the local database: the figure must
   // be what the archive will hold, and that includes attachments another
   // device uploaded which this one will fetch on the way out.
@@ -126,6 +158,20 @@ export async function buildBackup(user: AppState, gate: ExportGate, withAudio: b
       // metadata points at, and two sessions may legitimately share a name.
       entries.push({ name: `${AUDIO_DIR}${id}.${audioExtension(blob.type || meta.mimeType)}`, data: blob });
     }
+    for (const [id, meta] of Object.entries(transcriptionsOf(user))) {
+      const blob = await getTranscriptionAudio(id);
+      if (!blob) continue;
+      total += blob.size;
+      if (total > MAX_FULL_BACKUP_BYTES) throw new BackupTooLarge(total);
+      entries.push({ name: `${TRANSCRIPTION_DIR}${id}.${audioExtension(blob.type || meta.mimeType)}`, data: blob });
+    }
+    const take = await getPendingTake();
+    if (take) {
+      const { audio, ...info } = take;
+      total += audio.size;
+      if (total > MAX_FULL_BACKUP_BYTES) throw new BackupTooLarge(total);
+      entries.push({ name: PENDING_ENTRY, data: JSON.stringify(info) }, { name: PENDING_AUDIO, data: audio });
+    }
   }
 
   return buildZipBlob(entries);
@@ -133,84 +179,173 @@ export async function buildBackup(user: AppState, gate: ExportGate, withAudio: b
 
 export async function exportFullBackup(user: AppState, gate: ExportGate): Promise<void> {
   const zip = await buildBackup(user, gate, true);
-  if (zip) downloadCadenceFile(zip, `cadence-backup-${toDateStr(new Date())}.cdbf`);
+  if (zip) downloadCadenceFile(zip, `${backupFileName('backup', new Date())}.cdbf`);
 }
 
 export interface FullBackup {
   /** The same object a .cdb has always given, so the caller applies it
    *  through the one existing path rather than a second one. */
   raw: Record<string, unknown>;
-  /** Session id → its recording, read when asked for. Restored only AFTER the
-   *  state is applied, one at a time. */
-  audio: Map<string, () => Promise<Blob>>;
-  /** External id → an attachment's bytes, for the same reason and at the same
-   *  moment: the state has to name them before they are worth writing. */
-  attachments: Map<string, Blob>;
+  /** What the archive holds beside the state: attachments, then the
+   *  recordings, the smallest and the hardest to replace first. Nothing of
+   *  them is read yet. Restored only AFTER the state is applied, one at a
+   *  time: the state has to name them before they are worth writing, and the
+   *  sweep of the attachments would drop the ones it does not name. */
+  files: BackupFile[];
+}
+
+/** One file of an archive, to be written back onto this device. */
+export interface BackupFile {
+  kind: 'attachment' | 'recording';
+  /** What the user knows it by, to be told when it did not come back: the
+   *  analysis's or the transcription's name, or the card's and the file's. */
+  name: string;
+  /** Writes it. 'damaged': written, but its bytes are not the ones that were
+   *  saved — kept all the same, a recording with a few wrong bytes still
+   *  plays. Rejects when it could not be read or written. */
+  restore(): Promise<'ok' | 'damaged'>;
 }
 
 /** A .cdb or a .cdbf, whichever it is: an archive, or (LEGACY READ) a .cdb
  *  in JSON. */
 export async function parseBackup(file: File): Promise<FullBackup> {
   const name = file.name.toLowerCase();
-  if (!name.endsWith('.cdb') && !name.endsWith('.cdbf')) throw new Error('Expected a .cdb or .cdbf file');
+  if (!name.endsWith('.cdb') && !name.endsWith('.cdbf')) throw new BadFileError('kind', 'Expected a .cdb or .cdbf file', '.cdb, .cdbf');
   if (!(await isZipBlob(file))) {
-    if (!name.endsWith('.cdb')) throw new Error('not_a_zip');
+    if (!name.endsWith('.cdb')) throw new BadFileError('unreadable', 'not_a_zip');
     const raw = parseJsonBackup(await file.text());
     refuseNewer(raw);
-    return { raw, audio: new Map(), attachments: new Map() };
+    return { raw, files: [] };
   }
 
   const entries = await readZipBlob(file);
   const dataEntry = entries.find(e => e.name === BACKUP_DATA_ENTRY);
-  if (!dataEntry) throw new Error('backup_missing_data');
+  if (!dataEntry) throw new BadFileError('unreadable', 'backup_missing_data');
 
   let raw: unknown;
   try { raw = JSON.parse(await dataEntry.text()); }
-  catch { throw new Error('Invalid file'); }
-  // As loose as the archive's reader has always been: only ever written by
-  // buildBackup, unlike a JSON .cdb, which people have edited by hand.
-  if (!isRecord(raw)) throw new Error('Invalid file');
+  catch { throw new BadFileError('unreadable', 'Invalid file'); }
+  if (!isRecord(raw)) throw new BadFileError('unreadable', 'Invalid file');
   refuseNewer(raw);
-
-  const sessions = sessionsOf(raw as unknown as AppState);
-  const audio = new Map<string, () => Promise<Blob>>();
-  const attachments = new Map<string, Blob>();
-  for (const e of entries) {
-    if (e.name.startsWith(ATTACH_DIR)) {
-      // Stored untyped: the attachment's declared mimeType is the one the app
-      // agreed on (the container sniffing of 2026-09-18), and attachmentBlob
-      // re-wraps whatever it finds with it — so guessing one here would only
-      // give the guess a chance to be wrong. A copy, not a slice of the
-      // archive: it goes into IndexedDB (zip.ts).
-      attachments.set(e.name.slice(ATTACH_DIR.length), await e.copy());
-      continue;
-    }
-    if (!e.name.startsWith(AUDIO_DIR)) continue;
-    const id = e.name.slice(AUDIO_DIR.length).replace(/\.[^.]+$/, '');
-    // The recorded mime type comes from the metadata, not from the extension:
-    // the extension is a lossy rendering of it, and <audio> is fussier than
-    // the file system about the difference.
-    audio.set(id, () => e.copy(sessions[id]?.mimeType || 'audio/webm'));
-  }
-  return { raw, audio, attachments };
+  // The same check as a JSON one's: with no card and no profile in it, an
+  // import would only empty the library.
+  if (!isValidBackup(raw)) throw new BadFileError('unreadable', 'File is not a valid Cadence backup');
+  return { raw, files: await filesOf(entries, raw as unknown as AppState) };
 }
 
-/** Whether `file` is a backup made by a newer Cadence — read from its data
- *  alone, before anyone is asked to replace their library with it (measured
- *  2026-12-11: « Replace? », then « cannot be imported »). Throws
- *  NewerVersionError if so; anything else wrong with the file is left for the
- *  import itself to say. */
-export async function refuseNewerBackup(file: File): Promise<void> {
+/** The entries beside the state, each with its name and the way to write it.
+ *
+ *  A recording's type comes from the metadata, not from the extension: the
+ *  extension is a lossy rendering of it, and <audio> is fussier than the file
+ *  system about the difference. An attachment's is left out: the declared
+ *  mimeType is the one the app agreed on (the container sniffing of
+ *  2026-09-18), and attachmentBlob re-wraps whatever it finds with it. All are
+ *  copies, never slices of the archive: they go into IndexedDB (zip.ts). */
+async function filesOf(entries: ZipBlobItem[], state: AppState): Promise<BackupFile[]> {
+  const sessions = sessionsOf(state);
+  const transcriptions = transcriptionsOf(state);
+  const attachmentNames = new Map<string, string>();
+  for (const { owner, attachments } of attachmentLists(state)) {
+    for (const att of attachments) {
+      if (att?.type === 'file' && att.external) attachmentNames.set(att.external.id, `${owner.name} / ${att.name}`);
+    }
+  }
+  const idIn = (dir: string, name: string) => name.slice(dir.length).replace(/\.[^.]+$/, '');
+  const written = (e: ZipBlobItem) => e.damaged ? 'damaged' as const : 'ok' as const;
+
+  const attachments: BackupFile[] = [], recordings: BackupFile[] = [];
+  for (const e of entries) {
+    if (e.name.startsWith(ATTACH_DIR)) {
+      const id = e.name.slice(ATTACH_DIR.length);
+      attachments.push({
+        kind: 'attachment', name: attachmentNames.get(id) ?? id,
+        restore: async () => {
+          const { failed } = await restoreExternalAttachments(new Map([[id, await e.copy()]]));
+          if (failed > 0) throw new Error('attachment_not_written');
+          return written(e);
+        },
+      });
+    } else if (e.name.startsWith(TRANSCRIPTION_DIR)) {
+      const id = idIn(TRANSCRIPTION_DIR, e.name);
+      recordings.push({
+        kind: 'recording', name: transcriptions[id]?.name || id,
+        restore: async () => {
+          // On demand: the companion copies bring the store and Drive along.
+          const { transcriptionAudio } = await import('../transcription/audioSync');
+          await transcriptionAudio.save(id, await e.copy(transcriptions[id]?.mimeType || 'audio/webm'), NO_UPLOAD);
+          return written(e);
+        },
+      });
+    } else if (e.name.startsWith(AUDIO_DIR)) {
+      const id = idIn(AUDIO_DIR, e.name);
+      recordings.push({
+        kind: 'recording', name: sessions[id]?.name || id,
+        restore: async () => {
+          await saveSessionAudio(id, await e.copy(sessions[id]?.mimeType || 'audio/webm'), NO_UPLOAD);
+          return written(e);
+        },
+      });
+    }
+  }
+  const take = await pendingTakeOf(entries);
+  return [...attachments, ...recordings, ...(take ? [take] : [])];
+}
+
+/** Said out loud at each write. Copying to Drive defaults to on, and a restore
+ *  would otherwise push every recording back up — spending someone's bandwidth
+ *  and quota on files that, if they came from a full backup, they already
+ *  have. */
+const NO_UPLOAD = false;
+
+/** The take not transcribed yet — undefined when the archive has none, or one
+ *  this version cannot make out. */
+async function pendingTakeOf(entries: ZipBlobItem[]): Promise<BackupFile | undefined> {
+  const info = entries.find(e => e.name === PENDING_ENTRY);
+  const sound = entries.find(e => e.name === PENDING_AUDIO);
+  if (!info || !sound) return undefined;
   let raw: unknown;
+  try { raw = JSON.parse(await info.text()); } catch { return undefined; }
+  if (!isRecord(raw)) return undefined;
+  const take: Omit<PendingTake, 'audio'> = {
+    label: typeof raw['label'] === 'string' ? raw['label'] : '',
+    source: raw['source'] === 'device' ? 'device' : 'mic',
+    duration: typeof raw['duration'] === 'number' ? raw['duration'] : 0,
+    mimeType: typeof raw['mimeType'] === 'string' ? raw['mimeType'] : 'audio/webm',
+    ...(typeof raw['folder'] === 'string' || raw['folder'] === null ? { folder: raw['folder'] } : {}),
+  };
+  return {
+    kind: 'recording', name: take.label || PENDING_AUDIO,
+    restore: async () => {
+      // One at a time, and never over one waiting here: it exists nowhere
+      // else. The same one still here is nothing to say.
+      const here = await getPendingTake();
+      if (here && here.audio.size === sound.size) return 'ok';
+      if (here) throw new Error('pending_take_kept');
+      await putPendingTake({ ...take, audio: await sound.copy(take.mimeType) });
+      return sound.damaged ? 'damaged' : 'ok';
+    },
+  };
+}
+
+/** What `file` has to say before anyone is asked to replace their library
+ *  with it. Throws NewerVersionError for a backup made by a newer Cadence
+ *  (measured 2026-12-11: « Replace? », then « cannot be imported »);
+ *  `damaged` when its data still reads but is not what was written, byte for
+ *  byte. Anything else wrong with the file is left for the import itself. */
+export async function checkBackup(file: File): Promise<{ damaged: boolean }> {
+  let raw: unknown;
+  let damaged = false;
   try {
     if (await isZipBlob(file)) {
       const data = (await readZipBlob(file)).find(e => e.name === BACKUP_DATA_ENTRY);
       raw = data ? JSON.parse(await data.text()) : null;
+      damaged = data?.damaged ?? false;
     } else {
       raw = JSON.parse(await file.text());
     }
-  } catch { return; }
+  } catch { return { damaged: false }; }
   if (isRecord(raw)) refuseNewer(raw);
+  return { damaged };
 }
 
 /** A backup made by a newer Cadence: refused, with its reason, before anything
@@ -237,23 +372,8 @@ function isValidBackup(data: unknown): data is Record<string, unknown> {
 /** LEGACY READ — a .cdb as it was written until 2026-11-15. */
 function parseJsonBackup(text: string): Record<string, unknown> {
   let data: unknown;
-  try { data = JSON.parse(text); } catch { throw new Error('Invalid file'); }
-  if (!isValidBackup(data)) throw new Error('File is not a valid Cadence backup');
+  try { data = JSON.parse(text); } catch { throw new BadFileError('unreadable', 'Invalid file'); }
+  if (!isValidBackup(data)) throw new BadFileError('unreadable', 'File is not a valid Cadence backup');
   return data;
 }
 
-/** Writes the recordings back, once the state that references them is in place.
- *
- *  `sync: false` explicitly. Copying to Drive now defaults to on, and a restore
- *  would otherwise push every recording back up — spending someone's bandwidth
- *  and quota on files that, if they came from a full backup, they already have.
- *  Failures are counted rather than thrown: the state is already restored, and
- *  losing one recording must not read as losing the import. */
-export async function restoreFullBackupAudio(audio: Map<string, () => Promise<Blob>>): Promise<{ ok: number; failed: number }> {
-  let ok = 0, failed = 0;
-  for (const [id, read] of audio) {
-    try { await saveSessionAudio(id, await read(), false); ok++; }
-    catch (e) { console.warn('[backup] could not restore the audio of ' + id, e); failed++; }
-  }
-  return { ok, failed };
-}

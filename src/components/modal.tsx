@@ -8,6 +8,8 @@ import { focusIfDesktop } from '../services/device';
 import { modalMaxH, modalMaxW } from '../services/zoomService';
 import { ExpandIcon, CollapseIcon, ArrowLeftIcon, CrossIcon } from './icons';
 import { registerOverlay } from './overlayStack';
+import { openDialogLayer } from './dialogLayer';
+import { PRESSABLE } from './pressable';
 
 // ── Modal infrastructure (Preact — 2026-08-26) ──────────────────────────────────
 // The shell (overlay, dialog frame, header, footer, stacking, outside-click
@@ -17,11 +19,11 @@ import { registerOverlay } from './overlayStack';
 // the only thing mounted at boot).
 //
 // showModal()'s `body` parameter is still a raw HTMLElement, on purpose:
-// every caller (settingsModal.ts, theSessionImport.ts, card.tsx, …) still
+// every caller (settingsModal.tsx, theSessionImport.tsx, card.tsx, …) still
 // builds its modal content with vanilla DOM or its own render() call — this
 // is Tier 0 of the Preact migration (converting the shared infrastructure
 // everything else sits on), not a rewrite of every caller. BodyMount below
-// bridges that raw element into the new JSX shell exactly like sidebar.ts
+// bridges that raw element into the new JSX shell exactly like sidebar.tsx
 // already bridges into AppRoot.
 
 export interface ModalAction {
@@ -118,7 +120,7 @@ export interface ModalOptions {
   /** Default false. The dialog as tall as it may be, whatever it holds, and
    *  its body a column for the body element to fill (flex-1) rather than a
    *  box that scrolls: for a body that lays itself out in that height — the
-   *  score viewer (fileViewer.ts, 2026-11-20): its tools above, its controls
+   *  score viewer (abcViewer.ts, 2026-11-20): its tools above, its controls
    *  below, and the score taking whatever is left between them. Still
    *  scrolled as a whole if what it holds cannot fit at all. */
   fill?: boolean;
@@ -171,6 +173,25 @@ function backdropHandlers(downOnBackdrop: { current: boolean }, close: () => voi
   };
 }
 
+/** What makes a frame a dialog, for the keyboard and a screen reader: the focus
+ *  kept in it while it is on top (dialogLayer.ts), its role and its name.
+ *  Spread on the frame; `overlayRef` is its shade. Here and in the dialogs that
+ *  draw their own frame. `declared` is handed what ends the layer, for a close
+ *  that must not wait for the frame to leave the page. */
+export function useDialogFrame(
+  overlayRef: { current: HTMLElement | null },
+  dialogRef: { current: HTMLElement | null },
+  name: string,
+  declared?: (end: () => void) => void,
+) {
+  useLayoutEffect(() => {
+    const end = openDialogLayer(overlayRef.current!, dialogRef.current!);
+    declared?.(end);
+    return end;
+  }, []);
+  return { role: 'dialog' as const, tabIndex: -1, 'aria-label': name };
+}
+
 /** A centred dialog moves when its height changes: half the change goes on
  *  top. In a dialog pressed several times in a row at the same place, the
  *  second press then lands beside the control — and, when the dialog has just
@@ -218,7 +239,9 @@ export function usePinnedTop(
     /** On the dialog, capture phase: the press is measured before whatever it
      *  does changes the height. */
     onPointerDownCapture: pin,
-    onKeyDownCapture: pin,
+    // Not a key pressed on the dialog itself, which has the focus while
+    // nothing in it does (dialogLayer.ts): a player's Space, say.
+    onKeyDownCapture: (e: KeyboardEvent) => { if (e.target !== dialogRef.current) pin(); },
   };
 }
 
@@ -254,6 +277,8 @@ export const guardedModalOpen = computed(() => modalStack.value.some(e => !!e.gu
  *  entry because ModalEntry is what the shell renders from, and this is
  *  bookkeeping the renderer has no business seeing. */
 const _unregisterByModalId = new Map<number, () => void>();
+/** Modal id → what ends its layer (dialogLayer.ts), once it is drawn. */
+const _endLayerByModalId = new Map<number, () => void>();
 
 // anyModalOpen() lived here until 2026-09-10. It existed so an overlay outside
 // this stack could ask whether a dialog was covering it before acting on its
@@ -261,17 +286,31 @@ const _unregisterByModalId = new Map<number, () => void>();
 // top". The overlay registry is that answer now, and nothing needs the
 // question any more.
 
+/** How each body made by renderModalBody is unmounted. */
+const _bodyUnmounts = new WeakMap<HTMLElement, () => void>();
+
 /** The one way a dialog goes, whichever closes it: off the stack and out of
- *  the overlay registry. `dismissed`: as a dismissal, its `onDismiss` run —
- *  which is where a Preact body unmounts itself (renderModalBody). Nothing
+ *  the overlay registry, its Preact body unmounted (renderModalBody).
+ *  `dismissed`: as a dismissal, its `onDismiss` run. Nothing
  *  when it has gone already. Each closing below used to do this by hand, four
  *  copies of the same three lines (until 2026-11-26). */
 function removeModal(entry: ModalEntry, dismissed: boolean): void {
   if (!modalStack.value.some(e => e.id === entry.id)) return;
+  takeOff(entry);
+  settleClosed(entry, dismissed);
+}
+
+function takeOff(entry: ModalEntry): void {
   _unregisterByModalId.get(entry.id)?.();
   _unregisterByModalId.delete(entry.id);
+  _endLayerByModalId.get(entry.id)?.();
+  _endLayerByModalId.delete(entry.id);
   modalStack.value = modalStack.value.filter(e => e.id !== entry.id);
+}
+
+function settleClosed(entry: ModalEntry, dismissed: boolean): void {
   if (dismissed) entry.onDismiss?.();
+  _bodyUnmounts.get(entry.body)?.();
 }
 
 /** A USER dismissal (✕, Escape, the back gesture, a click outside): its guard
@@ -303,6 +342,12 @@ export function closeModalOf(body: HTMLElement): void {
   if (entry) removeModal(entry, false);
 }
 
+/** Whether the modal showing `body` is the one in front — for one whose own
+ *  work ends while a question about it is open above it. */
+export function isTopModal(body: HTMLElement): boolean {
+  return modalStack.value[modalStack.value.length - 1]?.body === body;
+}
+
 /** Closes the topmost modal as a dismissal does, its `onDismiss` run — past
  *  its guard: for a dialog whose own action hands over to another (the score
  *  viewer to the copy it just made, theSessionCopy.ts). `closeModal` alone
@@ -319,8 +364,8 @@ export function closeAllModals(): void {
   const open = modalStack.value;
   // All off first, then every `onDismiss`: one that closes or opens a dialog
   // of its own finds the stack already empty.
-  for (const entry of open) removeModal(entry, false);
-  for (const entry of open) entry.onDismiss?.();
+  for (const entry of open) takeOff(entry);
+  for (const entry of open) settleClosed(entry, true);
 }
 
 /** Changes the open modal's header after the fact. The body is mounted as a
@@ -397,7 +442,9 @@ export function promptModal(title: string, label: string, defaultValue: string, 
   const lbl = document.createElement('label');
   lbl.className = 'label';
   lbl.textContent = label;
+  lbl.htmlFor = 'prompt-field';
   const input = document.createElement('input');
+  input.id = 'prompt-field';
   input.type = 'text';
   input.value = defaultValue;
   input.className = 'input';
@@ -505,13 +552,16 @@ export function confirmModalWithOption(
  *  building it with vanilla DOM — same idea as icons.tsx's iconElement(),
  *  but returning the wrapper itself (not just its first child) plus a
  *  cleanup to unmount the tree, since this content has its own state/effects
- *  (unlike a static icon). Pass `cleanup` as showModal()'s onDismiss —
- *  BodyMount only detaches the node when the modal closes, it doesn't know
- *  to unmount whatever Preact tree lives inside it. */
+ *  (unlike a static icon). The dialog unmounts it as it closes, however it
+ *  closes: left to `onDismiss`, which a dialog's own button does not run, a
+ *  tree out of the page went on redrawing at every change of the library.
+ *  `cleanup` for a body no dialog showed; twice is once. */
 export function renderModalBody(node: ComponentChild): { el: HTMLElement; cleanup: () => void } {
   const el = document.createElement('div');
   render(node, el);
-  return { el, cleanup: () => render(null, el) };
+  const cleanup = () => render(null, el);
+  _bodyUnmounts.set(el, cleanup);
+  return { el, cleanup };
 }
 
 // ── Shell ────────────────────────────────────────────────────────────────────
@@ -571,7 +621,7 @@ function ModalTitle({ title, titleEdit, nameTitle }: { title: string; titleEdit?
         class={`${cls} cursor-pointer ${nameTitle ? 'hover:text-accent' : 'hover:text-primary'} transition-colors`}
         title={t('common.clickToRename')}
         onClick={() => { settled.current = false; setDraft(base); }}
-      >{title}</h2>
+      ><span {...PRESSABLE}>{title}</span></h2>
     );
   }
   const finish = (commit: boolean) => {
@@ -584,6 +634,7 @@ function ModalTitle({ title, titleEdit, nameTitle }: { title: string; titleEdit?
     <div class="flex items-center gap-1 min-w-0 flex-1">
       <input
         ref={inputRef}
+        aria-label={t('fileViewer.rename')}
         class="input text-sm py-0.5 min-w-0 flex-1"
         value={draft}
         onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
@@ -610,6 +661,7 @@ function ModalDialog({ entry }: { entry: ModalEntry }) {
   const pinned = usePinnedTop(entry.pinTop && !expanded, overlayRef, dialogRef);
   const dismiss = () => { userDismiss(entry); };
   const backdrop = useBackdropClose(dismiss, entry.dismissable);
+  const frame = useDialogFrame(overlayRef, dialogRef, entry.title, end => _endLayerByModalId.set(entry.id, end));
 
   // Before the browser paints, not after: the body sizes itself against this,
   // and an effect-driven answer would show one frame at the wrong height.
@@ -631,6 +683,7 @@ function ModalDialog({ entry }: { entry: ModalEntry }) {
     >
       <div
         ref={dialogRef}
+        {...frame}
         data-tour="modal"
         class={`bg-elevated shadow-2xl overflow-hidden flex flex-col ${
           expanded ? 'w-full h-full safe-area-pad' : `border border-border rounded-xl w-full ${entry.viewer ? 'mx-2' : 'mx-4'}`

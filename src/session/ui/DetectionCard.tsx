@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { cardOfTuneId } from '../detections';
+import { shownCardOf } from './shownCards';
 import type { ComponentChild } from 'preact';
 import type { AppContext, SessionRating } from '../../types';
 import { t } from '../../services/i18nService';
@@ -31,10 +31,11 @@ import { approxTempo } from '../tempoSummary';
 import { certaintyOf, certaintyPercent } from '../recognition/certainty';
 import type { LiveCardLook } from '../liveSession';
 import { EvidenceBars, ProvisionalPill } from './EvidenceBars';
+import { PRESSABLE } from '../../components/pressable';
 // ── DetectionCard ────────────────────────────────────────────────────────────
 // The central unit of the session feed/summary: one recognised tune, with its
 // play/ABC-preview/add-to-library/like controls and (when applicable) review
-// logging. First leaf migrated from sessionModule.ts's imperative
+// logging. First leaf migrated from sessionModule's imperative
 // document.createElement tree to Preact (2026-08-24 — see the migration
 // brief). Used directly as JSX by all three containers (LiveSession,
 // ImportAnalysis, SessionSummary) — the imperative detectionCard() bridge
@@ -501,7 +502,7 @@ function NavigableName({ title, tuneId, settingId, knownCardId, onOpenCard, layo
   const cls = `${size} ${knownCardId || !hasLibrary() ? 'text-primary' : 'text-muted'} cursor-pointer hover:text-accent transition-colors`;
   const label = tuneName({ tuneId, title }).text;
   if (knownCardId) {
-    return <span class={cls} title={t('sessions.openCard')} onClick={() => onOpenCard?.(knownCardId)}>{label}</span>;
+    return <span class={cls} title={t('sessions.openCard')} {...PRESSABLE} onClick={() => onOpenCard?.(knownCardId)}>{label}</span>;
   }
   // Not TheSession's — a card's own tune (cardIndex.ts) whose card is gone:
   // no page to send it to — nor a tune of an index that gives no link. The
@@ -524,8 +525,7 @@ function NavigableName({ title, tuneId, settingId, knownCardId, onOpenCard, layo
 export function DetectionCard({ ann, opts }: { ann: Detection; opts: DetectionCardOptions }) {
   // Fresh state, not the snapshot captured at modal-open time: a card added a
   // second ago (onCardAdded) must flip this card to the "known" rendering.
-  const user = getContext().user;
-  const known = cardOfTuneId(ann.tuneId, user.cards);
+  const known = shownCardOf(ann.tuneId);
   // Makes this card re-render once the cached name index has been read, so the
   // recogniser's lower-case name is replaced by TheSession's own spelling.
   useTuneNames();

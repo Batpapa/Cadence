@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   initSessionDbForUser, saveSessionAudio, deleteSession, autoUploadState, initAudioUploadRetry,
-  uploadSessionAudio, setUploadOnWifiOnly,
+  uploadSessionAudio, setUploadOnWifiOnly, reconcileSyncedAudio,
 } from './db';
 import type { TuneAnalyserModuleData } from './model';
 
@@ -31,7 +31,7 @@ vi.mock('idb', () => {
     get: (s: string, k: string) => Promise.resolve(store(s).get(k)),
     put: (s: string, v: unknown, k: string) => { store(s).set(k, v); return Promise.resolve(); },
     delete: (s: string, k: string) => { store(s).delete(k); return Promise.resolve(); },
-    transaction: () => ({ store: { delete: () => Promise.resolve() }, done: Promise.resolve() }),
+    transaction: () => ({ store: { delete: () => Promise.resolve(), getAllKeys: () => Promise.resolve([]), getAll: () => Promise.resolve([]) }, done: Promise.resolve() }),
     close: () => {},
   };
   return { openDB: () => Promise.resolve(db) };
@@ -42,6 +42,10 @@ const drive = vi.hoisted(() => ({
   /** What the next uploads do, in order; past the end they succeed. */
   outcomes: [] as Array<'ok' | 'network' | 'auth'>,
   uploads: 0,
+  trashed: [] as string[],
+  /** The recordings' folder as listed, and what happens meanwhile. */
+  files: [] as string[],
+  listing: null as null | (() => Promise<void>),
   pending: null as null | { pending: () => boolean; resume: () => void },
   /** Held open until released, to start a second upload during the first. */
   gate: null as null | Promise<void>,
@@ -57,7 +61,9 @@ vi.mock('../services/driveService', () => ({
     if (outcome === 'auth') throw new Error('needs_auth');
     return `file-${drive.uploads}`;
   },
-  trashCompanionFile: () => Promise.resolve(true),
+  trashCompanionFile: (id: string) => { drive.trashed.push(id); return Promise.resolve(true); },
+  findCompanionPath: () => Promise.resolve('root'),
+  listCompanionChildren: async () => { const there = [...drive.files]; await drive.listing?.(); return there.map(id => ({ id })); },
   registerDrivePendingWork: (w: { pending: () => boolean; resume: () => void }) => { drive.pending = w; },
 }));
 
@@ -67,7 +73,7 @@ vi.mock('../store', () => ({
   mutate: (fn: (s: typeof store.state) => void) => { fn(store.state); return Promise.resolve(); },
 }));
 vi.mock('../services/storageService', () => ({ refreshStorageEstimate: () => Promise.resolve() }));
-vi.mock('./liveBackup', () => ({ settleLiveBackup: () => Promise.resolve() }));
+vi.mock('./liveBackup', () => ({ settleLiveBackup: () => Promise.resolve(), discardLiveBackup: () => Promise.resolve() }));
 
 const mod = () => store.state.modules['tune-analyser'] as TuneAnalyserModuleData;
 const audio = () => new Blob(['x'], { type: 'audio/webm' });
@@ -86,7 +92,7 @@ beforeEach(async () => {
   stores.clear();
   localStorage.clear();
   store.state = { id: 'u1', modules: { 'tune-analyser': { sessions: {} } } };
-  Object.assign(drive, { connected: true, outcomes: [], uploads: 0, gate: null });
+  Object.assign(drive, { connected: true, outcomes: [], uploads: 0, gate: null, trashed: [], files: [], listing: null });
   net.type = 'wifi';
   await initSessionDbForUser('u1');
   setUploadOnWifiOnly(false);
@@ -129,6 +135,45 @@ describe('the automatic upload after a recording', () => {
     expect(drive.uploads).toBe(0);
     expect(localStorage.getItem('cadence_audio_uploads_wanted:u1')).toBeNull();
   });
+});
+
+describe('an upload that ends once its analysis is gone', () => {
+  /** An upload held open; the call lets it go. */
+  const heldUpload = async (id: string): Promise<() => void> => {
+    let go!: () => void;
+    drive.gate = new Promise(r => { go = r; });
+    await saveSessionAudio(id, audio());
+    await settle();
+    return go;
+  };
+
+  it('records nothing and puts the file in the trash when it was deleted', async () => {
+    addSession('s1');
+    const go = await heldUpload('s1');
+    await deleteSession('s1');
+    go();
+    await settle();
+    expect(mod().syncedAudio?.s1).toBeUndefined();
+    expect(drive.trashed).toEqual(['file-1']);
+    expect(autoUploadState.value.s1).toBeUndefined();
+  });
+
+  it('records the copy of one not in the library YET: a stop sends the sound first', async () => {
+    const go = await heldUpload('s2');
+    go();
+    await settle();
+    expect(mod().syncedAudio?.s2?.fileId).toBe('file-1');
+    expect(drive.trashed).toEqual([]);
+  });
+});
+
+it('checking the copies on Drive keeps one recorded while the folder was being listed', async () => {
+  addSession('s1');
+  addSession('gone');
+  mod().syncedAudio = { gone: { fileId: 'file-gone', mimeType: 'audio/webm', bytes: 1 } };
+  drive.listing = async () => { await saveSessionAudio('s1', audio()); await settle(); };
+  expect(await reconcileSyncedAudio()).toBe(1);
+  expect(Object.keys(mod().syncedAudio ?? {})).toEqual(['s1']);
 });
 
 describe('retrying', () => {

@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: 'Publish without waiting for the tests (emergency)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,12 +61,34 @@ jobs:
         with:
           path: dist
 
+  # What is published reaches the Android app too, which applies it by itself:
+  # nothing goes out on a failing test. Beside the build, not before it, so as
+  # not to add up. legacyDeadlines.test.ts is left to the local and nightly
+  # runs: it fails on a date, and a date must not hold an urgent fix back.
+  # The Monday run is tested too: it builds main as it is, which may be a push
+  # whose tests failed.
+  tests:
+    if: ${{ !inputs.skip_tests }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run --exclude src/legacyDeadlines.test.ts
+
   # A job of its own, as in GitHub's Pages template: run in the same job,
   # deploy-pages listed the run's artifacts within a second of the upload and
   # often found none (runs of 22, 24 and 26-11: the artifact did exist, the
   # listing had not caught up). Starting another job leaves the API that time.
   deploy:
-    needs: build
+    needs: [build, tests]
+    # `skipped` is the emergency entry above; a plain `needs` would skip this job
+    # with it.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
     runs-on: ubuntu-latest
     environment:
       name: github-pages

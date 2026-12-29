@@ -47,6 +47,8 @@ const KEYS = {
   deckPinsNewCard:       { prefix: 'cadence_deck_pins_new_card:',      group: 'app' },
   deckPinsTrending:      { prefix: 'cadence_deck_pins_trending:',      group: 'app' },
   deckPinsTranscription: { prefix: 'cadence_deck_pins_transcription:', group: 'app' },
+  // The window that has this user open (services/userWindow.ts, 2026-12-29).
+  activeWindow: { prefix: 'cadence_active_window:', group: 'app' },
 } as const satisfies Record<string, { prefix: string; group: 'drive' | 'app' }>;
 
 export type UserKey = keyof typeof KEYS;

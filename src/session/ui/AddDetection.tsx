@@ -2,7 +2,7 @@ import { render } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import { t } from '../../services/i18nService';
-import { showModal, closeModal, MODAL_W } from '../../components/modal';
+import { showModal, closeModal, askUnsavedChanges, MODAL_W } from '../../components/modal';
 import { BoundEditor, resetAction, type BoundEdit, type TwinEdit } from './BoundEditor';
 import { TuneLookupField } from './ManualTunePick';
 import { TuneFacts } from './abcPreview';
@@ -140,6 +140,12 @@ export function showAddDetection(opts: {
     body,
   );
 
+  const add = () => {
+    if (!tune) return;
+    closeModal();
+    cleanup();
+    opts.onAdd(manualDetection(tune, draft.start, draft.end), draft.twins);
+  };
   showModal(t('sessions.addDetection.title'), body, [
     resetAction(resetRef, unmoved),
     { label: t('common.cancel'), onClick: () => { closeModal(); cleanup(); } },
@@ -147,13 +153,19 @@ export function showAddDetection(opts: {
       label: t('common.add'),
       primary: true,
       disabled: nothingToAdd,
-      onClick: () => {
-        if (!tune) return;
-        closeModal();
-        cleanup();
-        opts.onAdd(manualDetection(tune, draft.start, draft.end), draft.twins);
-      },
+      onClick: add,
     },
   // The bound editor's room, and its jog buttons: see BoundEditor's pinTop.
-  ], { maxWidth: MODAL_W.l, pinTop: true, onDismiss: cleanup });
+  ], {
+    maxWidth: MODAL_W.l, pinTop: true, onDismiss: cleanup,
+    // The bound editor's question. A tune found and bounds set are work too.
+    guardDismiss: (dismiss) => {
+      if (unmoved.value && !tune) return false;
+      askUnsavedChanges({
+        message: t('unsaved.message.detection'), saveLabel: t('common.add'), canSave: !!tune,
+        save: async () => { add(); return true; }, discard: () => {}, proceed: dismiss,
+      });
+      return true;
+    },
+  });
 }

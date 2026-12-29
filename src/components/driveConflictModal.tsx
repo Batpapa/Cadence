@@ -2,12 +2,12 @@ import { signal, computed, type Signal } from '@preact/signals';
 import { useState, useMemo } from 'preact/hooks';
 import type { AppState } from '../types';
 import { t } from '../services/i18nService';
-import { showModal, closeModal, renderModalBody, MODAL_W } from './modal';
+import { showModal, closeModalOf, confirmModal, renderModalBody, MODAL_W } from './modal';
 import { ChevronDownIcon } from './icons';
-import { applyExternalData } from '../services/migration';
+import { applyExternalData, replaceState } from '../services/migration';
 import { normaliseState } from '../services/stateNormalise';
 import {
-  markSyncedAfterApply, adoptDriveVersionAsBase, setConflictPending,
+  markSyncedAfterApply, currentEditCount, adoptDriveVersionAsBase, setConflictPending,
   syncToCloud, manualSync, getLocalTimestamp, getDeviceId,
 } from '../services/driveService';
 import { applyFromDrive, appState } from '../store';
@@ -43,13 +43,32 @@ const RESOLVE_IDENTICAL_SILENTLY = true;
 
 /** Apply a Drive copy locally and record the new merge base. The local copy is
  *  about to be wholesale-replaced (IndexedDB included), so it is snapshotted
- *  FIRST — no sync decision is allowed to be an irreversible loss. */
+ *  FIRST — no sync decision is allowed to be an irreversible loss. `aside`:
+ *  the state the caller has already dealt with.
+ *
+ *  False, and nothing applied, when the library changed while its snapshot was
+ *  being written (half a second for a large one, the screen already usable):
+ *  the decision to apply was taken without that change, which is in no copy.
+ *  The caller decides again, and the user is asked. Until 2026-12-29 it was
+ *  erased without a word, and called synced. When the user has just chosen
+ *  Drive's copy, there is nothing left to ask: the change is put in a
+ *  snapshot too, and Drive's copy taken. */
 export async function applyDriveState(
-  raw: AppState, driveTs: number, version: string, reason: SnapshotReason = 'apply-drive',
-): Promise<void> {
-  await saveSnapshot(appState.value.id, reason, appState.value);
-  await applyFromDrive(s => { Object.assign(s, applyExternalData(raw as unknown as Record<string, unknown>, s.id)); });
-  markSyncedAfterApply(driveTs, version);
+  raw: AppState, driveTs: number, version: string, reason: SnapshotReason = 'apply-drive', aside: AppState | null = null,
+): Promise<boolean> {
+  // Read before anything is touched: it may be refused.
+  const incoming = applyExternalData(raw as unknown as Record<string, unknown>, appState.value.id);
+  for (let copied = aside; copied !== appState.value;) {
+    if (copied && reason === 'apply-drive') return false;
+    copied = appState.value;
+    await saveSnapshot(copied.id, reason, copied);
+  }
+  // Nothing may be awaited between the check above and the replacement, which
+  // applyFromDrive does before it returns.
+  const seq = currentEditCount();
+  await applyFromDrive(s => replaceState(s, incoming));
+  markSyncedAfterApply(driveTs, version, seq);
+  return true;
 }
 
 /** What applying this Drive copy would actually put in place — the same
@@ -178,6 +197,32 @@ function ExhaustiveDiff({ local, drive }: { local: AppState; drive: AppState }) 
   );
 }
 
+/** The settings as Settings names them. Those without a name there have theirs
+ *  here; a field added to stateDiff's list and forgotten here shows as itself. */
+const SETTING_LABELS: Record<string, string> = {
+  name: 'settings.username', language: 'settings.language', availabilityThreshold: 'settings.availabilityThreshold',
+  weightByImportance: 'settings.weightByImportance', excludeMastered: 'study.excludeMastered',
+  forgettingRate: 'settings.forgettingRate', currentProfileId: 'settings.sync.diff.field.profile',
+  schemaVersion: 'settings.sync.diff.field.format', rootFolderIds: 'settings.sync.diff.folders', rootDeckIds: 'settings.sync.diff.decks',
+};
+
+/** A setting's value in words; the identifiers and the JSON are for the
+ *  exhaustive list below. */
+function settingValue(field: string, value: unknown, state: AppState): string {
+  if (value === undefined || value === null || value === '') return t('settings.sync.diff.absent');
+  if (typeof value === 'boolean') return t(value ? 'settings.sync.diff.yes' : 'settings.sync.diff.no');
+  if (field === 'language') return value === 'fr' ? 'Français' : 'English';
+  if (field === 'currentProfileId') return state.profiles[String(value)]?.name ?? t('settings.sync.diff.absent');
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
+
+/** The home page's folders or decks: the same ones in another order, or not
+ *  the same — a list of identifiers says neither. */
+function listDifference(a: unknown, b: unknown): string {
+  const sorted = (v: unknown) => JSON.stringify([...((v as string[] | undefined) ?? [])].sort());
+  return t(sorted(a) === sorted(b) ? 'settings.sync.diff.otherOrder' : 'settings.sync.diff.otherList');
+}
+
 function DiffBody({ diff, driveDeviceId, identical, local, drive }: { diff: StateDiff; driveDeviceId: string | null; identical: boolean; local: AppState; drive: AppState }) {
   const sameDevice = driveDeviceId !== null && driveDeviceId === getDeviceId();
   const fmtDate = (ts: number | null) => (ts ? fmtDateTime(ts, { seconds: true }) : null);
@@ -242,8 +287,10 @@ function DiffBody({ diff, driveDeviceId, identical, local, drive }: { diff: Stat
           <div class="text-xs font-semibold text-primary">{t('settings.sync.diff.settings')}</div>
           {diff.settings.map(s => (
             <div key={s.field} class="text-xs text-muted">
-              <span class="text-dim">{s.field}</span>{' : '}
-              {JSON.stringify(s.local)} <span class="text-dim">→</span> {JSON.stringify(s.drive)}
+              <span class="text-dim">{SETTING_LABELS[s.field] ? t(SETTING_LABELS[s.field]!) : s.field}{' : '}</span>
+              {s.field === 'rootFolderIds' || s.field === 'rootDeckIds'
+                ? listDifference(s.local, s.drive)
+                : t('settings.sync.diff.settingValues', { local: settingValue(s.field, s.local, local), drive: settingValue(s.field, s.drive, drive) })}
             </div>
           ))}
         </div>
@@ -352,6 +399,20 @@ function ConflictBody({ drive, driveTs, choice, driveDeviceId, identical }: {
   );
 }
 
+/** The side kept may include files the discarded one had deleted from Drive
+ *  along with their attachment or their recording: back out of the trash.
+ *  Best-effort, in the background; the attachments' backlog retries. */
+function bringBackFiles(discarded: AppState): void {
+  void reuploadResurrected(discarded).catch(() => {});
+  // Loaded on demand: the session module stays out of the main bundle.
+  void import('../session/db')
+    .then(({ untrashResurrectedAudio }) => untrashResurrectedAudio(discarded))
+    .catch(() => {});
+  void import('../transcription/audioSync')
+    .then(({ transcriptionAudio }) => transcriptionAudio.untrashResurrected(discarded))
+    .catch(() => {});
+}
+
 /** Resolve a Drive divergence — asking the user only if there is something to
  *  ask.
  *
@@ -406,45 +467,49 @@ export function showDriveConflictModal(
     <ConflictBody drive={drive} driveTs={driveTs} choice={choice} driveDeviceId={driveDeviceId} identical={identical} />,
   );
 
+  // The side being discarded is stashed while the dialog, which promises it, is
+  // still there: a device with no room for it is where that promise would be
+  // false, and the choice can then still be made the other way.
+  let settingAside = false;
   const resolve = async () => {
     const picked = choice.value;
-    if (!picked) return; // unreachable — the button is disabled until then
+    if (!picked || settingAside) return; // no choice: unreachable — the button is disabled until then
+    settingAside = true;
+    const here = appState.value;
+    const kept = picked === 'local'
+      ? await saveSnapshot(here.id, 'conflict-keep-local', remote)
+      : await saveSnapshot(here.id, 'conflict-use-drive', here);
+    settingAside = false;
+    if (kept) return settle(picked, here);
+    confirmModal(t('settings.sync.conflict.title'), t('settings.sync.conflict.noSnapshot'), t('common.confirm'), () => { void settle(picked, here); });
+  };
+
+  const settle = async (picked: Side, aside: AppState) => {
     setConflictPending(false);
-    closeModal();
+    closeModalOf(el);
     // renderModalBody's tree is ours to tear down: the shell only detaches the
     // node it was handed, and onDismiss never fires on a modal that cannot be
     // dismissed.
     cleanup();
 
     if (picked === 'local') {
-      // The side being discarded is Drive's copy — stash it before the push
-      // overwrites it.
-      await saveSnapshot(appState.value.id, 'conflict-keep-local', remote);
       // The user arbitrated over exactly the version they were shown: adopt it
       // as base so the push's precondition passes over it — a THIRD write
       // landing meanwhile still fails it and re-asks.
-      adoptDriveVersionAsBase(version);
+      adoptDriveVersionAsBase(version, driveTs);
       // Local wins: push it to Drive now, which also re-establishes the base.
       syncToCloud(appState.value);
       void manualSync();
-      // What this side kept may include files the other side deleted from
-      // Drive along with their attachment — see reuploadResurrected.
-      void reuploadResurrected(remote).catch(() => { /* best-effort; the backlog retries */ });
-      // And the recordings of sessions it kept, whose Drive copy the other
-      // side's deletion sent to the trash. Loaded on demand: the session
-      // module stays out of the main bundle.
-      void import('../session/db')
-        .then(({ untrashResurrectedAudio }) => untrashResurrectedAudio(remote))
-        .catch(() => { /* best-effort */ });
-      // The transcriptions' the same way (transcription/audioSync.ts).
-      void import('../transcription/audioSync')
-        .then(({ transcriptionAudio }) => transcriptionAudio.untrashResurrected(remote))
-        .catch(() => { /* best-effort */ });
+      bringBackFiles(remote);
     } else {
+      const discarded = appState.value;
       // Also discards any buffered upload and settles the status (green) —
       // see markSyncedAfterApply. Applies the ORIGINAL payload, not the
       // normalised copy, so this path stays exactly what it has always been.
-      await applyDriveState(remote, driveTs, version, 'conflict-use-drive');
+      await applyDriveState(remote, driveTs, version, 'conflict-use-drive', aside);
+      // What was deleted on this device is back, and its files had already
+      // gone to the trash — for the recordings, perhaps the last copy.
+      bringBackFiles(discarded);
     }
   };
 

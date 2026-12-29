@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChild } from 'preact';
 import { createPortal } from 'preact/compat';
 import { getZoom } from '../services/zoomService';
 import { useLongPress } from './longPress';
 import { registerOverlay } from './overlayStack';
+import { isKeyboardClick, menuKeyDown } from './menuKeys';
 
 // ── Context menu (right-click / long-press) ──────────────────────────────────
 // Generic, not card-specific: anchors a small menu at the click/touch point
@@ -51,6 +52,9 @@ interface MenuAnchor {
   right?: number;
   top?: number;
   bottom?: number;
+  /** The room from the anchor to the edge it grows towards: a longer menu
+   *  scrolls (a phone held sideways, a laptop at 125 %). */
+  maxHeight: number;
 }
 
 export function useContextMenu(items: ContextMenuEntry[]) {
@@ -63,6 +67,7 @@ export function useContextMenu(items: ContextMenuEntry[]) {
     const y = clientY / z;
     const vw = window.innerWidth / z;
     const vh = window.innerHeight / z;
+    backTo.current = null;
     // Which half of the screen the point falls in decides which corner of the
     // menu hooks onto it: top-left point → menu anchored by its top-left
     // corner (grows right/down, toward center); bottom-right point → anchored
@@ -70,9 +75,28 @@ export function useContextMenu(items: ContextMenuEntry[]) {
     setPos({
       ...(x > vw / 2 ? { right: vw - x } : { left: x }),
       ...(y > vh / 2 ? { bottom: vh - y } : { top: y }),
+      maxHeight: Math.max(y, vh - y) - 8,
     });
   };
-  const close = () => setPos(null);
+  /** The button to give the focus back to, when the keyboard opened the menu
+   *  (menuKeys.ts); null when a pointer did. */
+  const backTo = useRef<HTMLElement | null>(null);
+  /** From a button's click: at the pointer, or under the button when it was
+   *  pressed with the keyboard, whose click says nothing of where. */
+  const openFrom = (e: MouseEvent) => {
+    if (!isKeyboardClick(e)) { open(e.clientX, e.clientY); return; }
+    const button = e.currentTarget as HTMLElement;
+    const r = button.getBoundingClientRect();
+    open(r.left, r.bottom);
+    backTo.current = button;
+  };
+  const close = () => {
+    if (menuRef.current?.contains(document.activeElement)) backTo.current?.focus({ preventScroll: true });
+    setPos(null);
+  };
+  useLayoutEffect(() => {
+    if (pos && backTo.current) menuRef.current?.querySelector('button')?.focus();
+  }, [pos]);
   // Registered for as long as it is on screen; the cleanup drops it however
   // it was dismissed.
   useEffect(() => (pos ? registerOverlay(close) : undefined), [pos]);
@@ -107,13 +131,16 @@ export function useContextMenu(items: ContextMenuEntry[]) {
   const menu = pos ? createPortal((
     <div
       ref={menuRef}
+      role="menu"
+      onKeyDown={(e) => menuKeyDown(e, menuRef.current, close)}
       data-tour="context-menu"
-      class="fixed z-[100] menu-surface overflow-hidden min-w-[180px]"
+      class="fixed z-[100] menu-surface overflow-y-auto min-w-[180px]"
       style={{
         left:   pos.left   !== undefined ? `${pos.left}px`   : undefined,
         right:  pos.right  !== undefined ? `${pos.right}px`  : undefined,
         top:    pos.top    !== undefined ? `${pos.top}px`    : undefined,
         bottom: pos.bottom !== undefined ? `${pos.bottom}px` : undefined,
+        maxHeight: `${pos.maxHeight}px`,
       }}
     >
       {/* The app's one menu surface and row (styles.css, UI charter of
@@ -128,6 +155,7 @@ export function useContextMenu(items: ContextMenuEntry[]) {
       ) : (
         <button
           key={item.label}
+          role="menuitem"
           data-tour={item.tour}
           class={`menu-item border-none${item.danger ? ' menu-item-danger' : ''}`}
           onClick={() => { close(); item.onClick(); }}
@@ -139,9 +167,9 @@ export function useContextMenu(items: ContextMenuEntry[]) {
     </div>
   ), document.body) : null;
 
-  // `open` is returned too so a plain button can raise the same menu on a left
-  // click (the library's ⋯ overflow), not just right-click/long-press. Safe to
-  // call from onClick: the outside-click listener is only attached once `pos`
+  // `openFrom` is returned too so a plain button can raise the same menu on a
+  // left click (the library's ⋯ overflow), not just right-click/long-press. Safe
+  // to call from onClick: the outside-click listener is only attached once `pos`
   // is set, by which point this click's own mousedown has already passed.
-  return { menu, triggerProps, open };
+  return { menu, triggerProps, openFrom };
 }

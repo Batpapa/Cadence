@@ -13,8 +13,16 @@ import { signal } from '@preact/signals';
 export type SaveFailureKind =
   /** The library itself (AppState): retried until it goes through. */
   | 'library'
-  /** Chunks of the recording in progress: lost for good, cannot be retried. */
-  | 'recording';
+  /** Chunks of the recording in progress: held in memory and tried again, up
+   *  to a limit (session/db.ts, recordChunk). */
+  | 'recording'
+  /** The browser's recorder gives nothing more, the recording running
+   *  (2026-12-29): the recognition hears the sound another way and went on, so
+   *  nothing on screen told that the file had ended. */
+  | 'recorder'
+  /** Analyses brought from the standalone page: they wait where they are, and
+   *  are tried again at the next launch (standaloneHandoff.ts). */
+  | 'handoff';
 
 export interface SaveFailure {
   kinds: SaveFailureKind[];
@@ -28,11 +36,12 @@ export const saveFailure = signal<SaveFailure | null>(null);
 
 /** QuotaExceededError is the standard name; Firefox has also used
  *  NS_ERROR_DOM_QUOTA_REACHED, and IndexedDB can wrap it as an AbortError whose
- *  inner error carries the name. */
+ *  inner error carries the name. Some say it only in the message, Chrome also as
+ *  « Encountered full disk ». */
 export function isQuotaError(e: unknown): boolean {
-  const name = (e as { name?: string } | null)?.name ?? '';
-  const inner = (e as { inner?: { name?: string }; target?: { error?: { name?: string } } } | null);
-  return /quota/i.test(name) || /quota/i.test(inner?.inner?.name ?? '') || /quota/i.test(inner?.target?.error?.name ?? '');
+  type Named = { name?: string; message?: string };
+  const err = e as (Named & { inner?: Named; target?: { error?: Named } }) | null;
+  return [err, err?.inner, err?.target?.error].some(x => /quota|full disk/i.test(`${x?.name ?? ''} ${x?.message ?? ''}`));
 }
 
 // Symbol.for, not Symbol: the dev server's error overlay reads it too (webpack.config.js).
@@ -60,6 +69,17 @@ export function reportSaveFailure(kind: SaveFailureKind, e: unknown): void {
     quota: (prev?.quota ?? false) || isQuotaError(e),
     reason: (e as { name?: string } | null)?.name || String(e),
   };
+}
+
+/** What is on screen is not on this device: a write of the library failed, and
+ *  none has gone through since. Drive is then left entirely alone, both ways
+ *  (driveService.ts, main.ts): pushed, it would call in sync a device that
+ *  holds something older; applied, it would replace, without a question, the
+ *  very changes the notice says are still there — and the snapshot taken
+ *  before it would be refused for the same want of room (audit of
+ *  2026-12-28). */
+export function librarySaveFailing(): boolean {
+  return saveFailure.value?.kinds.includes('library') ?? false;
 }
 
 export function reportSaveRecovered(kind: SaveFailureKind): void {

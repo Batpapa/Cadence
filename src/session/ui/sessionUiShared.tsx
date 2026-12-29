@@ -9,6 +9,7 @@ import type { IndexProgress } from '../recognition/indexStore';
 import type { Detection } from '../model';
 import { DateField } from '../../components/dateField';
 import { fieldValueToDate } from '../../services/dateFormat';
+import { PRESSABLE } from '../../components/pressable';
 
 // ── A recording's Drive copy, at a glance ────────────────────────────────────
 // An analysis's (SessionSummary.tsx) and, since 2026-11-28, a transcription's.
@@ -234,7 +235,7 @@ export function fmtEta(etaS: number): string {
   return `${Math.round(etaS)} s`;
 }
 
-/** Card.tsx-style header shared by the three "one particular session/recording"
+/** card.tsx-style header shared by the three "one particular session/recording"
  *  screens (a finished session, a live recording, an import in progress): plain
  *  heading that turns into an input on click, plus a delete button — no back
  *  arrow. `getName`/`getDefaultName` abstract over Analysis/LiveSession/
@@ -292,6 +293,7 @@ export function TitleRow({ getName, getDefaultName, onRename, onDelete, menu, on
         <input
           ref={inputRef}
           type="text"
+          aria-label={t('fileViewer.rename')}
           class="text-xl font-semibold bg-transparent border-b border-accent outline-none text-primary flex-1 min-w-0"
           value={draft}
           onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
@@ -304,7 +306,7 @@ export function TitleRow({ getName, getDefaultName, onRename, onDelete, menu, on
           title={t('common.clickToRename')}
           onClick={startEdit}
         >
-          {getName() || getDefaultName()}
+          <span {...PRESSABLE}>{getName() || getDefaultName()}</span>
         </h1>
       )}
 
@@ -325,7 +327,7 @@ export function TitleRow({ getName, getDefaultName, onRename, onDelete, menu, on
           // Only the summary has this menu; the tour's step on what can be
           // done with the recording points here.
           data-tour="summary-audio"
-          onClick={(e) => openMenu.open(e.clientX, e.clientY)}
+          onClick={openMenu.openFrom}
         >
           {/* The library's own ⋯: an object's menu. */}
           <MoreHorizontalIcon size={14} />

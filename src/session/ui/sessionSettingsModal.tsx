@@ -6,7 +6,7 @@ import { showModal, closeAllModals, renderModalBody, confirmModal, alertModal, M
 import { IconButton, Switch, InlineStatus, ExplainButton, ExplainText } from '../../components/ui';
 import {
   setSyncAudioByDefault, SYNC_AUDIO_BY_DEFAULT,
-  setAutoLiveBackup, AUTO_LIVE_BACKUP_BY_DEFAULT, reconcileSyncedAudio, analyserAudio,
+  setAutoLiveBackup, autoLiveBackupEnabled, AUTO_LIVE_BACKUP_BY_DEFAULT, reconcileSyncedAudio, analyserAudio,
 } from '../db';
 import { analyserDownloads } from '../audioDownloads';
 import { AudioUploadsBlock, AudioDownloadsBlock, BlockTitle, type AudioSettingsBinding } from './audioSettingsBlocks';
@@ -47,6 +47,7 @@ const ANALYSER_AUDIO: AudioSettingsBinding = {
   get texts() {
     return { uploadManualDetail: t('sessions.syncAudio.mode.manual.detail'), downloadHint: t('sessions.download.hint') };
   },
+  uploadWifiNote: () => (keepRecordings.value && autoLiveBackupEnabled(appState.value) ? t('sessions.syncAudio.wifiNote') : null),
 };
 
 // ── This module's own settings ────────────────────────────────────────────────
@@ -528,6 +529,7 @@ function NameTemplateBlock() {
       <BlockTitle label={t('sessions.nameTemplate.title')} hint={hint} />
       <input
         {...inputProps('main')}
+        aria-label={t('sessions.nameTemplate.title')}
         ref={mainRef}
         placeholder={defaultNameTemplate()}
         value={main}
@@ -540,6 +542,7 @@ function NameTemplateBlock() {
           <label class="block text-xs text-muted">{t('sessions.nameTemplate.noFolder.label')}</label>
           <input
             {...inputProps('noFolder')}
+            aria-label={t('sessions.nameTemplate.noFolder.label')}
             ref={noFolderRef}
             placeholder={t('sessions.nameTemplate.noFolder.placeholder')}
             value={noFolder}

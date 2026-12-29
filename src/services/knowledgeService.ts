@@ -1,12 +1,28 @@
 import type { User, Card, DeckEntry, Deck, CardWork, SessionRating, SessionEntry, AppState } from '../types';
 
-// ── FSRS v4.5 ────────────────────────────────────────────────────────────────
-// Reference: https://github.com/open-spaced-repetition/fsrs4anki
+// ── FSRS ─────────────────────────────────────────────────────────────────────
+// Reference: https://github.com/open-spaced-repetition/awesome-fsrs/wiki/The-Algorithm
+//
+// Close to FSRS-5 (its weights, its initial difficulty), and NOT any published
+// version to the letter. Its one real departure: difficulty goes back towards
+// its average by W[5] (53 % at each review) where every published version uses
+// W[7] (less than 6 %), so a card's bad start is forgotten in about three
+// reviews.
+//
+// Kept on purpose, after measuring (2026-12-29): a real library's 298 cards
+// were replayed, each of 698 reviews at a day or more predicted before it was
+// read. W[7] alone, W[7] with FSRS-5's damping, FSRS-4.5 and FSRS-5 as
+// published: none predicts better, and on cards already failed all of them do
+// worse (log loss +0.008 to +0.033 after one bad grade, +0.02 to +0.11 after
+// three), because they make those cards harder still when they were in fact
+// remembered. A change moves everyone's dates at once — half the cards by one
+// to three weeks — since every state is replayed from the history: not without
+// a measurement that says it is worth it, on more than one person's reviews.
 
 const W = [
   0.4072, 1.1829, 3.1262, 15.4722, // w[0-3]  initial stability by grade (1=Again…4=Easy)
   7.2102, 0.5316, 1.0651,           // w[4-6]  difficulty init & update
-  0.0589,                           // w[7]    (unused in core formulas)
+  0.0589,                           // w[7]    published mean reversion, not used here (see above)
   1.5330, 0.1544, 1.0070,           // w[8-10] stability-after-recall
   1.9395, 0.1100, 0.2900, 2.2700,  // w[11-14] stability-after-forgetting
   0.2500, 2.9898,                   // w[15-16] hard penalty / easy bonus
@@ -64,9 +80,14 @@ function stabilityAfterForgetting(D: number, S: number, R: number): number {
  * forgettingRate > 1 means the user forgets faster (equivalent to S_eff = S / forgettingRate).
  * Pass forgettingRate = 1 (default) for raw FSRS — used inside applyFSRS so state updates
  * are not biased by the user coefficient.
+ *
+ * A review dated ahead of now (a clock set wrong on one of the devices) counts
+ * as just made: a negative time gave more than 100 %, then NaN from about 4.3
+ * times the stability on, and one NaN spoilt the deck's average and its
+ * weighted draw, which only ever gave the last card (2026-12-28).
  */
 export function fsrsRetrievability(elapsedDays: number, stability: number, forgettingRate = 1): number {
-  return Math.pow(1 + FACTOR * elapsedDays / (stability / forgettingRate), DECAY);
+  return Math.pow(1 + FACTOR * Math.max(0, elapsedDays) / (stability / forgettingRate), DECAY);
 }
 
 /** Days from a fresh review (R=1) until R drops to availabilityThreshold, accounting for forgettingRate. */
@@ -165,6 +186,37 @@ export function replayFSRS(history: SessionEntry[]): { stability: number; diffic
   return { stability: stability!, difficulty: difficulty!, lastTs: lastTs! };
 }
 
+export type ReviewStateOf = (cardWork: CardWork | undefined) => ReturnType<typeof replayFSRS>;
+
+const replayOf: ReviewStateOf = (work) => work ? replayFSRS(work.history) : undefined;
+
+const _reviewStates = new WeakMap<AppState, ReviewStateOf>();
+
+/** Each card's FSRS state, replayed once for as long as `user` is the current
+ *  library — for the SCREENS, which ask it of the same cards over and over:
+ *  the sidebar alone replayed every card of every deck twice, at every page
+ *  and every letter typed in the library's search (35 ms on a PC for 1200
+ *  cards of 45 reviews, 2026-12-28).
+ *
+ *  Nothing here can go stale. A replay reads the reviews and never the clock:
+ *  the recall itself is worked out from it each time (availabilityOfState).
+ *  And any change — an edit, a sync, a restored copy — is a new AppState
+ *  (store.ts, commitState, the one place that sets it), which starts from
+ *  nothing. That is also the one rule: hand it `appState.value`, never the
+ *  draft inside a `mutate`, which may still change after being read. */
+export function reviewStatesOf(user: AppState): ReviewStateOf {
+  const known = _reviewStates.get(user);
+  if (known) return known;
+  const states = new Map<CardWork, ReturnType<typeof replayFSRS>>();
+  const stateOf: ReviewStateOf = (work) => {
+    if (!work) return undefined;
+    if (!states.has(work)) states.set(work, replayOf(work));
+    return states.get(work);
+  };
+  _reviewStates.set(user, stateOf);
+  return stateOf;
+}
+
 /** Retrievability of a card right now, scaled by user.forgettingRate. */
 export function cardAvailability(user: User, cardWork: CardWork | undefined): number {
   if (!cardWork || cardWork.history.length === 0) return 0;
@@ -181,18 +233,20 @@ export function availabilityOfState(user: User, fsrs: ReturnType<typeof replayFS
 }
 
 /** True when the card's current retrievability meets the user's availability threshold. */
-export function isAvailable(user: User, cardWork: CardWork | undefined): boolean {
-  return cardAvailability(user, cardWork) >= user.availabilityThreshold;
+export function isAvailable(user: User, cardWork: CardWork | undefined, stateOf = replayOf): boolean {
+  return availabilityOfState(user, stateOf(cardWork)) >= user.availabilityThreshold;
 }
 
-/** Weighted availability (avg R) of a full deck (0–1). */
+/** Weighted availability (avg R) of a full deck (0–1). `stateOf`: a screen's
+ *  kept replays (reviewStatesOf), here as in the other questions that take it. */
 export function deckAvailability(
   user: User,
   profileId: string,
   deck: Deck,
   cards: Record<string, Card>,
   cardWorks: Record<string, CardWork>,
-  weighted = true
+  weighted = true,
+  stateOf = replayOf,
 ): number {
   let totalWeight = 0;
   let total = 0;
@@ -201,7 +255,7 @@ export function deckAvailability(
     const w = weighted ? effectiveImportance(card, entry) : 1;
     const work = cardWorks[`${profileId}:${entry.cardId}`];
     totalWeight += w;
-    total += w * cardAvailability(user, work);
+    total += w * availabilityOfState(user, stateOf(work));
   }
   return totalWeight === 0 ? 0 : total / totalWeight;
 }
@@ -212,14 +266,15 @@ export function deckStability(
   deck: Deck,
   cards: Record<string, Card>,
   cardWorks: Record<string, CardWork>,
-  weighted = true
+  weighted = true,
+  stateOf = replayOf,
 ): number {
   let totalWeight = 0;
   let total = 0;
   for (const entry of deck.entries) {
     const card = cards[entry.cardId]; if (!card) continue;
     const work = cardWorks[`${profileId}:${entry.cardId}`];
-    const fsrs = work ? replayFSRS(work.history) : undefined;
+    const fsrs = stateOf(work);
     if (!fsrs) continue;
     const w = weighted ? effectiveImportance(card, entry) : 1;
     totalWeight += w;
@@ -234,14 +289,15 @@ export function deckEase(
   deck: Deck,
   cards: Record<string, Card>,
   cardWorks: Record<string, CardWork>,
-  weighted = true
+  weighted = true,
+  stateOf = replayOf,
 ): number {
   let totalWeight = 0;
   let total = 0;
   for (const entry of deck.entries) {
     const card = cards[entry.cardId]; if (!card) continue;
     const work = cardWorks[`${profileId}:${entry.cardId}`];
-    const fsrs = work ? replayFSRS(work.history) : undefined;
+    const fsrs = stateOf(work);
     if (!fsrs) continue;
     const w = weighted ? effectiveImportance(card, entry) : 1;
     totalWeight += w;

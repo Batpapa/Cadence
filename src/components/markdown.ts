@@ -46,7 +46,9 @@ function getMarked(): Promise<typeof import('marked').marked> {
       marked.use(spoilerExtension);
       return marked;
     });
-    installSpoilerToggle();
+    // Forgotten when it fails (offline, on a device that never had it): the
+    // next note tries again, instead of staying plain text until a reload.
+    markedPromise.catch(() => { markedPromise = null; });
   }
   return markedPromise;
 }
@@ -56,7 +58,10 @@ let purifyPromise: Promise<typeof import('dompurify').default> | null = null;
 /** Lazy-loads DOMPurify alongside marked — both are only needed the first time
  *  a markdown surface is rendered, and most sessions never open one. */
 function getPurify(): Promise<typeof import('dompurify').default> {
-  if (!purifyPromise) purifyPromise = import('dompurify').then(m => m.default);
+  if (!purifyPromise) {
+    purifyPromise = import('dompurify').then(m => m.default);
+    purifyPromise.catch(() => { purifyPromise = null; });
+  }
   return purifyPromise;
 }
 
@@ -70,6 +75,12 @@ function getPurify(): Promise<typeof import('dompurify').default> {
  * removed. No custom allow-list is needed, and not having one means nothing
  * silently rots as the defaults improve.
  *
+ * Two tags the defaults let through are refused on top (2026-12-28), a note
+ * being possibly someone else's: `<style>`, whose rules apply to the whole app,
+ * and `<form>`, which could send a typed password elsewhere. A `style`
+ * attribute stays — a user's own colour in a note — and cannot draw outside
+ * the note: `.markdown` contains it (styles.css).
+ *
  * `breaks`: a single line break shows as one, instead of markdown's rule that
  * joins it into the paragraph (marked's own option). Notes want it — they are
  * typed in a text box, where Enter means "next line" (2026-12-06, the user
@@ -78,8 +89,9 @@ function getPurify(): Promise<typeof import('dompurify').default> {
  * turn into a break.
  */
 export async function renderMarkdown(src: string, { breaks = false }: { breaks?: boolean } = {}): Promise<string> {
+  installSpoilerToggle();
   const [marked, purify] = await Promise.all([getMarked(), getPurify()]);
-  return purify.sanitize(marked.parse(src, { breaks }) as string);
+  return purify.sanitize(marked.parse(src, { breaks }) as string, { FORBID_TAGS: ['style', 'form'] });
 }
 
 /**
@@ -109,8 +121,10 @@ export async function sanitizeEmphasisOnly(html: string): Promise<string> {
 /** Delegated listeners so spoilers work on every innerHTML-rendered surface.
  *  A hidden spoiler swallows its click (a link inside must reveal, not
  *  navigate); a revealed one re-hides on click except when following a link. */
+let spoilerToggle = false;
 function installSpoilerToggle(): void {
-  if (typeof document === 'undefined') return; // vitest runs in node
+  if (spoilerToggle || typeof document === 'undefined') return; // vitest runs in node
+  spoilerToggle = true;
 
   document.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
@@ -133,6 +147,23 @@ function installSpoilerToggle(): void {
   });
 }
 
+/** Notes as they are written, for when they could not be rendered. Their hidden
+ *  passages stay hidden, and open on a click as ever: a card must not show its
+ *  own answer because the network is down. */
+export function plainNotes(src: string): DocumentFragment {
+  const out = document.createDocumentFragment();
+  // Odd pieces are what stood between two ||.
+  src.split(/\|\|([^\n]+?)\|\|/).forEach((piece, i) => {
+    if (i % 2 === 0) { out.append(piece); return; }
+    const hidden = document.createElement('span');
+    hidden.className = 'spoiler';
+    hidden.tabIndex = 0;
+    hidden.textContent = piece;
+    out.append(hidden);
+  });
+  return out;
+}
+
 /** A card's or an analysis's notes, drawn as markdown in an element of its
  *  own, links opening elsewhere. Here since 2026-11-26 (it lived in
  *  fileViewer.ts, which the card page, study and the analysis notes imported
@@ -146,6 +177,6 @@ export function renderNotes(notes: string): HTMLElement {
   renderMarkdown(notes, { breaks: true }).then(html => {
     wrap.innerHTML = html;
     wrap.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
-  }).catch(() => { wrap.textContent = notes; });
+  }).catch(() => { wrap.replaceChildren(plainNotes(notes)); });
   return wrap;
 }

@@ -11,18 +11,19 @@ import {
 } from '../services/irishTuneInfoService';
 import { findByExternalId, fetchTunesByIds as fetchTunesByIdsTheSession, tuneResultToCard } from '../services/theSessionService';
 import { ensureItiMapping } from '../services/itiMappingService';
-import { skippedClauses, tuneFetchStatus, TuneUnavailableError, type SkippedTune } from '../services/tuneFetchError';
+import { skippedClauses, tuneFetchStatus, TuneUnavailableError, TuneUnreadableError, type SkippedTune } from '../services/tuneFetchError';
 import { HttpError, describeFailure, failureCause } from '../services/networkRequest';
 import type { PlaylistTuneResult } from '../services/irishTuneInfoService';
 import { showModal, closeModal, MODAL_W } from './modal';
 import { t } from '../services/i18nService';
+import { holdUpdateDuring } from '../services/updateRequired';
 import { CheckIcon } from './icons';
 import { InlineStatus, Segmented, Switch } from './ui';
 import { InputRow, SuggestDropdown, SourceEye, ImportProgress, errorLine, successLine } from './importAtoms';
-import { externalSourceLink } from '../utils';
-import { useDebounce, useLatestOnly, useSuggestions } from './lookupHooks';
-import { mutateWithRule } from '../services/attachmentStore';
-import { addCardsToDecks } from '../services/deckService';
+import { externalSourceLink, parseIdList } from '../utils';
+import { useDebounce, useLatestOnly, useStopOnLeave, useSuggestions } from './lookupHooks';
+import { addedCount, fileFetchedCards } from '../services/fetchedCards';
+import { PRESSABLE } from './pressable';
 
 const fetchingMsg  = () => isServerWarm() ? t('irishTuneInfo.status.fetching')  : t('irishTuneInfo.status.wakingServer');
 const searchingMsg = () => isServerWarm() ? t('irishTuneInfo.status.searching') : t('irishTuneInfo.status.wakingServer');
@@ -30,11 +31,6 @@ const searchingMsg = () => isServerWarm() ? t('irishTuneInfo.status.searching') 
 /** Parses a pasted delimited ID list ("1;5;97", "1, 5, 97", "1 5 97") — returns
  *  [] unless there are at least two distinct positive integers, so a lone ID
  *  still falls through to the regular single-tune lookup. */
-function parseIdList(text: string): number[] {
-  if (!/^\d+(?:[;,\s]+\d+)+[;,\s]*$/.test(text)) return [];
-  return [...new Set(text.split(/[;,\s]+/).filter(Boolean).map(Number).filter(n => Number.isFinite(n) && n > 0))];
-}
-
 /** Cards already owned, by IrishTuneInfo tune ID — shared by every batch
  *  path (playlist, pasted ID list) to skip re-fetching and still link the
  *  existing card into the target deck. */
@@ -63,6 +59,7 @@ const causeOf = failureCause;
 const itiFailure = (e: unknown): string => e instanceof TuneUnavailableError
   // Legal unavailability, in TheSession's words (2026-12-06).
   ? t('theSession.id.unavailable')
+  : e instanceof TuneUnreadableError ? t('irishTuneInfo.unreadable')
   : describeFailure(e, message => t('irishTuneInfo.error', { message }));
 
 /** The success line, with whatever could not be done beside it. */
@@ -84,13 +81,14 @@ function audioNotes(tunes: PlaylistTuneResult[]): string[] {
  *  imported, offer to import those specific ones from TheSession instead
  *  (recommended — richer, community-curated data). Best-effort: a sync
  *  failure never blocks the underlying IrishTuneInfo import. */
-async function checkMapping(itiIds: number[], setStatus: (c: ComponentChild) => void): Promise<MappingCheck> {
+async function checkMapping(itiIds: number[], setStatus: (c: ComponentChild) => void, stop?: AbortSignal): Promise<MappingCheck> {
   try {
     // Only ticks during an actual (re)sync of the full collection (the
     // common case — mapping already up to date — resolves via a single
     // page-1 fetch with no progress callback at all).
     const mappingDb = await ensureItiMapping(p => {
-      setStatus(t('irishTuneInfo.status.checkingMappingProgress', { done: p.done, total: p.total }));
+      // Left, the sync itself goes on: it is kept for the next import.
+      if (!stop?.aborted) setStatus(t('irishTuneInfo.status.checkingMappingProgress', { done: p.done, total: p.total }));
     });
     const mapped: { itiId: number; sessionId: number; name: string }[] = [];
     const unmapped: number[] = [];
@@ -134,7 +132,7 @@ function promptUseTheSession(mapped: { name: string }[], totalRequested: number)
  *  fetched for these tunes. Dedupes on `thesession:<id>`, same convention as
  *  buildExistingByTuneId. Does NOT touch the store: callers combine this
  *  with another fetch phase (the remaining IrishTuneInfo import, if any) and
- *  commit everything via commitCards() only once every phase has succeeded
+ *  commit everything via fileFetchedCards() only once every phase has succeeded
  *  — a failure partway through must never leave only half the batch
  *  imported into the library. */
 async function fetchViaTheSession(
@@ -143,7 +141,8 @@ async function fetchViaTheSession(
   /** TheSession id → name, from the IrishTuneInfo mapping the caller already
    *  resolved — lets a failure in this leg be reported by name. */
   names?: Map<number, string>,
-): Promise<{ newCards: Card[]; linkIds: string[]; displayCards: { id: string; name: string }[]; blocked: SkippedTune[] }> {
+  stop?: AbortSignal,
+): Promise<{ newCards: Card[]; ownedIds: string[]; displayCards: { id: string; name: string }[]; blocked: SkippedTune[] }> {
   const existingCardIdBySessionId = new Map<number, string>();
   for (const card of Object.values(appState.value.cards)) {
     if (card.externalId?.startsWith('thesession:')) {
@@ -151,30 +150,18 @@ async function fetchViaTheSession(
       if (!isNaN(id)) existingCardIdBySessionId.set(id, card.id);
     }
   }
-  const { tunes, skippedIds, blocked } = await fetchTunesByIdsTheSession(sessionIds, onProgress, id => existingCardIdBySessionId.has(id), names);
+  const { tunes, skippedIds, blocked } = await fetchTunesByIdsTheSession(sessionIds, onProgress, id => existingCardIdBySessionId.has(id), names, stop);
   const newCards = tunes.map(tune => tuneResultToCard(tune));
   const existingIds = skippedIds.map(id => existingCardIdBySessionId.get(id)!);
   return {
     newCards,
     blocked,
-    linkIds: [...newCards.map(c => c.id), ...existingIds],
+    ownedIds: existingIds,
     displayCards: [
       ...newCards.map(c => ({ id: c.id, name: c.name })),
       ...existingIds.map(id => ({ id, name: appState.value.cards[id]?.name ?? '' })),
     ],
   };
-}
-
-/** Writes a set of newly-built cards plus a set of already-known card ids
- *  into the store and links all of them to the current target deck(s), in
- *  one single mutate() call — the only place either batch path below
- *  actually commits anything, and only once every fetch phase has already
- *  succeeded. */
-function commitCards(newCards: Card[], linkIds: string[], getTargetDeckIds?: () => Set<string> | undefined): Promise<void> {
-  return mutateWithRule(s => {
-    for (const card of newCards) { s.cards[card.id] = card; }
-    addCardsToDecks(s, getTargetDeckIds?.() ?? [], linkIds);
-  });
 }
 
 /** Combines the batch-import summary segments (imported / redirected to
@@ -208,12 +195,13 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
   const [tab, setTab] = useState<'tune' | 'playlist'>('tune');
   const [includeAudio, setIncludeAudio] = useState(false);
   const [status, setStatus] = useState<ComponentChild>('');
+  const leaving = useStopOnLeave();
 
   const setImportedStatus = (cardId: string, cardName: string, notes: string[] = []) => {
     setStatus(withNotes(successLine(
       <>
         {t('irishTuneInfo.status.imported', { name: '\x00' }).split('\x00')[0]}
-        <span class="text-accent cursor-pointer hover:underline" onClick={() => { ctx.navigate({ view: 'card', cardId }); onNavigateToCard?.(); }}>
+        <span class="text-accent cursor-pointer hover:underline" {...PRESSABLE} onClick={() => { ctx.navigate({ view: 'card', cardId }); onNavigateToCard?.(); }}>
           {cardName}
         </span>
         {t('irishTuneInfo.status.imported', { name: '\x00' }).split('\x00')[1]}
@@ -222,10 +210,15 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
   };
 
   // ── Shared: import a single tune ──────────────────────────────────────────
+  // Fetch (the audio too), THEN ask where it goes, THEN write: see its twin in
+  // theSessionImport.tsx. This path never asked: the tune went to the decks of
+  // the dialog's previous answer, or to none (2026-12-28).
   const importTune = async (tuneId: number, onSuccess: () => void, setBusy: (b: boolean) => void) => {
     setBusy(true);
     setStatus(t('irishTuneInfo.status.checkingMapping'));
-    const { mapped, unchecked } = await checkMapping([tuneId], setStatus);
+    const stop = leaving.signal();
+    const { mapped, unchecked } = await checkMapping([tuneId], setStatus, stop);
+    if (stop.aborted) return;
     const notes = unchecked ? [unchecked] : [];
     if (mapped.length > 0) {
       const choice = await promptUseTheSession(mapped, 1);
@@ -237,7 +230,8 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
       if (choice === 'thesession') {
         setStatus(fetchingMsg());
         try {
-          const { newCards, linkIds, displayCards, blocked } = await fetchViaTheSession([mapped[0]!.sessionId], () => {});
+          const { newCards, ownedIds, displayCards, blocked } = await fetchViaTheSession([mapped[0]!.sessionId], () => {}, undefined, stop);
+          if (stop.aborted) return;
           if (blocked.length > 0) {
             // TheSession won't serve this one, but the IrishTuneInfo copy is
             // still there — send the user back to it rather than dead-ending
@@ -253,13 +247,14 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
           // Everything is fetched by this point, so the deck question comes
           // last and a dismissal writes nothing.
           withDeckChoice(() => { void (async () => {
-            await commitCards(newCards, linkIds, getTargetDeckIds);
+            const ids = await fileFetchedCards(newCards, getTargetDeckIds?.() ?? [], ownedIds);
             const card = displayCards[0]!;
-            setImportedStatus(card.id, card.name);
+            setImportedStatus(ids.get(card.id) ?? card.id, card.name);
             onSuccess();
             setBusy(false);
-          })(); }, () => { setStatus(''); setBusy(false); });
+          })().catch(e => { setStatus(errorLine(itiFailure(e))); setBusy(false); }); }, () => { setStatus(''); setBusy(false); });
         } catch (e) {
+          if (stop.aborted) return;
           setStatus(errorLine(itiFailure(e)));
           setBusy(false);
         }
@@ -270,26 +265,27 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
     setStatus(fetchingMsg());
     try {
       const tune = await fetchTuneById(tuneId);
-      const existing = findByExternalId(`irishtuneinfo:${tune.id}`, appState.value.cards);
-      if (existing) {
-        await mutateWithRule(s => { addCardsToDecks(s, getTargetDeckIds?.() ?? [], [existing.id]); });
-        setStatus(t('irishTuneInfo.status.alreadyInLibrary', { name: tune.name }));
-        setBusy(false);
-      } else {
-        let audioFile = null;
-        if (includeAudio && tune.featuredAudioUrl) {
-          try { audioFile = await fetchAudioFile(tune.featuredAudioUrl, `${tune.name}.mp3`); }
-          catch (e) { notes.push(t('irishTuneInfo.audioFailed', { cause: causeOf(e) })); }
-        }
-        const card = tuneToCard(tune, audioFile);
-        await mutateWithRule(s => {
-          s.cards[card.id] = card;
-          addCardsToDecks(s, getTargetDeckIds?.() ?? [], [card.id]);
-        });
-        setImportedStatus(card.id, card.name, notes);
-        onSuccess();
+      // One already here is only filed: its audio would go nowhere.
+      const known = findByExternalId(`irishtuneinfo:${tune.id}`, appState.value.cards);
+      let audioFile = null;
+      if (!known && includeAudio && tune.featuredAudioUrl && !stop.aborted) {
+        try { audioFile = await fetchAudioFile(tune.featuredAudioUrl, `${tune.name}.mp3`); }
+        catch (e) { notes.push(t('irishTuneInfo.audioFailed', { cause: causeOf(e) })); }
       }
+      if (stop.aborted) return;
+      withDeckChoice(() => { void (async () => {
+        const card = tuneToCard(tune, audioFile);
+        const ids = await fileFetchedCards([card], getTargetDeckIds?.() ?? []);
+        if (addedCount([card], ids) === 0) {
+          setStatus(t('irishTuneInfo.status.alreadyInLibrary', { name: tune.name }));
+          setBusy(false);
+        } else {
+          setImportedStatus(card.id, card.name, notes);
+          onSuccess();
+        }
+      })().catch(e => { setStatus(errorLine(itiFailure(e))); setBusy(false); }); }, () => { setStatus(''); setBusy(false); });
     } catch (e) {
+      if (stop.aborted) return;
       setStatus(errorLine(itiFailure(e)));
       setBusy(false);
     }
@@ -303,7 +299,9 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
     onDone: () => void,
   ): Promise<void> => {
     setStatus(t('irishTuneInfo.status.checkingMapping'));
-    const { mapped, unmapped, unchecked } = await checkMapping(ids, setStatus);
+    const stop = leaving.signal();
+    const { mapped, unmapped, unchecked } = await checkMapping(ids, setStatus, stop);
+    if (stop.aborted) return;
     let useRedirect = false;
     if (mapped.length > 0) {
       const choice = await promptUseTheSession(mapped, ids.length);
@@ -333,7 +331,7 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
       // batch imported.
       let sessionFetch: Awaited<ReturnType<typeof fetchViaTheSession>> | null = null;
       if (useRedirect) {
-        sessionFetch = await fetchViaTheSession(mapped.map(m => m.sessionId), onCombinedProgress, new Map(mapped.map(m => [m.sessionId, m.name])));
+        sessionFetch = await fetchViaTheSession(mapped.map(m => m.sessionId), onCombinedProgress, new Map(mapped.map(m => [m.sessionId, m.name])), stop);
         doneSoFar = mapped.length;
       }
 
@@ -343,7 +341,7 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
       let existingCardIdByTuneId: Map<number, string> | null = null;
       if (remainingIds.length > 0) {
         existingCardIdByTuneId = buildExistingByTuneId();
-        const { tunes, skippedIds, blocked } = await fetchTunesByIds(remainingIds, onCombinedProgress, id => existingCardIdByTuneId!.has(id), includeAudio);
+        const { tunes, skippedIds, blocked } = await fetchTunesByIds(remainingIds, onCombinedProgress, id => existingCardIdByTuneId!.has(id), includeAudio, undefined, stop);
         itiNewCards = tunes.map(({ tune, audioFile }) => tuneToCard(tune, audioFile));
         itiSkippedIds = skippedIds;
         itiBlocked = blocked;
@@ -351,23 +349,24 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
       }
 
       const allNewCards = [...(sessionFetch?.newCards ?? []), ...itiNewCards];
-      const linkIds = [
-        ...(sessionFetch?.linkIds ?? []),
-        ...itiNewCards.map(c => c.id),
+      const ownedIds = [
+        ...(sessionFetch?.ownedIds ?? []),
         ...itiSkippedIds.map(id => existingCardIdByTuneId!.get(id)!),
       ];
-      if (allNewCards.length === 0 && linkIds.length === 0) {
+      if (stop.aborted) return;
+      if (allNewCards.length === 0 && ownedIds.length === 0) {
         setStatus(<InlineStatus tone="warn">{buildBatchSummary(0, 0, sessionFetch?.displayCards.length ?? 0, [...(sessionFetch?.blocked ?? []), ...itiBlocked])}</InlineStatus>);
         onDone();
         return;
       }
       withDeckChoice(() => { void (async () => {
-        await commitCards(allNewCards, linkIds, getTargetDeckIds);
+        const itiAdded = addedCount(itiNewCards, await fileFetchedCards(allNewCards, getTargetDeckIds?.() ?? [], ownedIds));
         const redirectedCount = sessionFetch?.displayCards.length ?? 0;
-        setStatus(withNotes(successLine(buildBatchSummary(itiNewCards.length, itiSkippedIds.length, redirectedCount, [...(sessionFetch?.blocked ?? []), ...itiBlocked])), notes));
+        setStatus(withNotes(successLine(buildBatchSummary(itiAdded, itiSkippedIds.length + itiNewCards.length - itiAdded, redirectedCount, [...(sessionFetch?.blocked ?? []), ...itiBlocked])), notes));
         onDone();
-      })(); }, () => { setStatus(''); onDone(); });
+      })().catch(e => { setStatus(errorLine(itiFailure(e))); onDone(); }); }, () => { setStatus(''); onDone(); });
     } catch (e) {
+      if (stop.aborted) return;
       setStatus(errorLine(tuneFetchStatus(e, 'irishTuneInfo.error')));
       onDone();
     }
@@ -384,7 +383,8 @@ export function IrishTuneInfoBody({ ctx, getTargetDeckIds, onNavigateToCard, wit
 
       <Segmented
         value={tab}
-        onChange={setTab}
+        // As TheSession's: what runs here, above its tab, stops with it.
+        onChange={next => { if (next === tab) return; leaving.stop(); setTab(next); setStatus(''); }}
         options={[
           { value: 'tune', label: t('irishTuneInfo.tabTune') },
           { value: 'playlist', label: t('irishTuneInfo.tabPlaylist') },
@@ -456,9 +456,9 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
       setBusy(true);
       setBatchBusy(true);
       setProgress(0);
-      void importIds(ids, (loaded, total) => { setProgress(Math.round((loaded / total) * 100)); setStatus(t('irishTuneInfo.status.fetchingTunes', { loaded, total })); }, () => {
+      void holdUpdateDuring(() => importIds(ids, (loaded, total) => { setProgress(Math.round((loaded / total) * 100)); setStatus(t('irishTuneInfo.status.fetchingTunes', { loaded, total })); }, () => {
         setBusy(false); setBatchBusy(false); setProgress(null); setValue(''); clearResult();
-      });
+      }));
       return;
     }
     if (pendingId === null) return;
@@ -497,12 +497,14 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
     } else if (trimmed.length >= 2) {
       debounce.schedule(async () => {
         setStatus(searchingMsg());
+        const fresh = latest.begin();
         try {
           const tunes = await searchTunes(trimmed);
+          if (!fresh()) return;
           const sorted = sortByRelevance(tunes, trimmed);
           suggestions.show(sorted);
           setStatus(sorted.length ? '' : t('irishTuneInfo.noResults'));
-        } catch (e) { setStatus(errorLine(itiFailure(e))); }
+        } catch (e) { if (fresh()) setStatus(errorLine(itiFailure(e))); }
       }, 300);
     }
   };
@@ -513,6 +515,8 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
   useEffect(() => { if (initialQuery) onInputChange(initialQuery); }, []);
 
   const pick = (tune: TuneSearchResult) => {
+    // As theSessionImport.tsx's: a search still under way has nothing to add.
+    latest.cancel();
     setValue(tune.name);
     suggestions.close();
     setPendingId(tune.id); setPendingIds(null);
@@ -589,6 +593,7 @@ function PlaylistTab({ includeAudio, getTargetDeckIds, withDeckChoice, setStatus
   setStatus: (c: ComponentChild) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const leaving = useStopOnLeave();
   const [value, setValue] = useState('');
   const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
@@ -628,7 +633,7 @@ function PlaylistTab({ includeAudio, getTargetDeckIds, withDeckChoice, setStatus
       // Checked here (not just shown) so doImportAll never needs a second
       // username→ids round trip — the TheSession-redirect prompt itself
       // only appears once the user actually clicks Import, not here.
-      const { mapped, unmapped, unchecked } = await checkMapping(playlist.tunes.map(pt => pt.id), setStatus);
+      const { mapped, unmapped, unchecked } = await checkMapping(playlist.tunes.map(pt => pt.id), setStatus, leaving.signal());
       if (!fresh()) return;
       // Found the user — the button itself also checks the count (an empty
       // playlist stays disabled).
@@ -649,6 +654,7 @@ function PlaylistTab({ includeAudio, getTargetDeckIds, withDeckChoice, setStatus
 
   const doImportAll = async () => {
     if (pending === null) return;
+    const stop = leaving.signal();
     setBusy(true);
     setProgress(0);
 
@@ -688,7 +694,7 @@ function PlaylistTab({ includeAudio, getTargetDeckIds, withDeckChoice, setStatus
       // only half the batch imported.
       let sessionFetch: Awaited<ReturnType<typeof fetchViaTheSession>> | null = null;
       if (useRedirect) {
-        sessionFetch = await fetchViaTheSession(pendingMapped.map(m => m.sessionId), onCombinedProgress, new Map(pendingMapped.map(m => [m.sessionId, m.name])));
+        sessionFetch = await fetchViaTheSession(pendingMapped.map(m => m.sessionId), onCombinedProgress, new Map(pendingMapped.map(m => [m.sessionId, m.name])), stop);
         doneSoFar = pendingMapped.length;
       }
 
@@ -698,7 +704,7 @@ function PlaylistTab({ includeAudio, getTargetDeckIds, withDeckChoice, setStatus
       let existingCardIdByTuneId: Map<number, string> | null = null;
       if (ids.length > 0) {
         existingCardIdByTuneId = buildExistingByTuneId();
-        const { tunes, skippedIds, blocked } = await fetchTunesByIds(ids, onCombinedProgress, id => existingCardIdByTuneId!.has(id), includeAudio, pending.names);
+        const { tunes, skippedIds, blocked } = await fetchTunesByIds(ids, onCombinedProgress, id => existingCardIdByTuneId!.has(id), includeAudio, pending.names, stop);
         itiNewCards = tunes.map(({ tune, audioFile }) => tuneToCard(tune, audioFile));
         itiSkippedIds = skippedIds;
         itiBlocked = blocked;
@@ -706,25 +712,26 @@ function PlaylistTab({ includeAudio, getTargetDeckIds, withDeckChoice, setStatus
       }
 
       const allNewCards = [...(sessionFetch?.newCards ?? []), ...itiNewCards];
-      const linkIds = [
-        ...(sessionFetch?.linkIds ?? []),
-        ...itiNewCards.map(c => c.id),
+      const ownedIds = [
+        ...(sessionFetch?.ownedIds ?? []),
         ...itiSkippedIds.map(id => existingCardIdByTuneId!.get(id)!),
       ];
-      if (allNewCards.length === 0 && linkIds.length === 0) {
+      if (stop.aborted) return;
+      if (allNewCards.length === 0 && ownedIds.length === 0) {
         setProgress(100);
         setStatus(<InlineStatus tone="warn">{buildBatchSummary(0, 0, sessionFetch?.displayCards.length ?? 0, [...(sessionFetch?.blocked ?? []), ...itiBlocked])}</InlineStatus>);
         setBusy(false);
         return;
       }
       withDeckChoice(() => { void (async () => {
-        await commitCards(allNewCards, linkIds, getTargetDeckIds);
+        const itiAdded = addedCount(itiNewCards, await fileFetchedCards(allNewCards, getTargetDeckIds?.() ?? [], ownedIds));
         setProgress(100);
         const redirectedCount = sessionFetch?.displayCards.length ?? 0;
-        setStatus(withNotes(successLine(buildBatchSummary(itiNewCards.length, itiSkippedIds.length, redirectedCount, [...(sessionFetch?.blocked ?? []), ...itiBlocked])), notes));
+        setStatus(withNotes(successLine(buildBatchSummary(itiAdded, itiSkippedIds.length + itiNewCards.length - itiAdded, redirectedCount, [...(sessionFetch?.blocked ?? []), ...itiBlocked])), notes));
         setBusy(false);
-      })(); }, () => { setStatus(''); setProgress(null); setBusy(false); });
+      })().catch(e => { setStatus(errorLine(itiFailure(e))); setProgress(null); setBusy(false); }); }, () => { setStatus(''); setProgress(null); setBusy(false); });
     } catch (e) {
+      if (stop.aborted) return;
       setStatus(errorLine(tuneFetchStatus(e, 'irishTuneInfo.error')));
       setBusy(false);
     }
@@ -750,12 +757,12 @@ function PlaylistTab({ includeAudio, getTargetDeckIds, withDeckChoice, setStatus
           info={info}
           disabled={busy}
           onInput={onInputChange}
-          onKeyDown={(e) => { if (e.key === 'Enter' && pending !== null) void doImportAll(); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && pending !== null) void holdUpdateDuring(doImportAll); }}
         />
         <button
           class="btn-primary text-xs shrink-0"
           disabled={busy || pending === null || pending.count === 0}
-          onClick={() => void doImportAll()}
+          onClick={() => void holdUpdateDuring(doImportAll)}
         >
           {t('irishTuneInfo.playlist.importAll')}
         </button>

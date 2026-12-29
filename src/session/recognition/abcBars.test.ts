@@ -74,6 +74,8 @@ describe('readTune: the notes and rests, as the score viewer counts them', () =>
     expect(readTune(tune('D2FA dAFA|\nw: la la la la'))).toBeNull();
     expect(readTune(tune('D2FA dAFA|[M:6/8] DFA dAF|'))).toBeNull();
     expect(readTune(tune('D2FA dAFA|\nP:B\nd8|'))).toBeNull();
+    // a second tune: its notes would join the first one's
+    expect(readTune(tune('D2FA dAFA|]\n\nX:2\nT:Two\nK:G\nGABc dedB|]'))).toBeNull();
   });
 
   it('reads the pitches the bar\'s accidentals and the key give', () => {
@@ -131,6 +133,32 @@ describe('writeTune: the bars laid out again', () => {
     for (const s of ['"D"d2', '{e}dB', '~A2', '!trill!d', '[DF]', ':|', '[1', '[2', '|:']) expect(out).toContain(s);
     expect(scoreOf(readTune(out)!)).toEqual(scoreOf(t));
     expect(engraved(out).warnings).toEqual([]);
+  });
+
+  it('keeps what is written after the last note, and before a bar line, where it was', () => {
+    const again = (body: string) => { const t = readTune(tune(body))!; return music(writeTune(t, every(t, 0))); };
+    expect(again('DEFG ABcd|dcBA GFE2 !fine!|]')).toBe('DEFG ABcd| dcBA GF E2!fine!|]');
+    expect(again('DEFG ABcd|dcBA GFE2 "^D.C."|]')).toBe('DEFG ABcd| dcBA GF E2"^D.C."|]');
+    expect(again('DEFG ABcd|dcBA GFE2|] [K:G]')).toBe('DEFG ABcd| dcBA GF E2|] [K:G]');
+    // in the middle: the end of the first part, not the start of the second
+    expect(again('DEFG ABcd !fine!:|dcBA GFE2|]')).toBe('DEFG ABcd!fine!:| dcBA GF E2|]');
+    // and one written after the bar line is still the next note's
+    expect(again('DEFG ABcd:|!segno!dcBA GF E2|]')).toBe('DEFG ABcd:| !segno!dcBA GF E2|]');
+  });
+
+  it('reads back the lines it writes: one that starts with a note and a repeat is music, not a field', () => {
+    const t = readTune(tune('|:DEFG ABcd|dcBA GFED|DEFG ABcd|dcBA GF E2-|E:|g3 ed3|dcBA GFE2|]'))!;
+    const once = writeTune(t, [0, 8, 16, 24, 32, 33, 41]);
+    expect(once).toMatch(/^E:\|/m);
+    const twice = readTune(once)!;
+    expect(twice.symbols.length).toBe(t.symbols.length);
+    expect(scoreOf(twice)).toEqual(scoreOf(t));
+  });
+
+  it('keeps the accidental of a note tied over a bar line, on that note alone', () => {
+    const t = readTune(tune('DEFG AB^G2-|G2GA GFE2|]'))!;
+    expect(t.symbols.slice(6, 9).map(s => s.pitch)).toEqual([68, 68, 67]);
+    expect(music(writeTune(t, every(t, 0)))).toBe('DEFG AB ^G2-| ^G2 =GA GF E2|]');
   });
 
   it('a 6/8 tune: its beams on the dotted crotchets, a pickup counted back from the first bar', () => {

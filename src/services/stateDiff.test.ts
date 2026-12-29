@@ -98,6 +98,24 @@ describe('diffStates', () => {
     expect(diffStates(local, drive).oneSided).toBe('local');
   });
 
+  it('refuses it when a field outside the categories differs: nothing tells which side it is newer on', () => {
+    for (const field of ['extensions', 'dateFormat']) {
+      const local = base(), drive = clone(local);
+      local.cards['c2'] = { ...local.cards['c1']!, id: 'c2', name: 'Morrison' };
+      (drive as unknown as Record<string, unknown>)[field] = field === 'extensions' ? { irish: true } : 'iso';
+      expect(diffStates(local, drive).oneSided).toBeNull();
+    }
+  });
+
+  it('and when a module differs outside the entries counted', () => {
+    const local = base(), drive = clone(local);
+    local.modules = { 'tune-analyser': { sessions: { s1: { name: 'a' }, s2: { name: 'b' } }, folders: {} } };
+    drive.modules = { 'tune-analyser': { sessions: { s1: { name: 'a' } }, folders: { f1: { name: 'Pub' } } } };
+    const d = diffStates(local, drive);
+    expect(d.modules[0]!.elsewhere).toBe(true);
+    expect(d.oneSided).toBeNull();
+  });
+
   it('refuses the one-sided reading when both sides added something', () => {
     const local = base(), drive = clone(local);
     local.cards['c2'] = { ...local.cards['c1']!, id: 'c2', name: 'Morrison' };
@@ -127,7 +145,7 @@ describe('diffStates', () => {
     local.modules = { 'tune-analyser': { sessions: { s1: { name: 'a' }, s2: { name: 'b' } } } };
     drive.modules = { 'tune-analyser': { sessions: { s1: { name: 'a' } } } };
     expect(diffStates(local, drive).modules).toEqual([
-      { key: 'tune-analyser', onlyLocal: 1, onlyDrive: 0, changed: 0 },
+      { key: 'tune-analyser', onlyLocal: 1, onlyDrive: 0, changed: 0, elsewhere: false },
     ]);
   });
 

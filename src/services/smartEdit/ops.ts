@@ -82,9 +82,11 @@ type Op = Raw & { op: string };
 export const OPS_FORMAT = 'cadence-smart-ops-1';
 
 /** The operations in what was pasted: a fenced ```json block if there is one
- *  (an AI often talks around it), else the outermost braces. */
+ *  (an AI often talks around it), else the outermost braces. The block ends at
+ *  a fence opening a line only: one inside a note is on a line of the JSON,
+ *  whose own line ends are written \n (2026-12-29). */
 export function parseAnswer(text: string): { ops: Op[] } | { error: OpError } {
-  const fenced = /```(?:json)?\s*\n([\s\S]*?)```/i.exec(text);
+  const fenced = /```(?:json)?\s*\n([\s\S]*?)\n[ \t]*```/i.exec(text);
   let body = fenced ? fenced[1]! : text;
   if (!fenced) {
     const a = body.indexOf('{');
@@ -244,6 +246,12 @@ function positive(v: unknown, field: string): number {
   return v;
 }
 
+/** A card's importance in one deck, where 0 has a meaning: left out of the
+ *  sessions of that deck — as the deck's page takes it. */
+function deckImportance(v: unknown): number {
+  return v === 0 ? 0 : positive(v, 'importance');
+}
+
 function list(op: Op, field: string): unknown[] {
   if (!Array.isArray(op[field])) throw new Fail(op[field] === undefined ? 'missingField' : 'badField', { field });
   return op[field] as unknown[];
@@ -401,7 +409,7 @@ class Runner {
       if (!item || typeof item !== 'object') throw new Fail('badField', { field: 'cards' });
       const entry = item as Raw;
       const cardId = this.resolve('card', entry['cardId'], 'cardId');
-      const importance = entry['importance'] === undefined ? undefined : positive(entry['importance'], 'importance');
+      const importance = entry['importance'] === undefined ? undefined : deckImportance(entry['importance']);
       const existing = deck.entries.find(e => e.cardId === cardId);
       if (existing) { if (importance !== undefined) existing.importance = importance; }
       else deck.entries.push(importance === undefined ? { cardId } : { cardId, importance });
@@ -600,7 +608,15 @@ class Runner {
   updateCard(op: Op): void {
     const card = this.card(op['id']);
     const fields: string[] = [];
-    if (op['name'] !== undefined) { card.name = name(op); fields.push('name'); }
+    if (op['name'] !== undefined) {
+      const given = name(op);
+      // Named by hand: a set stops following its tunes, as on the card's page
+      // — or its automatic name would come back over this one. Unless the
+      // operation asks for that name itself (computedName, in `common`).
+      if (given !== card.name) delete card.computedName;
+      card.name = given;
+      fields.push('name');
+    }
     // Removals first: their indices are the data's, which `notes` (the first
     // note, withFirstNote) may shift by adding or removing a note at the head.
     if (op['removeAttachments'] !== undefined) {

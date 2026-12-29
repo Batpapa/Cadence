@@ -116,6 +116,8 @@ export function DetectionSeekBar({ sessionId, start, end, now, seek, getAudio }:
       }
       lastX = x;
       if (elapsedRef.current) elapsedRef.current.textContent = fmtTime(t - start);
+      bar.setAttribute('aria-valuenow', String(Math.round(t - start)));
+      bar.setAttribute('aria-valuetext', fmtTime(t - start));
       const g = canvas.getContext('2d');
       if (!g) return;
       const css = getComputedStyle(canvas);
@@ -186,6 +188,7 @@ export function DetectionSeekBar({ sessionId, start, end, now, seek, getAudio }:
         tabIndex={0}
         aria-label={t('sessions.seekBar')}
         aria-valuemin={0}
+        aria-valuenow={0}
         aria-valuemax={Math.round(span)}
         class="relative flex-1 min-w-0 h-8 cursor-pointer touch-none rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
         onPointerDown={onDown}

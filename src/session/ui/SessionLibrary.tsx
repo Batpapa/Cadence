@@ -11,15 +11,15 @@ import { replaceRoute, replaceRouteNow, routeSignal, navEntry } from '../../stor
 import { mayHoldAudio } from '../../services/audioSniff';
 import { hasLibrary } from '../../services/pageMode';
 import type { AppContext } from '../../types';
+import { alertModal } from '../../components/modal';
 
 // ── Screen: the analyses ─────────────────────────────────────────────────────
 // Past sessions + entry points into a new live recording / file import. Pure
 // presentational component: every action (start live, import a file, import
 // a shared session, open a past one) is a callback prop, wired up by
-// sessions.tsx from sessionModule.ts's orchestration functions. No
-// sessionModule.ts import here, on purpose: keeps this a leaf presentational
-// component (also avoids a circular import — sessionModule.ts doesn't need
-// to know about this component at all any more).
+// sessions.tsx from sessionModule.tsx's orchestration functions. No
+// sessionModule.tsx import here, on purpose: it keeps this a leaf, and avoids
+// a circular import.
 //
 // The detections were this screen's second tab until 2026-11-20; they are a
 // page of their own now (DetectionsLibrary), reached by the button beside the
@@ -141,8 +141,15 @@ export function SessionLibrary({ ctx, onStartLive, onImportFile, onImportLink, o
         if (!isFileDrag(e)) return;
         e.preventDefault();
         setDragOver(false);
-        const file = e.dataTransfer?.files[0];
-        if (file && mayHoldAudio(file.type)) onImportFile(file, destinationFolder);
+        const files = Array.from(e.dataTransfer?.files ?? []);
+        const file = files.find(f => mayHoldAudio(f.type));
+        if (!file) {
+          if (files.length > 0) alertModal(t('sessions.import'), t('sessions.drop.notAudio'));
+          return;
+        }
+        // One analysis at a time: the others are said to be left out.
+        if (files.length > 1) alertModal(t('sessions.import'), t('sessions.drop.onlyOne', { name: file.name }));
+        onImportFile(file, destinationFolder);
       }}
     >
       {/* The three ways in, one block for the walkthrough to light. */}

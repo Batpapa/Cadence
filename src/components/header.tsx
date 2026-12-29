@@ -2,7 +2,7 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
 import { signal } from '@preact/signals';
 import type { ComponentChildren, RefObject } from 'preact';
-import type { AppContext } from '../types';
+import type { AppContext, Route } from '../types';
 import { showCommandPalette } from './commandPalette';
 import { showHelpModal } from './help';
 import { anyScenarioPending } from '../walkthrough/scenarios';
@@ -13,10 +13,11 @@ import { registerOverlay } from './overlayStack';
 import { installAction, installSeenKey, openPlayStore } from './installOffer';
 import { t } from '../services/i18nService';
 import { updateReady, applyUpdate, storeUpdateAvailable } from '../services/updateService';
+import { saveThenLeave } from './leaveSafely';
 import { saveFailure } from '../services/saveHealth';
 import { showSaveFailureModal } from './saveFailureModal';
 import { getZoom } from '../services/zoomService';
-import { sessionRecordingSignal } from '../session/ui/sessionStore';
+import { sessionRecordingSignal } from '../session/sessionStore';
 import { softKeyboardOpen } from '../services/softKeyboard';
 import { navLabels } from '../services/userService';
 import {
@@ -200,10 +201,12 @@ function HeaderMenu({ anchor, align, tour, onClose, children }: {
     const rect = anchor.current?.getBoundingClientRect();
     if (!rect) return {};
     const factor = getZoom() / 100;
-    const top = `${(rect.bottom + 4) / factor}px`;
+    const from = (rect.bottom + 4) / factor;
+    const top = `${from}px`;
+    const maxHeight = `${window.innerHeight / factor - from - 8}px`;
     return align === 'center'
-      ? { top, left: `${(rect.left + rect.width / 2) / factor}px` }
-      : { top, right: `${(window.innerWidth - rect.right) / factor}px` };
+      ? { top, maxHeight, left: `${(rect.left + rect.width / 2) / factor}px` }
+      : { top, maxHeight, right: `${(window.innerWidth - rect.right) / factor}px` };
   });
 
   useEffect(() => registerOverlay(onClose), []);
@@ -223,7 +226,7 @@ function HeaderMenu({ anchor, align, tour, onClose, children }: {
       ref={ref}
       role="menu"
       data-tour={tour}
-      class={`fixed z-30 menu-surface overflow-hidden
+      class={`fixed z-30 menu-surface overflow-y-auto
         ${align === 'center' ? '-translate-x-1/2' : ''}`}
       style={pos}
     >
@@ -433,10 +436,16 @@ function AlertBtn({ compact, icon }: { compact: boolean; icon: number }) {
 
 // ── Header ───────────────────────────────────────────────────────────────────
 
-export function AppHeader({ ctx, sidebarCollapsed, onToggleSidebar, isPortraitPhone }: {
+/** The pages under Modules, for the two bars' button to stay lit on them. */
+const isModuleRoute = (route: Route): boolean =>
+  route.view === 'modules' || route.view === 'sessions' || route.view === 'transcriptions' || route.view === 'trending';
+
+export function AppHeader({ ctx, sidebarCollapsed, onToggleSidebar, onStay, isPortraitPhone }: {
   ctx: AppContext;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
+  /** A destination pressed while already there. */
+  onStay: () => void;
   isPortraitPhone: boolean;
 }) {
   const { route, user, canGoBack, canGoForward } = ctx;
@@ -479,7 +488,7 @@ export function AppHeader({ ctx, sidebarCollapsed, onToggleSidebar, isPortraitPh
 
   const homeActive    = route.view === 'folder' && route.folderId === null;
   const libActive     = route.view === 'library';
-  const modulesActive = route.view === 'modules' || route.view === 'sessions' || route.view === 'transcriptions';
+  const modulesActive = isModuleRoute(route);
 
   const search = () => showCommandPalette(() => ctx);
   const help   = () => showHelpModal(ctx);
@@ -511,7 +520,7 @@ export function AppHeader({ ctx, sidebarCollapsed, onToggleSidebar, isPortraitPh
             <HeaderBtn title={t('sidebar.home')} active={homeActive} tour="nav-home" onClick={() => ctx.navigate({ view: 'folder', folderId: null })}>
               <HomeIcon size={icon} />
             </HeaderBtn>
-            <HeaderBtn title={t('sidebar.library')} active={libActive} tour="nav-library" onClick={() => ctx.navigate({ view: 'library' })}>
+            <HeaderBtn title={t('sidebar.library')} active={libActive} tour="nav-library" onClick={() => (libActive ? onStay() : ctx.navigate({ view: 'library' }))}>
               <LibraryIcon size={icon} />
             </HeaderBtn>
             <HeaderBtn title={t('sidebar.modules')} active={modulesActive} tour="nav-modules" onClick={() => ctx.navigate({ view: 'modules' })}>
@@ -669,7 +678,7 @@ export function AppHeader({ ctx, sidebarCollapsed, onToggleSidebar, isPortraitPh
                 accent
                 dot
                 label={t('update.button')}
-                onClick={fromMenu(applyUpdate)}
+                onClick={fromMenu(() => { void saveThenLeave(t('saveFailure.leave.update'), applyUpdate); })}
               />
             )}
             {storeUpdate && (
@@ -772,11 +781,11 @@ function BottomNavBtn({ title, label, labelled, active, disabled, tour, onClick,
   );
 }
 
-export function BottomNav({ ctx }: { ctx: AppContext }) {
+export function BottomNav({ ctx, onStay }: { ctx: AppContext; onStay: () => void }) {
   const { route, canGoBack, canGoForward } = ctx;
   const homeActive    = route.view === 'folder' && route.folderId === null;
   const libActive     = route.view === 'library';
-  const modulesActive = route.view === 'modules' || route.view === 'sessions' || route.view === 'transcriptions';
+  const modulesActive = isModuleRoute(route);
   const pinned        = pinnedModule();
   const labelled      = navLabels(ctx.user);
   const icon          = labelled ? 20 : 24;
@@ -795,7 +804,7 @@ export function BottomNav({ ctx }: { ctx: AppContext }) {
       <BottomNavBtn title={t('sidebar.home')} label={t('bottomNav.home')} labelled={labelled} active={homeActive} tour="nav-home" onClick={() => ctx.navigate({ view: 'folder', folderId: null })}>
         <HomeIcon size={icon} />
       </BottomNavBtn>
-      <BottomNavBtn title={t('sidebar.library')} label={t('bottomNav.library')} labelled={labelled} active={libActive} tour="nav-library" onClick={() => ctx.navigate({ view: 'library' })}>
+      <BottomNavBtn title={t('sidebar.library')} label={t('bottomNav.library')} labelled={labelled} active={libActive} tour="nav-library" onClick={() => (libActive ? onStay() : ctx.navigate({ view: 'library' }))}>
         <LibraryIcon size={icon} />
       </BottomNavBtn>
       <BottomNavBtn title={t('sidebar.modules')} label={t('bottomNav.modules')} labelled={labelled} active={modulesActive} tour="nav-modules" onClick={() => ctx.navigate({ view: 'modules' })}>

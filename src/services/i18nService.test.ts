@@ -76,3 +76,13 @@ describe('lastShownLanguage', () => {
     expect(lastShownLanguage()).toBeNull();
   });
 });
+
+describe('t', () => {
+  it('writes a name as it is, whatever signs it holds', () => {
+    setLanguage('en');
+    for (const name of ['A $$ B', 'A $& B', "A $' B", 'Cost $5']) {
+      expect(t('common.badFile.kind', { expected: name })).toBe(t('common.badFile.kind', { expected: '@' }).replace('@', () => name));
+      expect(t('common.badFile.kind', { expected: name })).toContain(name);
+    }
+  });
+});

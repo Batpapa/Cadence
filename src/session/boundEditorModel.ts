@@ -1,6 +1,6 @@
-import type { Detection } from '../model';
-import type { PassMark } from '../boundSuggest';
-import { titleOrUnnamed } from '../unnamedTune';
+import type { Detection } from './model';
+import type { PassMark } from './boundSuggest';
+import { titleOrUnnamed } from './unnamedTune';
 
 // ── The arithmetic behind the bound editor ───────────────────────────────────
 // Pure, and in its own file for the same reason timelineModel.ts is: these

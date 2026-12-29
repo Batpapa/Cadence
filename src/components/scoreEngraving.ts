@@ -1,5 +1,5 @@
 // ── How a score is engraved on screen ─────────────────────────────────────────
-// The score viewer's drawing (fileViewer.ts, where the measurements behind it
+// The score viewer's drawing (abcViewer.ts, where the measurements behind it
 // are told) and the score that follows a recording (syncedScore.tsx) draw the
 // same way: one set of options, one crop to the ink (the user, 2026-10-30:
 // the followed score lost its last line where the viewer's never did).
@@ -9,9 +9,9 @@
 export const MIN_ENGRAVE_WIDTH = 180;
 
 /** How far the box has to change width before the score is re-engraved.
- *  Re-engraving rebuilds the audio buffer (see redrawPreservingPlayback), so
- *  this is deliberately coarser than the incipit's: wide enough to swallow a
- *  scrollbar appearing, which is the one width change a redraw causes itself. */
+ *  Coarser than the incipit's: a whole set is drawn again, and wide enough to
+ *  swallow a scrollbar appearing, which is the one width change a redraw
+ *  causes itself. */
 export const ENGRAVE_HYSTERESIS = 24;
 
 /** The width abcjs is asked to engrave to: the box's own, less its

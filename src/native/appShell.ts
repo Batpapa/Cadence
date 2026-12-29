@@ -1,8 +1,10 @@
 import { effect } from '@preact/signals';
+import { t } from '../services/i18nService';
 import { App } from '@capacitor/app';
 import { anyOverlayOpen, closeTopOverlay, onOverlaysChanged } from '../components/overlayStack';
+import { saveThenLeave } from '../components/leaveSafely';
 import { canGoBack, routeSignal } from '../store';
-import { sessionRecordingSignal } from '../session/ui/sessionStore';
+import { sessionRecordingSignal } from '../session/sessionStore';
 import { PullToRefresh } from './pullToRefresh';
 import { touchDragActive } from '../components/touchDrag';
 
@@ -90,5 +92,5 @@ function initPullToRefresh(): void {
   onOverlaysChanged(update);
   effect(() => { void sessionRecordingSignal.value; void routeSignal.value; void touchDragActive.value; update(); });
   // Checked again on arrival: the state may have changed during the pull.
-  void PullToRefresh.addListener('refresh', () => { if (allowed()) location.reload(); });
+  void PullToRefresh.addListener('refresh', () => { if (allowed()) void saveThenLeave(t('saveFailure.leave.reload'), () => location.reload()); });
 }

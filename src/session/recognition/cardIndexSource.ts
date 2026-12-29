@@ -7,13 +7,14 @@
 // widget have no cards and never install it.
 
 import type { AppState, Card, EmbedEntry, FileAttachment } from '../../types';
-import { cardScoreIndex, decodeAbc, isAbcFile, isAbcLink, parseAbcBlock, splitAbcTunes } from '../../services/abcService';
+import { cardScoreIndex, decodeAbc, isAbcFile, isAbcLink, openingBlock, parseAbcBlock, splitAbcTunes } from '../../services/abcService';
 import { attachmentBlob, AttachmentNotHere } from '../../services/attachmentStore';
 import { isNetworkError } from '../../services/networkRequest';
 import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import { fetchAbcLink, peekAbcLink } from '../../services/abcLink';
 import { kvGet, kvSet } from '../db';
 import { isTune } from '../../services/cardTypeService';
+import { hasMusicWithoutKey } from './abcHeader';
 import { abcVersionHash, cardIdOf, cardTuneId, cardVersionHashOf, type CardIndexTune, type CardIndexVersion } from './cardIndex';
 import { setCardSettingResolver, type SettingAbcMeta } from './indexStore';
 import { indexedTuneIdOf } from './externalIndex';
@@ -144,7 +145,8 @@ function versionsOf(text: string, card: Card): CardIndexVersion[] {
   const out: CardIndexVersion[] = [];
   for (const abc of splitAbcTunes(text)) {
     const block = parseAbcBlock(abc);
-    if (!block.music) continue;
+    // (a tune typed without its K: is drawn and played: recognised too)
+    if (!block.music && !hasMusicWithoutKey(abc)) continue;
     versionsByHash.set(abcVersionHash(abc), { abc, card });
     out.push({ abc, meter: meterOf(block.meter), mode: abcKeyToMode(block.key), dance: danceOf(block.rhythm, card) });
   }
@@ -235,8 +237,7 @@ function scoreSource(card: Card): AbcSource | null {
 function currentScore(card: Card, score: AbcSource, text: string | null): SettingAbcMeta | null {
   const blocks = text ? splitAbcTunes(text) : [];
   if (!blocks.length) return null;
-  const favourite = score.kind === 'file' ? score.file.preferredIndex ?? 0 : 0;
-  return metaOf(blocks[Math.max(0, Math.min(blocks.length - 1, favourite))]!, card);
+  return metaOf(blocks[openingBlock(blocks, score.kind === 'file' ? score.file.preferredIndex : undefined)]!, card);
 }
 
 /** The version as an analysis received from elsewhere carries it

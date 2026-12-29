@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
-import { showModal, closeModal, renderModalBody, updateTopModal } from '../../components/modal';
+import { showModal, closeModalOf, renderModalBody, updateTopModal } from '../../components/modal';
 import { InlineStatus } from '../../components/ui';
 import { loadSessionAudio, probeSyncedAudio, downloadSyncedAudioOnce, type SyncedAudioProbe } from '../db';
 import { shareAnalyses, exportAnalysesFile, packageSize, type PackageContent } from '../../services/sessionShareService';
@@ -33,6 +33,8 @@ type AudioSource =
   | { kind: 'drive'; bytes: number }
   /** Drive has it by the record, but cannot be asked now. */
   | { kind: 'unreachable'; probe: SyncedAudioProbe }
+  /** Here, but the browser's storage failed to give it, and not on Drive. */
+  | { kind: 'unreadable' }
   | { kind: 'none' };
 
 type Phase =
@@ -50,10 +52,12 @@ function sourceOf(blob: Blob | undefined, probe: SyncedAudioProbe | null): Audio
   return { kind: 'unreachable', probe };
 }
 
-function ExportAnalysesBody({ folders, analyses, name }: {
+function ExportAnalysesBody({ folders, analyses, name, close }: {
   folders: PackageFolder[];
   analyses: Array<{ session: Analysis; folderId: string | null }>;
   name: string;
+  /** This window, not whichever is in front by then. */
+  close: () => void;
 }) {
   const [sources, setSources] = useState<AudioSource[] | null>(null);
   const [probing, setProbing] = useState(false);
@@ -72,8 +76,10 @@ function ExportAnalysesBody({ folders, analyses, name }: {
     void (async () => {
       const found: AudioSource[] = [];
       for (const { session } of analyses) {
-        const blob = await loadSessionAudio(session.id);
-        found.push(sourceOf(blob, blob ? null : await probeSyncedAudio(session.id)));
+        let failed = false;
+        const blob = await loadSessionAudio(session.id).catch(() => { failed = true; return undefined; });
+        const source = sourceOf(blob, blob ? null : await probeSyncedAudio(session.id).catch(() => null));
+        found.push(failed && source.kind === 'none' ? { kind: 'unreadable' } : source);
       }
       setSources(found);
     })();
@@ -128,6 +134,7 @@ function ExportAnalysesBody({ folders, analyses, name }: {
   const fromDrive = sources.filter(s => s.kind === 'drive').length;
   const unreachable = sources.filter(s => s.kind === 'unreachable') as Array<Extract<AudioSource, { kind: 'unreachable' }>>;
   const none = sources.filter(s => s.kind === 'none').length;
+  const unreadable = sources.filter(s => s.kind === 'unreadable').length;
   const withAudio = includeAudio && sendable.length > 0;
   const content = { folders, analyses };
   const needed = packageSize(content, withAudio ? audioBytes : analyses.map(() => null));
@@ -146,6 +153,8 @@ function ExportAnalysesBody({ folders, analyses, name }: {
         try { blob = await downloadSyncedAudioOnce(analyses[i]!.session.id, undefined, signal); } catch (e) {
           if (isAbortError(e)) return null;
         }
+        // Closed as the last of them came in.
+        if (signal.aborted) return null;
         if (!blob) { setPhase({ phase: 'error', message: t('sessions.share.fetchAudioFailed') }); return null; }
         audio[i] = blob;
         setPhase({ phase: 'fetching', done: ++done, total: fromDrive });
@@ -161,7 +170,7 @@ function ExportAnalysesBody({ folders, analyses, name }: {
     if (!ready) return;
     try {
       await exportAnalysesFile(ready, name);
-      closeModal();
+      close();
     } catch (e) {
       setPhase({ phase: 'error', message: e instanceof Error ? e.message : String(e) });
     }
@@ -213,7 +222,10 @@ function ExportAnalysesBody({ folders, analyses, name }: {
           )}
         </>
       ) : (
-        unreachable.length === 0 && <p class="text-xs text-dim">{t('sessions.exportSet.noAudio')}</p>
+        unreachable.length === 0 && unreadable === 0 && <p class="text-xs text-dim">{t('sessions.exportSet.noAudio')}</p>
+      )}
+      {includeAudio && unreadable > 0 && (
+        <p class="text-xs text-dim">{plural(unreadable, 'sessions.exportSet.unreadable', 'sessions.exportSet.unreadablePlural')}</p>
       )}
       {/* Drive could not be asked about some: they would go without, and the
           reader is told so — with, for a token, the one way through. */}
@@ -257,6 +269,6 @@ export function showExportAnalysesModal(
   content: { folders: PackageFolder[]; analyses: Array<{ session: Analysis; folderId: string | null }> },
   name: string,
 ): void {
-  const { el, cleanup } = renderModalBody(<ExportAnalysesBody folders={content.folders} analyses={content.analyses} name={name} />);
+  const { el, cleanup } = renderModalBody(<ExportAnalysesBody folders={content.folders} analyses={content.analyses} name={name} close={() => { closeModalOf(el); cleanup(); }} />);
   showModal(t('sessions.exportSet.title'), el, [], { onDismiss: cleanup });
 }

@@ -23,6 +23,20 @@ export class HttpError extends Error {
   constructor(readonly status: number, message = `HTTP ${status}`) { super(message); this.name = 'HttpError'; }
 }
 
+/** The Google account has no room left for what was sent (Drive's 403
+ *  storageQuotaExceeded). Trying again cannot help before some is made. */
+export class DriveFullError extends HttpError {
+  constructor() { super(403, 'drive_full'); this.name = 'DriveFullError'; }
+}
+
+/** This device has no room for a file Drive sent: it came down whole, and could
+ *  not be kept. The bytes are here for one use — playing what was just fetched
+ *  needs no copy — and fetching them again before some room is made only spends
+ *  the network. */
+export class DeviceFullError extends Error {
+  constructor(readonly blob: Blob) { super('device_full'); this.name = 'DeviceFullError'; }
+}
+
 /** What each engine says when fetch itself fails: Chrome "Failed to fetch",
  *  Firefox "NetworkError when attempting to fetch resource.", Safari "Load
  *  failed" and its older wordings. A TypeError saying anything else is a bug,

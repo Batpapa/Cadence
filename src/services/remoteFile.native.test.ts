@@ -120,6 +120,24 @@ describe('remote files in the app (native HTTP)', () => {
     expect(await blobB64(fetchRemoteFile('https://x.org/big.mp3'))).toBe(b64(file));
   });
 
+  it('does not take the beginning of a file for the file', async () => {
+    const file = bigFile();
+    rangeServer(file);
+    const serve = nativeGet.getMockImplementation()!;
+    nativeGet.mockImplementation(async (url, o) => (nativeGet.mock.calls.length < 3 ? serve(url, o)
+      : answer(206, { 'content-type': 'audio/mpeg', 'content-range': `bytes 1572864-1572864/${file.length}` })));
+    expect(await refusalOf(fetchRemoteFile('https://x.org/big.mp3'))).toEqual({ why: 'nowhere' });
+  });
+
+  it('takes the whole file from a server that stops honouring Range on the way', async () => {
+    const file = bigFile();
+    rangeServer(file);
+    const serve = nativeGet.getMockImplementation()!;
+    nativeGet.mockImplementation(async (url, o) => (nativeGet.mock.calls.length < 3 ? serve(url, o) : answer(200, { 'content-type': 'audio/mpeg' }, file)));
+    expect(await blobB64(fetchRemoteFile('https://x.org/big.mp3'))).toBe(b64(file));
+    expect(nativeGet).toHaveBeenCalledTimes(3);
+  });
+
   it('takes the whole file at once from a server that ignores Range', async () => {
     const file = bigFile();
     nativeGet.mockResolvedValue(answer(200, { 'content-type': 'audio/mpeg' }, file));

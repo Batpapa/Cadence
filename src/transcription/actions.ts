@@ -125,22 +125,23 @@ export function realignCorrection(id: string, abc: string, downbeat: number | un
   });
 }
 
-/** Deletes a transcription, then its recording. Cards made of it keep what
- *  they were given: their files are their own (cards.ts). */
-export async function deleteTranscription(id: string): Promise<void> {
-  await deleteTranscriptions([id]);
-}
+/** What a deleted transcription leaves behind once its record is gone: its
+ *  recording, on this device and (`onDrive`) on Drive. */
+export interface TranscriptionLeftover { id: string; onDrive: boolean; clear: () => Promise<void> }
 
-/** Deletes transcriptions — a folder's, all at once: the records, their places
- *  in the tree and their Drive records in one write, then their recordings,
- *  here and on Drive. The Drive file ids are read BEFORE the write, as the
+/** Deletes transcriptions — one, or a folder's, all at once: the records,
+ *  their places in the tree and their Drive records in one write. Cards made
+ *  of them keep what they were given: their files are their own (cards.ts).
+ *  Their recordings are handed back, to be cleared by the caller in view, as
+ *  the analyser's (deleteSessions says why). The Drive file ids are read BEFORE the write, as the
  *  analyser's deleteSessions does, and the files go to the Drive trash, not
  *  away: a snapshot may still hold the transcription. Best-effort up there —
  *  a Drive out of reach must not stop the deletion; a file left behind is the
  *  orphans' sweep's (services/driveOrphans.ts), its name saying whose it was. */
-export async function deleteTranscriptions(ids: string[]): Promise<void> {
+export async function deleteTranscriptions(ids: string[]): Promise<TranscriptionLeftover[]> {
   const synced = transcriptionModuleOf(appState.value)?.syncedAudio ?? {};
-  const driveFiles = ids.flatMap(id => (synced[id] ? [synced[id]!.fileId] : []));
+  const driveFiles = new Map(ids.flatMap(id => (synced[id] ? [[id, synced[id]!.fileId] as const] : [])));
+  transcriptionAudio.recordsDeleted(ids);
   await mutate(s => {
     editTranscriptionModule(s, m => {
       for (const id of ids) delete m.transcriptions[id];
@@ -151,11 +152,15 @@ export async function deleteTranscriptions(ids: string[]): Promise<void> {
     });
     editTranscriptionTree(s, tree => { for (const id of ids) forgetSession(tree, id); });
   });
-  for (const id of ids) {
-    await deleteTranscriptionAudio(id);
-    transcriptionAudio.forgetMarks(id);
-  }
-  for (const fileId of driveFiles) {
-    await trashCompanionFile(fileId).catch(e => console.warn('[transcription] could not trash a recording on Drive', e));
-  }
+  return ids.map(id => ({
+    id,
+    onDrive: driveFiles.has(id),
+    clear: async () => {
+      // One refused here must not keep the one on Drive from going.
+      await deleteTranscriptionAudio(id).catch(e => console.warn('[transcription] could not delete a recording here', e));
+      transcriptionAudio.forgetMarks(id);
+      const fileId = driveFiles.get(id);
+      if (fileId) await trashCompanionFile(fileId).catch(e => console.warn('[transcription] could not trash a recording on Drive', e));
+    },
+  }));
 }

@@ -15,6 +15,7 @@ import { addTranscription, replaceDraft, wholeTune } from '../actions';
 import { getTranscriptionAudio } from '../audioDb';
 import { DANCES, MODES, TONIC_PCS, keyLabel, metreValid, transcribeSettingsOf } from '../settings';
 import { irishTradEnabled } from '../../services/extensions';
+import { holdUpdateDuring } from '../../services/updateRequired';
 import type { Mode } from '../../session/recognition/transcription';
 import { setup, baseName, endSetup, type Setup } from './state';
 
@@ -165,7 +166,7 @@ function run(s: Setup): void {
     { label: t('common.cancel'), onClick: () => { stop.abort(); done(); } },
   ], { maxWidth: MODAL_W.m, dismissable: false });
   const settings = transcribeSettingsOf(s.settings);
-  void (async () => {
+  void holdUpdateDuring(async () => {
     try {
       // A film's sound only, when it can be had without re-encoding (the
       // analyser's rule, clipExtract.ts): the picture is never read here — and
@@ -210,7 +211,7 @@ function run(s: Setup): void {
       done();
       alertModal(t('transcribe.title'), t('transcribe.failed'));
     }
-  })();
+  });
 }
 
 /** Abandoning the setup — the title row's bin, as an analysis being imported

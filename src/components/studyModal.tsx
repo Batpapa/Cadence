@@ -6,7 +6,7 @@ import { pickRandom, pickOptimal, pickStochastic, pickSequential } from '../serv
 import { buildContextualEntries } from '../services/knowledgeService';
 import { t } from '../services/i18nService';
 import { showModal, closeModal, renderModalBody, MODAL_W } from './modal';
-import { Switch, ChoiceCard, ExplainButton, ExplainText } from './ui';
+import { Switch, ChoiceCard, ExplainButton, ExplainText, InlineStatus } from './ui';
 import { DiceIcon, BullseyeIcon, WeightedBarsIcon, SequentialIcon, ArrowRightIcon, StudyIcon } from './icons';
 import type { Deck, StudyStrategy, DeckEntry } from '../types';
 
@@ -87,8 +87,11 @@ function StudyModalBody({ entries, title, defaultContext = null, deckId }: Study
     : { id: '__virtual', name: title, entries };
   const excluded = entries.length - buildContextualEntries(pool, selectedContext, user).length;
 
+  /** Why no session started, when one was asked for and nothing is due: said
+   *  here, beside the settings that decide it. */
+  const [nothing, setNothing] = useState<string | null>(null);
+
   const pickStrategy = (id: StudyStrategy) => {
-    closeModal();
     const u = appState.value;
     const pid = u.currentProfileId;
 
@@ -103,14 +106,19 @@ function StudyModalBody({ entries, title, defaultContext = null, deckId }: Study
       sequential: () => pickSequential(u, pid, ctxPool, u.cardWorks, exclMastered, null),
     };
     const firstCard = pickers[id]();
+    if (!firstCard) {
+      setNothing(t(ctxEntries.length === 0 ? 'study.nothing.context' : 'study.nothing.mastered'));
+      return;
+    }
 
+    closeModal();
     navigate({
       view:           'study',
       deckId,
       cardIds:        deckId ? undefined : entries.map(e => e.cardId),
       studyTitle:     deckId ? undefined : title,
       strategy:       id,
-      currentCardId:  firstCard?.cardId ?? null,
+      currentCardId:  firstCard.cardId,
       contextDeckId:  selectedContext,
     });
   };
@@ -125,7 +133,7 @@ function StudyModalBody({ entries, title, defaultContext = null, deckId }: Study
           <CustomSelect
             value={selectedContext ?? ''}
             options={ctxSelectOpts}
-            onChange={(v) => setSelectedContext(v || null)}
+            onChange={(v) => { setSelectedContext(v || null); setNothing(null); }}
             triggerClass="flex items-center gap-2 w-full text-sm bg-surface border border-border rounded px-3 py-1.5 text-primary cursor-pointer hover:border-accent"
           />
         </div>
@@ -143,9 +151,11 @@ function StudyModalBody({ entries, title, defaultContext = null, deckId }: Study
         hint={t('study.excludeMasteredHint')}
         value={exclMastered}
         tour="study-exclude"
-        onChange={v => { setExclMastered(v); void mutate(s => { s.excludeMastered = v; }); }}
+        onChange={v => { setExclMastered(v); setNothing(null); void mutate(s => { s.excludeMastered = v; }); }}
       />
       </div>
+
+      {nothing && <InlineStatus tone="warn">{nothing}</InlineStatus>}
 
       <div class="border-t border-border" />
 
@@ -279,6 +289,9 @@ export function useHiddenHeaderLabels(rowRef: RefObject<HTMLElement>, deps: unkn
     decide();
     const ro = new ResizeObserver(decide);
     ro.observe(row);
+    // The actions too: a button that comes with the first cards, or a change of
+    // language, widens them and leaves the row as it was.
+    if (row.lastElementChild) ro.observe(row.lastElementChild);
     // The webfont may land after the first measure, widening the text.
     void document.fonts?.ready.then(decide);
     return () => ro.disconnect();

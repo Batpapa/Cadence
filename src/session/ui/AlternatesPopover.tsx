@@ -20,6 +20,7 @@ import { cardOfTuneId } from '../detections';
 import { indexOfId } from '../recognition/indexedId';
 import { externalIndexOf, tuneLinkOf } from '../recognition/externalIndex';
 import { getContext } from '../../store';
+import { PRESSABLE } from '../../components/pressable';
 
 // ── "Explore alternatives" picker ─────────────────────────────────────────────
 // Single-select over the up to 5 tunes actually seen as window candidates for
@@ -110,7 +111,7 @@ function VariantName({ opt, onOpenCard }: { opt: DetectionAlternate; onOpenCard?
   const cls = 'text-sm text-primary name-wrap cursor-pointer hover:text-accent transition-colors';
   const card = onOpenCard ? cardOfTuneId(opt.tuneId, getContext().user.cards) : undefined;
   if (card) {
-    return <span class={cls} title={t('sessions.openCard')} onClick={(e) => { e.stopPropagation(); onOpenCard!(card.id); }}>{label}</span>;
+    return <span class={cls} title={t('sessions.openCard')} {...PRESSABLE} onClick={(e) => { e.stopPropagation(); onOpenCard!(card.id); }}>{label}</span>;
   }
   const href = tuneLinkOf(opt.tuneId, opt.settingId);
   if (href === null) return <span class="text-sm text-primary name-wrap">{label}</span>;

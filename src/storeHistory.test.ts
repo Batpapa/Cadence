@@ -53,6 +53,34 @@ describe('replaceRoute', () => {
     expect(history.length).toBe(before);
     expect(routeSignal.value).toEqual({ view: 'library', search: 'kesh' });
   });
+
+  it('writes the last of the filter on its own page when another is opened at once', () => {
+    navigate(LIB);
+    const wrote = vi.spyOn(history, 'replaceState');
+    replaceRoute({ view: 'library', search: 'coo' });
+    replaceRoute({ view: 'library', search: 'cooley' });
+    const left = (history.state as { idx: number }).idx;
+    navigate({ view: 'card', cardId: 'c' });
+    expect(wrote).toHaveBeenCalledTimes(1);
+    expect(wrote.mock.calls[0]![0]).toMatchObject({ idx: left, route: { view: 'library', search: 'cooley' } });
+    expect(history.state).toMatchObject({ idx: left + 1, route: { view: 'card' } });
+    wrote.mockRestore();
+  });
+});
+
+it('keeps the last filter typed on the page being left, not on the next one', () => {
+  vi.useFakeTimers();
+  navigate(LIB);
+  const write = vi.spyOn(history, 'replaceState');
+  const push = vi.spyOn(history, 'pushState');
+  replaceRoute({ view: 'library', search: 'kesh' });
+  navigate({ view: 'card', cardId: 'c1' });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0]![0]).toMatchObject({ idx: (history.state as { idx: number }).idx - 1, route: { search: 'kesh' } });
+  expect(write.mock.invocationCallOrder[0]!).toBeLessThan(push.mock.invocationCallOrder.at(-1)!);
+  vi.advanceTimersByTime(1000);
+  expect(write).toHaveBeenCalledTimes(1);
+  vi.restoreAllMocks(); vi.useRealTimers();
 });
 
 describe('leaveStudy', () => {

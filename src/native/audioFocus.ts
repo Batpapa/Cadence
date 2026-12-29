@@ -6,7 +6,7 @@ import { hasNativePlugin } from './platform';
  * audio focus for the Web Audio players — see services/audioSession.ts for
  * who claims it and why. Imported dynamically, and only when isNative().
  */
-type FocusChange = 'loss' | 'lossTransient' | 'duck' | 'gain';
+type FocusChange = 'loss' | 'lossTransient' | 'duck' | 'gain' | 'noisy';
 
 interface AudioFocusPlugin {
   request(): Promise<{ granted: boolean }>;
@@ -31,6 +31,15 @@ export async function requestAudioFocus(onLost: () => void): Promise<void> {
   });
   await listening;
   await AudioFocus.request();
+}
+
+/** The headphones unplugged, or a Bluetooth pair gone: Android moves the sound
+ *  to the loudspeaker and leaves it to the app to pause ("noisy"). Listened to
+ *  for the app's whole life, not from a first request: a native player never
+ *  makes one. An app installed before the plugin said it simply never does. */
+export async function onHeadphonesGone(pause: () => void): Promise<void> {
+  if (!available()) return;
+  await AudioFocus.addListener('change', ({ focus }) => { if (focus === 'noisy') pause(); });
 }
 
 export async function abandonAudioFocus(): Promise<void> {

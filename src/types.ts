@@ -391,7 +391,7 @@ export interface User {
   // and the box then stretches or crushes the result, so the engraved staff
   // came out at 3,9 mm on a phone and 13,6 mm on a wide screen — against the
   // 7 mm of printed music. The width is now the box's own, and what adapts is
-  // how many bars a line holds. See `engraveOptions` in fileViewer.
+  // how many bars a line holds. See `engraveOptions` in scoreEngraving.ts.
   //
   // abcBarsPerLine lived here until 2026-10-24 — how many bars a line aimed
   // for. The score follows the lines of the ABC now (abcLineBreaks.ts). A value

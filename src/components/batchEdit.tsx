@@ -11,6 +11,7 @@ import { CARD_TYPES, CARD_TYPE_TUNESET, cardTypeLabelKey, applyCardType, isTunes
 import { addTunesetAbcOnBecomingSet } from '../services/abcService';
 import { cardsPlayingInSets } from '../services/cardRefService';
 import { focusIfDesktop } from '../services/device';
+import { cleanTag } from '../services/tagGroups';
 import { t } from '../services/i18nService';
 import type { AppState, Card } from '../types';
 import { mutateWithRule } from '../services/attachmentStore';
@@ -134,10 +135,10 @@ function AddTagBody({ cardIds, draft }: { cardIds: string[]; draft: Draft & { ta
   const user = appState.value;
   const [value, setValue] = useState('');
 
-  const clean = value.trim().replace(/,/g, '');
+  const clean = cleanTag(value);
   const missing = clean ? cardIds.filter(id => !(user.cards[id]?.tags ?? []).includes(clean)).length : 0;
 
-  const set = (v: string) => { setValue(v); draft.tag = v.trim().replace(/,/g, ''); };
+  const set = (v: string) => { setValue(v); draft.tag = cleanTag(v); };
 
   // Derived at render and republished each pass, rather than recomputed inside
   // every handler — one place to state what "would change nothing" means.
@@ -250,6 +251,7 @@ function ImportanceBody({ cardIds, draft }: { cardIds: string[]; draft: Draft & 
         type="number"
         min={ctx === '' ? '0.1' : '0'}
         step="0.1"
+        aria-label={t('card.section.importance')}
         class="input w-full font-mono"
         placeholder={ctx === '' ? t('library.batch.importance.placeholder') : t('library.batch.importance.placeholderDeck')}
         value={value}

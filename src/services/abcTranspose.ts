@@ -5,19 +5,48 @@
 // accidentals, so the stave, the ABC face, the playback, the audio sync and
 // the Play-along all read the same key with nothing to say it was moved. A
 // card's own score is never rewritten: the viewer opens it transposed instead
-// (fileViewer.ts's initialTranspose), the file staying as the user wrote it.
+// (viewerShared.ts's initialTranspose), the file staying as the user wrote it.
 //
 // abcjs's own strTranspose, which needs the tune parsed (renderAbc on '*'
-// draws nothing). Whatever it cannot read comes back as it was.
+// draws nothing). About one setting in a hundred defeats it: the text comes
+// back as it was, or with some of its notes in the wrong key. So the pitches
+// are checked, and a tune that did not move whole is given as it is written —
+// `moved` false, for the caller to say so.
 
-export async function transposeAbcText(abc: string, semitones: number): Promise<string> {
+export interface TransposedAbc {
+  abc: string;
+  /** False when the tune was to move and is given as written instead. */
+  moved: boolean;
+}
+
+export async function transposeAbcText(abc: string, semitones: number): Promise<TransposedAbc> {
   const steps = Math.round(semitones);
-  if (steps === 0) return abc;
+  if (steps === 0) return { abc, moved: true };
   try {
     const abcjs = await import('abcjs');
-    const visual = abcjs.renderAbc('*', abc);
-    return abcjs.strTranspose(abc, visual, steps);
+    const pitchesOf = (text: string): number[] => {
+      const [tune] = abcjs.renderAbc('*', text);
+      // Chords left out: what they are voiced as is abcjs's choice.
+      const { tracks } = (tune as unknown as { setUpAudio: (o: object) => { tracks: MidiCommand[][] } }).setUpAudio({ chordsOff: true });
+      return melodyPitches(tracks);
+    };
+    const before = pitchesOf(abc);
+    const moved = abcjs.strTranspose(abc, abcjs.renderAbc('*', abc), steps);
+    const after = pitchesOf(moved);
+    const whole = before.length === after.length && before.every((p, i) => after[i] === p + steps);
+    return whole ? { abc: moved, moved: true } : { abc, moved: false };
   } catch {
-    return abc;
+    return { abc, moved: false };
   }
+}
+
+interface MidiCommand { cmd: string; pitch?: number | string; channel?: number }
+
+/** The drums' channel, which no key moves. */
+const DRUM_CHANNEL = 9;
+
+function melodyPitches(tracks: MidiCommand[][]): number[] {
+  return tracks
+    .filter(track => !track.some(c => c.cmd === 'program' && c.channel === DRUM_CHANNEL))
+    .flatMap(track => track.filter(c => c.cmd === 'note').map(c => Number(c.pitch)));
 }

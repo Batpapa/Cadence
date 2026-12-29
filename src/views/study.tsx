@@ -1,4 +1,4 @@
-import { useEffect } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { appState, navigate, mutate, leaveStudy, replaceRouteNow } from '../store';
 import { uploadAttachmentSoon } from '../services/attachmentStore';
 import { locatePresetHolder, writeAudioPresets } from '../services/audioPresets';
@@ -9,13 +9,15 @@ import { AttachmentList, CardRefList, openCardScore, hasScore, type AttachmentLi
 import { isTuneset } from '../services/cardTypeService';
 import { hasPinnedNotes } from '../services/notes';
 import { IncipitRow } from '../components/incipit';
-import { TuneIcon, CheckIcon, StarIcon } from '../components/icons';
+import { TuneIcon, CheckIcon } from '../components/icons';
 import { STRATEGY_ICONS } from '../components/studyModal';
 import { RATING_BUTTONS, RATING_GRID, ratingButtonClass } from '../components/ratingButtons';
 import type { Deck, StudyStrategy, DeckEntry, AppState, SessionRating } from '../types';
-import { fmtDate } from '../services/dateFormat';
+import { ReviewSquares } from '../components/reviewHistory';
 import { TagText } from '../components/tagText';
+import { anyOverlayOpen } from '../components/overlayStack';
 import { RatingLabel } from '../components/ratingLabel';
+import { PRESSABLE } from '../components/pressable';
 
 const STRATEGY_LABEL_KEYS: Record<StudyStrategy, string> = {
   random: 'study.strategy.random', optimal: 'study.strategy.optimal', stochastic: 'study.strategy.stochastic',
@@ -30,9 +32,24 @@ function isRandomDraw(strategy: StudyStrategy): boolean {
 
 const RATINGS = RATING_BUTTONS;
 
+/** How long a card just shown ignores ratings. The second tap of a double tap
+ *  would otherwise rate it, never looked at — the detection cards' own delay
+ *  (DetectionCard, REMOVE_GUARD_MS). */
+const NEW_CARD_GUARD_MS = 600;
+
+/** The figure a key stands for, 1 to 4. The number row of a French keyboard
+ *  types & é " ' without Shift, so the key's PLACE counts too — unless what it
+ *  typed is a figure already (the numeric pad, a layout with other figures
+ *  there). */
+function ratingDigit(e: KeyboardEvent): number {
+  const typed = /^\d$/.test(e.key) ? e.key : /^Digit(\d)$/.exec(e.code)?.[1];
+  const n = Number(typed);
+  return n >= 1 && n <= RATINGS.length ? n : 0;
+}
+
 function buildDeck(user: AppState, deckId?: string, cardIds?: string[], studyTitle?: string): Deck | undefined {
   if (deckId) return user.decks[deckId];
-  if (cardIds) return { id: '__virtual', name: studyTitle ?? '', entries: cardIds.map(id => ({ cardId: id })) };
+  if (cardIds) return { id: '__virtual', name: studyTitle ?? '', entries: cardIds.filter(id => user.cards[id]).map(id => ({ cardId: id })) };
   return undefined;
 }
 
@@ -123,19 +140,24 @@ export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId
   // Base route shape — carries full context for each navigate() call
   const routeBase = { view: 'study' as const, deckId, cardIds, studyTitle, strategy, contextDeckId };
 
-  /** Leaves the card on screen for the next one, carrying the round with it.
+  /** Until when ratings are ignored (NEW_CARD_GUARD_MS). Counted from the card
+   *  being drawn, not from the press that brought it: a slow phone hands over
+   *  the taps made meanwhile only once it has drawn. Forever until then. */
+  const quietUntil = useRef(0);
+  useLayoutEffect(() => {
+    if (quietUntil.current === Infinity) quietUntil.current = performance.now() + NEW_CARD_GUARD_MS;
+  });
+
+  /** The visit after the card on screen, carrying the round with it.
    *
    *  `skipCurrent` is what tells a skip from a rating: only a skip sets the
    *  card aside. The marks are settled BEFORE the pick, because settling them
    *  is what can end the round — and a pick made against a round that is over
-   *  would be drawn from an empty list.
-   *
-   *  navigate (push) so each card gets its own history entry — back goes to the
-   *  previous card, not to pre-study. */
-  const advance = (skipCurrent: boolean) => {
+   *  would be drawn from an empty list. */
+  const nextVisit = (skipCurrent: boolean) => {
     const u = appState.value;
     const d = buildDeck(u, deckId, cardIds, studyTitle);
-    if (!d) return;
+    if (!d) return null;
     const ctxEntries = buildContextualEntries(d, contextDeckId, u);
     const ctxDeck: Deck = { ...d, entries: ctxEntries };
     const marks = advanceSkips(
@@ -151,8 +173,29 @@ export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId
     if (isRandomDraw(strategy) && next?.cardId === cardId && ctxEntries.length > 1) {
       next = pickNextCard(u, d, strategy, contextDeckId, null, markSet);
     }
-    navigate({ ...routeBase, currentCardId: next?.cardId ?? null, skippedCardIds: marks.length ? marks : undefined });
+    return { ...routeBase, currentCardId: next?.cardId ?? null, skippedCardIds: marks.length ? marks : undefined };
   };
+
+  /** navigate (push) so each card gets its own history entry — back goes to the
+   *  previous card, not to pre-study. */
+  const advance = (skipCurrent: boolean) => {
+    const visit = nextVisit(skipCurrent);
+    if (!visit) return;
+    quietUntil.current = Infinity;
+    navigate(visit);
+  };
+
+  /** The card of this visit is no longer there: deleted from its own page,
+   *  opened from the session, and back here. The session goes on with the next
+   *  one, in the same history entry. */
+  const gone = !!deck && !!currentCardId && !user.cards[currentCardId];
+  useLayoutEffect(() => {
+    const visit = gone ? nextVisit(false) : null;
+    if (!visit) return;
+    quietUntil.current = Infinity;
+    replaceRouteNow(visit);
+    // eslint-disable-next-line
+  }, [gone, currentCardId]);
 
   const goNext   = () => advance(false);
   const skipCard = () => advance(true);
@@ -175,36 +218,43 @@ export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId
    *  at render and its entry names none — coming back to it would pick again. */
   const here = { ...routeBase, currentCardId: cardId, skippedCardIds };
 
+  // The next card comes without waiting for the write (2026-12-28): the rating
+  // is in memory once `mutate` is called, and the buttons stayed live
+  // meanwhile, so a second tap filed a second review. Nor is a write that fails
+  // waited for: the store reports it and writes the whole state again later,
+  // and staying on the card only had the same recall rated once more per tap.
   const logRating = (rating: SessionRating) => {
+    if (performance.now() < quietUntil.current) return;
     if (ratedEntry) {
       // The same one again is a confirmation, not a second recall.
       if (ratedEntry.rating === rating) { goNext(); return; }
-      mutate(s => {
+      void mutate(s => {
         const entry = s.cardWorks[`${s.currentProfileId}:${cardId}`]?.history.find(isRated);
         if (entry) entry.rating = rating;
-      }).then(goNext);
+      });
+      goNext();
       return;
     }
     const ts = Date.now();
-    mutate(s => {
+    void mutate(s => {
       const key = `${s.currentProfileId}:${cardId}`;
       if (!s.cardWorks[key]) s.cardWorks[key] = { profileId: s.currentProfileId, cardId: cardId!, history: [] };
       s.cardWorks[key]!.history.push({ ts, rating });
-    }).then(() => {
-      // Written into the entry being LEFT, right before the next is pushed.
-      replaceRouteNow({ ...here, ratedTs: ts });
-      goNext();
     });
+    // Written into the entry being LEFT, right before the next is pushed.
+    replaceRouteNow({ ...here, ratedTs: ts });
+    goNext();
   };
 
   /** Stays on the card, unrated again: rating it afresh, skipping it or
    *  leaving are all still open. */
   const deleteRating = () => {
-    mutate(s => {
+    void mutate(s => {
       const history = s.cardWorks[`${s.currentProfileId}:${cardId}`]?.history;
       const i = history?.findIndex(isRated) ?? -1;
       if (i !== -1) history!.splice(i, 1);
-    }).then(() => replaceRouteNow(here));
+    });
+    replaceRouteNow(here);
   };
 
   /** Back to the page the session was started from — see leaveStudy. When the
@@ -221,10 +271,14 @@ export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId
     if (!card) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if      (e.key === '1')      { e.preventDefault(); logRating('again'); }
-      else if (e.key === '2')      { e.preventDefault(); logRating('hard');  }
-      else if (e.key === '3')      { e.preventDefault(); logRating('good');  }
-      else if (e.key === '4')      { e.preventDefault(); logRating('easy');  }
+      // The top layer's keys only: with a score or a note open over the card,
+      // "1" rated the card behind it, and the Escape that closed the window
+      // left the session too — main.ts has closed it by the time this runs, so
+      // the stack is empty, but it marks the press as used. Held down, a key
+      // is one press; with a modifier it is the browser's (Ctrl+1, a tab).
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || anyOverlayOpen()) return;
+      const digit = ratingDigit(e);
+      if      (digit)              { e.preventDefault(); logRating(RATINGS[digit - 1]!.rating); }
       // Escape leaves the session, as the help says — it used to step back one
       // card, which the back button already does.
       else if (e.key === 'Escape') { e.preventDefault(); leave(); }
@@ -271,7 +325,10 @@ export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId
     </div>
   );
 
-  if (currentCardId === null) {
+  // For the moment the next card takes the place of a deleted one.
+  if (gone) return <div class="flex flex-col h-full">{topBar}</div>;
+
+  if (!card) {
     return (
       <div class="flex flex-col h-full view-enter">
         {topBar}
@@ -286,20 +343,6 @@ export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId
     );
   }
 
-  if (!card) {
-    return (
-      <div class="flex flex-col h-full view-enter">
-        {topBar}
-        <div class="flex-1 overflow-y-auto p-6">
-          <div class="flex flex-col items-center justify-center h-full gap-4 text-center">
-            <div class="text-gold flex"><StarIcon size={32} filled /></div>
-            <h2 class="text-xl font-semibold text-success">{t('study.mastered.title')}</h2>
-            <button class="btn-primary mt-2" onClick={leave}>{deckId ? t('study.mastered.back') : t('study.leave')}</button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   /** Read-only, and shared by the attachment list and the button in the
    *  opening-bars heading: both have to open a score the same way. Starring a
@@ -349,6 +392,7 @@ export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId
                       <span
                         key={dId}
                         class="deck-pin"
+                        {...PRESSABLE}
                         onClick={() => navigate({ view: 'deck', deckId: dId })}
                       >
                         {deck.name}
@@ -450,20 +494,11 @@ export function StudyView({ deckId, cardIds, studyTitle, strategy, currentCardId
             const work   = user.cardWorks[`${profileId}:${cardId}`];
             const sorted = work ? [...work.history].sort((a, b) => a.ts - b.ts) : [];
             if (sorted.length === 0) return null;
-            const colors: Record<string, string> = { again: 'var(--color-danger)', hard: 'var(--color-warn)', good: 'var(--color-accent)', easy: 'var(--color-success)' };
             const countKey = sorted.length === 1 ? 'card.section.reviewHistoryCount' : 'card.section.reviewHistoryCountPlural';
             return (
               <div class="space-y-2">
                 <div class="section-title">{t(countKey, { count: sorted.length })}</div>
-                <div class="flex flex-wrap gap-[3px]">
-                  {sorted.map((entry, i) => (
-                    <div
-                      key={i}
-                      style={{ width: '10px', height: '10px', borderRadius: '2px', background: colors[entry.rating] ?? 'var(--color-dim)', opacity: 0.75, flexShrink: 0 }}
-                      title={`${fmtDate(entry.ts)} — ${entry.rating}`}
-                    />
-                  ))}
-                </div>
+                <ReviewSquares entries={sorted} />
               </div>
             );
           })()}

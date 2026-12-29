@@ -12,7 +12,7 @@ import { isDriveAuthFailure } from '../services/driveAuthFailure';
 import { failureCause } from '../services/networkRequest';
 import {
   collectChunkRecords, appendChunk, clearChunks, putSessionWindows, deleteSessionWindows,
-  listDraftSessions, saveSessionMeta, loadSessionAudio, syncAudioByDefault, autoLiveBackupEnabled,
+  listDraftSessions, saveSessionMeta, finishedSessionMeta, loadSessionAudio, syncAudioByDefault, autoLiveBackupEnabled,
 } from './db';
 import { analyserModuleOf, type Analysis, type WindowResult } from './model';
 import type { LiveSession } from './liveSession';
@@ -27,9 +27,8 @@ import {
 // The rules live in liveBackupPlan.ts; this file does what they decide. See
 // there for the folder layout and why the feature exists.
 //
-// Phase 1 is a MANUAL press on the live screen. Nothing here runs on a timer
-// yet — the automatic ten-minute backup is phase 2, and will call the same
-// backupLiveSession.
+// Two ways in, one backupLiveSession: a press on the live screen
+// (LiveBackupIndicator.tsx) and the timer of startAutoBackup below.
 //
 // Everything is best-effort on the way out: a backup that fails must never
 // disturb the recording it protects, and a cleanup that fails is retried at the
@@ -47,13 +46,15 @@ export interface LiveBackupStatus {
   busy: boolean;
   /** The last press failed, and why. Cleared by the next attempt. */
   error: string | null;
+  /** It failed for want of Drive's authorisation, which a press can ask for. */
+  needsAuth: boolean;
 }
 
 /** By session id. A signal, so the indicator follows a press it did not start. */
 export const liveBackupStatus = signal<Record<string, LiveBackupStatus>>({});
 
 function setStatus(sessionId: string, patch: Partial<LiveBackupStatus>): void {
-  const prev = liveBackupStatus.value[sessionId] ?? { lastAt: null, busy: false, error: null };
+  const prev = liveBackupStatus.value[sessionId] ?? { lastAt: null, busy: false, error: null, needsAuth: false };
   liveBackupStatus.value = { ...liveBackupStatus.value, [sessionId]: { ...prev, ...patch } };
 }
 
@@ -135,7 +136,7 @@ export function backupLiveSession(live: LiveSession, interactive: boolean): Prom
 
 async function runBackup(live: LiveSession, interactive: boolean): Promise<void> {
   const id = live.sessionId;
-  setStatus(id, { busy: true, error: null });
+  setStatus(id, { busy: true, error: null, needsAuth: false });
   let progress = _progress.get(id);
   if (!progress) { progress = { lastSeq: -1, windowCount: 0, metaFileId: null }; _progress.set(id, progress); }
   _known.add(id);
@@ -175,6 +176,7 @@ async function runBackup(live: LiveSession, interactive: boolean): Promise<void>
       deviceModel: (await deviceSignature()).model,
       device: await deviceSignature(),
       updatedAt: Date.now(),
+      ...live.userWord(),
     };
     const metaBlob = new Blob([JSON.stringify(meta)], { type: 'application/json' });
     if (progress.metaFileId) await replaceCompanionFileContent(progress.metaFileId, metaBlob, interactive);
@@ -191,8 +193,10 @@ async function runBackup(live: LiveSession, interactive: boolean): Promise<void>
       _progress.delete(id);
     }
     // Shown in words (2026-12-06: « Failed to fetch », « companion_folder_failed:
-    // 500 »); no token is no failure — the indicator keeps its last success.
-    setStatus(id, { busy: false, error: isDriveAuthFailure(e) ? null : failureCause(e) });
+    // 500 »). No token is told apart (2026-12-29): nothing goes up until a
+    // press, and the indicator says so — it kept its last success, hours old.
+    const needsAuth = isDriveAuthFailure(e);
+    setStatus(id, { busy: false, error: needsAuth ? null : failureCause(e), needsAuth });
     throw e;
   }
 }
@@ -207,12 +211,22 @@ async function runBackup(live: LiveSession, interactive: boolean): Promise<void>
 /** How often the scheduler looks; the interval itself is LIVE_BACKUP_INTERVAL_MS. */
 const TICK_MS = 15_000;
 
+/** How long after a failure the next try comes, by how many in a row there
+ *  were. At every tick until 2026-12-29: in a pub with a weak network, one
+ *  try after another all evening, each sending its part again. Not the whole
+ *  interval at once: a mere cut would then leave ten minutes uncovered. */
+const RETRY_AFTER_MS = [1, 2, 5, 10].map(min => min * 60_000);
+
 interface Schedule {
   live: LiveSession;
   /** Recording time since the last backup went through. A pause freezes it —
    *  the user's call (2026-09-17): a paused recording produces nothing, so
    *  counting through it would only fire an empty round on resume. */
   activeMs: number;
+  /** The `activeMs` the next round is due at. */
+  dueMs: number;
+  failures: number;
+  running: boolean;
   timer: ReturnType<typeof setInterval>;
 }
 
@@ -256,12 +270,15 @@ export function startAutoBackup(live: LiveSession): void {
   const schedule: Schedule = {
     live,
     activeMs: 0,
+    dueMs: LIVE_BACKUP_INTERVAL_MS,
+    failures: 0,
+    running: false,
     timer: setInterval(() => {
       const s = _schedules.get(live.sessionId);
       if (!s) return;
       if (s.live.getPhase() !== 'recording') return;   // paused: frozen, see Schedule
       s.activeMs += TICK_MS;
-      if (s.activeMs < LIVE_BACKUP_INTERVAL_MS) return;
+      if (s.activeMs < s.dueMs) return;
       void runScheduled(s);
     }, TICK_MS),
   };
@@ -279,11 +296,19 @@ export function stopAutoBackup(sessionId: string): void {
  *  the reason in `liveBackupStatus` — which the indicator shows in red, where a
  *  press retries it WITH a window if that is what was missing. */
 async function runScheduled(s: Schedule): Promise<void> {
-  if (!autoBackupOn() || !isDriveConnected()) return;
+  if (s.running || !autoBackupOn() || !isDriveConnected()) return;
+  s.running = true;
   try {
     await backupLiveSession(s.live, false);
     s.activeMs = 0;
-  } catch { /* reported through liveBackupStatus */ }
+    s.dueMs = LIVE_BACKUP_INTERVAL_MS;
+    s.failures = 0;
+  } catch {
+    // Reported through liveBackupStatus.
+    s.dueMs = s.activeMs + RETRY_AFTER_MS[Math.min(s.failures++, RETRY_AFTER_MS.length - 1)]!;
+  } finally {
+    s.running = false;
+  }
 }
 
 // ── Throwing away ────────────────────────────────────────────────────────────
@@ -317,6 +342,7 @@ export async function discardLiveBackup(sessionId: string, interactive = false):
   setDiscarded(sessionId, true);
   _progress.delete(sessionId);
   _known.delete(sessionId);
+  await dropUnclaimed(sessionId).catch(() => { /* room lost, nothing else */ });
   if (!isDriveConnected() || (!interactive && !hasDriveToken())) return 'deferred';
   try {
     const folderId = await findCompanionPath([BACKUPS_DIR, sessionId], interactive);
@@ -330,6 +356,16 @@ export async function discardLiveBackup(sessionId: string, interactive = false):
     if (isDriveAuthFailure(e)) return 'declined';
   }
   return 'deferred';
+}
+
+/** What a restore cut short left in the local database — tens of megabytes
+ *  that no draft names, so nothing else would ever clear them. Never those of
+ *  a recording in progress or awaiting recovery (a draft names them), nor a
+ *  finished analysis' windows. */
+async function dropUnclaimed(sessionId: string): Promise<void> {
+  if ((await listDraftSessions()).some(d => d.id === sessionId) || await finishedSessionMeta(sessionId)) return;
+  await clearChunks(sessionId);
+  await deleteSessionWindows(sessionId);
 }
 
 // ── Finding backups, and cleaning up after them ──────────────────────────────
@@ -362,7 +398,11 @@ export async function listLiveBackups(interactive = true): Promise<LiveBackupEnt
   if (!isDriveConnected()) return [];
   const root = await findCompanionPath([BACKUPS_DIR], interactive);
   if (!root) return [];
-  const folders = (await listCompanionChildren(root, interactive)).filter(f => f.mimeType === FOLDER_MIME);
+  // Not those this device still holds the draft of: a recording in progress,
+  // or one its own recovery decides on first (decideBackup). Recovering such a
+  // one from here would start by clearing the chunks being written.
+  const drafts = new Set((await listDraftSessions()).map(d => d.id));
+  const folders = (await listCompanionChildren(root, interactive)).filter(f => f.mimeType === FOLDER_MIME && !drafts.has(f.name));
   const entries: LiveBackupEntry[] = [];
   for (const f of folders) {
     const files = await listCompanionChildren(f.id, interactive);
@@ -519,23 +559,7 @@ export async function restoreLiveBackup(
   await clearChunks(id);
   await deleteSessionWindows(id);
 
-  for (const part of audioParts) {
-    const blob = await downloadCompanionFile(part.id, true);
-    if (!blob) throw new Error('backup_part_missing');
-    // Drive may hand back a generic type; the recording's own is what decoding expects.
-    await appendChunk(id, part.first, new Blob([blob], { type: offer.meta.mimeType }));
-    onProgress?.(++done, total);
-  }
-
-  const windowSets: Array<{ first: number; windows: WindowResult[] }> = [];
-  for (const part of windowParts) {
-    const blob = await downloadCompanionFile(part.id, true);
-    if (!blob) throw new Error('backup_part_missing');
-    windowSets.push({ first: part.first, windows: JSON.parse(await blob.text()) as WindowResult[] });
-    onProgress?.(++done, total);
-  }
-  await putSessionWindows(id, mergeWindowParts(windowSets));
-
+  const { pauses, pauseDurations, confirmations } = offer.meta;
   const draft: Analysis = {
     id,
     name: offer.meta.name,
@@ -545,8 +569,34 @@ export async function restoreLiveBackup(
     source: offer.meta.source,
     status: 'recording',
     annotations: [],
+    ...(pauses ? { pauses } : {}),
+    ...(pauseDurations ? { pauseDurations } : {}),
+    ...(confirmations ? { confirmations } : {}),
   };
-  await saveSessionMeta(draft);
+
+  try {
+    for (const part of audioParts) {
+      const blob = await downloadCompanionFile(part.id, true);
+      if (!blob) throw new Error('backup_part_missing');
+      // Drive may hand back a generic type; the recording's own is what decoding expects.
+      await appendChunk(id, part.first, new Blob([blob], { type: offer.meta.mimeType }));
+      onProgress?.(++done, total);
+    }
+
+    const windowSets: Array<{ first: number; windows: WindowResult[] }> = [];
+    for (const part of windowParts) {
+      const blob = await downloadCompanionFile(part.id, true);
+      if (!blob) throw new Error('backup_part_missing');
+      windowSets.push({ first: part.first, windows: JSON.parse(await blob.text()) as WindowResult[] });
+      onProgress?.(++done, total);
+    }
+    await putSessionWindows(id, mergeWindowParts(windowSets));
+    await saveSessionMeta(draft);
+  } catch (e) {
+    // The backup is still whole on Drive: what came down is only room taken.
+    await dropUnclaimed(id).catch(() => { /* a next try clears them first */ });
+    throw e;
+  }
 
   const failure = await retryRecovery(draft);
   if (!failure) {

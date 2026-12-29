@@ -30,7 +30,7 @@ import { tunesetAbcEntry, tunesetAbcFileName, clampRepeat, MAX_REPEAT, tunesetAb
 import { fetchAbcLink } from '../services/abcLink';
 import { isTuneset, hasTunesetScore, CARD_TYPE_TUNE } from '../services/cardTypeService';
 import { appState, navigate, getContext, mutate } from '../store';
-import { showModal, closeModal, confirmModal, renderModalBody } from './modal';
+import { showModal, closeModal, closeModalOf, confirmModal, renderModalBody } from './modal';
 import { CardSearchField } from './cardSearchField';
 import { showNewCardModal, type NewCardPreset } from './theSessionImport';
 import { t } from '../services/i18nService';
@@ -39,8 +39,11 @@ import { downloadIcon } from './playbackIcons';
 import { transcriptionOfVersion } from '../transcription/cardLinks';
 import { viewMimeType } from '../services/heic';
 import { NEW_NOTE_NAME, isNote, isCollapsed, isMarkdownNote, noteFile, noteText } from '../services/notes';
-import { newItemId } from '../services/attachmentIds';
+import { newItemId, placeOf } from '../services/attachmentIds';
+import { attachmentListOf, type AttachmentOwner } from '../services/attachmentOwners';
 import { renderNotes } from './markdown';
+import { PRESSABLE } from './pressable';
+import { scrollMotion } from './motion';
 
 // ── MIME helpers ──────────────────────────────────────────────────────────────
 
@@ -61,38 +64,48 @@ function isPreviewable(entry: FileEntry): boolean {
  *  reading `entry.data`.
  *
  *  The single place attachments are opened from, so the waiting and the
- *  "needs the network" explanation have one home rather than five. */
+ *  "needs the network" explanation have one home rather than five.
+ *
+ *  The wait dismissed, nothing opens any more — neither the file nor a
+ *  failure: whoever walked away is doing something else by then, a note being
+ *  typed say. The bytes still land on the device, for the next opening. */
 export function withResolvedEntry(entry: ResolvableFile, use: (e: FileEntry) => void): Promise<void> {
   // A file already on this device resolves in a few milliseconds, and a dialog
   // that flashes for those is worse than none. One that has to come down from
   // Drive can take seconds, and silence there reads as a dead click — so the
   // wait appears only once it is real. Opening is a gesture, hence interactive.
   const work = hydratedEntry(entry, true);
-  const patience = setTimeout(() => showFetchingModal(entry.name), PATIENCE_MS);
-  let waited = false;
+  let waiting: HTMLElement | null = null;
+  let walkedAway = false;
+  const patience = setTimeout(() => {
+    waiting = showFetchingModal(entry.name, () => { walkedAway = true; });
+  }, PATIENCE_MS);
+  // THIS window, not the top one: until 2026-12-29 a late answer closed
+  // whatever was open by then, past its guard — a note half written included.
   const stop = () => {
     clearTimeout(patience);
-    if (waited) closeModal();
+    if (waiting) closeModalOf(waiting);
   };
-  setTimeout(() => { waited = true; }, PATIENCE_MS);
 
-  return work.then(e => { stop(); use(e); }).catch((e: unknown) => {
+  return work.then(e => { stop(); if (!walkedAway) use(e); }).catch((e: unknown) => {
     stop();
-    showResolveFailure(e, entry.name);
+    if (!walkedAway) showResolveFailure(e, entry.name);
   });
 }
 
 /** How long a fetch may take before it is worth saying something. */
 const PATIENCE_MS = 1000;
 
-function showFetchingModal(name: string): void {
+/** Returns the body it shows, to close it by. */
+function showFetchingModal(name: string, onDismiss: () => void): HTMLElement {
   const body = document.createElement('p');
   body.className = 'text-sm text-muted leading-relaxed';
   body.textContent = t('attachment.fetching.message', { name });
   // No button: nothing to decide, and it closes itself. Dismissable all the
   // same — the download carries on, and trapping someone behind a progress
   // message they cannot cancel is worse than letting them walk away.
-  showModal(t('attachment.fetching.title'), body, []);
+  showModal(t('attachment.fetching.title'), body, [], { onDismiss });
+  return body;
 }
 
 /** Opens an in-app link that is a plain file (remoteFile.ts) in the viewer an
@@ -112,7 +125,6 @@ function openRemoteFile(
   score?: Pick<PreviewModalOpts, 'audioSync' | 'onKeepRecording'>,
 ): void {
   const ctrl = new AbortController();
-  let shown = false;
   let walkedAway = false;
 
   const body = document.createElement('div');
@@ -128,14 +140,13 @@ function openRemoteFile(
   body.append(said, progress);
 
   const patience = setTimeout(() => {
-    shown = true;
     showModal(t('embed.file.fetchingTitle'), body, [], {
       onDismiss: () => { walkedAway = true; ctrl.abort(); },
     });
   }, PATIENCE_MS);
-  // closeModal only pops, it does not run onDismiss — so closing it here on
+  // closeModalOf only pops, it does not run onDismiss — so closing it here on
   // success is not mistaken for the user walking away.
-  const stop = () => { clearTimeout(patience); if (shown && !walkedAway) closeModal(); };
+  const stop = () => { clearTimeout(patience); closeModalOf(body); };
 
   fetchRemoteFile(entry.url, {
     signal: ctrl.signal,
@@ -172,7 +183,7 @@ function mimeIcon(entry: FileEntry): ComponentChild {
 }
 
 /** A platform's embed, by what it plays: a video for YouTube, a sound for the
- *  three audio services (embedService's PLATFORM_ICONS were characters). */
+ *  three audio services. */
 function platformIcon(platform: NonNullable<ReturnType<typeof detectPlatform>>): ComponentChild {
   return platform === 'youtube' ? <VideoIcon size={12} /> : <FileAudioIcon size={12} />;
 }
@@ -206,7 +217,7 @@ function useReorderDrag(
       e.dataTransfer?.setData('text/plain', String(index));
       setTimeout(() => el.classList.add('opacity-40'), 0);
     };
-    const onDragEnd = () => { el.classList.remove('opacity-40'); clearIndicator(scratch); };
+    const onDragEnd = () => { el.classList.remove('opacity-40'); clearIndicator(scratch); scratch.draggedIdx = null; };
     const onDragOver = (e: DragEvent) => {
       if (scratch.draggedIdx === null || scratch.draggedIdx === index) return;
       e.preventDefault();
@@ -320,7 +331,7 @@ function goToRow(e: MouseEvent, rowKey: string): void {
   const target = e.target instanceof Element ? e.target : null;
   if (target?.closest('a, .spoiler')) return;
   if (window.getSelection()?.toString()) return;
-  document.querySelector(`[data-from="${CSS.escape(rowKey)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  document.querySelector(`[data-from="${CSS.escape(rowKey)}"]`)?.scrollIntoView({ block: 'center', behavior: scrollMotion() });
   flashOrigin(document.body, rowKey);
 }
 
@@ -505,6 +516,7 @@ function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename,
         <span class="flex items-center gap-1 flex-1 min-w-0">
           <input
             ref={inputRef}
+            aria-label={t('fileViewer.rename')}
             class="input text-xs font-mono py-0.5 min-w-0 flex-1"
             value={draft}
             onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
@@ -525,6 +537,7 @@ function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename,
           class={`text-xs font-mono truncate flex-1 ${previewable ? 'text-muted hover:text-primary cursor-pointer transition-colors' : 'text-dim'}`}
           data-tour={isAbcFile(entry) ? 'attachment-abc' : undefined}
           // Favoriting a version isn't "editing" the card — available regardless of `editable`.
+          {...(previewable ? PRESSABLE : {})}
           onClick={!previewable ? undefined : onOpen ?? (() => void withResolvedEntry(entry, resolved => showPreviewModal(resolved, editable ? onSave : undefined, {
             initialIndex: entry.preferredIndex, favoriteIndex: entry.preferredIndex, onSetPreferredIndex,
             onRename: editable ? onRename : undefined, audioPresets, audioSync, onKeepRecording, onTranscribe, transcriptionOf,
@@ -624,7 +637,7 @@ function EmbedRowContent({ entry, onRemove, onEdit, editable, audioPresets, scor
           <span class="text-xs font-mono truncate flex-1 text-danger" title={t('embed.badUrl')}>{label}</span>
         )
       ) : (
-        <span class={`${labelClass} cursor-pointer`} title={entry.url} onClick={play}>{label}</span>
+        <span class={`${labelClass} cursor-pointer`} title={entry.url} {...PRESSABLE} onClick={play}>{label}</span>
       )}
 
       {/* Editing first, then what the row does, then removing — the order
@@ -791,7 +804,7 @@ function CardRefRowContent({ entry, onRemove, editable, glyph = <LinkIcon size={
       {resolved ? (
         <span
           class="text-xs font-mono truncate flex-1 text-muted hover:text-primary cursor-pointer transition-colors"
-          title={t('fileViewer.cardRef.open')} onClick={(e) => navigate({ view: 'card', cardId: resolved.id }, originOf(e))}
+          title={t('fileViewer.cardRef.open')} {...PRESSABLE} onClick={(e) => navigate({ view: 'card', cardId: resolved.id }, originOf(e))}
         >{resolved.name}</span>
       ) : (
         <>
@@ -924,21 +937,32 @@ export function CardRefList({ refs, editable, onRemove, onReorder, glyph, onSetR
   );
 }
 
-/** The editor's tab of TheSession's score at `i`, which is never edited itself
+/** Where `att` stands NOW in the card's, deck's or folder's own list — read at
+ *  the moment of each write, never at the opening (placeOf). -1: gone. */
+function placeNow(options: AttachmentListOptions, att: Attachment, i: number): number {
+  const owner = options.card ? { kind: 'card' as const, id: options.card.id } : options.owner;
+  return placeOf(owner ? attachmentListOf(appState.value, owner) : options.attachments, att, i);
+}
+
+/** One write on `att`, done where it stands now, and dropped once it is gone. */
+function onPlace(options: AttachmentListOptions, att: Attachment, i: number, write: (at: number) => void): void {
+  const at = placeNow(options, att, i);
+  if (at !== -1) write(at);
+}
+
+/** The editor's tab of TheSession's score `score` (at `i`), which is never edited itself
  *  — "Refresh ABC" replaces it whole: on a copy (theSessionCopy.ts), the
  *  viewer reopened on it where the card's files open. None where the card's
  *  files cannot be written. */
-function theSessionGate(options: AttachmentListOptions, i: number): ((version: number, carry?: AudioSyncCarry) => void) | undefined {
+function theSessionGate(options: AttachmentListOptions, score: FileAttachment, i: number): ((version: number, carry?: AudioSyncCarry) => void) | undefined {
   const card = options.card;
   if (!options.editable || !card || !options.onUpdateFile) return undefined;
-  return (version, carry) => void theSessionEditGate(card.id, i, version, (at, v, c) => {
+  return (version, carry) => void theSessionEditGate(card.id, placeNow(options, score, i), version, (at, v, c) => {
     const att = appState.value.cards[card.id]?.content.attachments[at];
     if (att?.type === 'file') void openResolvedScore(options, att, at, v, c);
   }, carry);
 }
 
-/** The save of the card's file at `i` from its viewer: none for a set's
- *  generated score, nor for TheSession's (theSessionGate). */
 /** A file row's key (navOrigin.ts): the row lit when the page is gone back
  *  to from where it led — its score's way to a transcription. */
 const fileRowKey = (i: number): string => `file:${i}`;
@@ -952,22 +976,20 @@ function transcriptionLink(options: AttachmentListOptions, att: FileAttachment, 
   const cardId = options.card?.id;
   if (!options.transcribe || !cardId || att.generatedBy || !isAbcFile(att)) return undefined;
   return (version) => {
-    const live = appState.value.cards[cardId]?.content.attachments[i];
-    return transcriptionOfVersion(live?.type === 'file' && live.name === att.name ? live : att, version, { cardId, index: i, from: fileRowKey(i) });
+    const at = placeNow(options, att, i);
+    const live = appState.value.cards[cardId]?.content.attachments[at];
+    return transcriptionOfVersion(live?.type === 'file' ? live : att, version, live ? { cardId, index: at, from: fileRowKey(at) } : undefined);
   };
 }
 
-/** `at`: the file's position — or how to find it again at the moment of the
- *  save, by its id (the review, 2026-12-15): a viewer stays open while a
- *  Drive pull may reorder the list, and a position taken at opening would
- *  write into whatever file now stands there. Gone: the save fails, said. */
-function fileSaver(options: AttachmentListOptions, att: FileAttachment, at: number | (() => number)): ((data: string) => PreviewSaveResult | Promise<PreviewSaveResult>) | undefined {
+/** The save of a file from its viewer: none for a set's generated score, nor
+ *  for TheSession's (theSessionGate). Gone meanwhile: the save fails, said. */
+function fileSaver(options: AttachmentListOptions, att: FileAttachment, i: number): ((data: string) => PreviewSaveResult | Promise<PreviewSaveResult>) | undefined {
   const onUpdateFile = options.onUpdateFile;
-  const index = typeof at === 'function' ? at : () => at;
   return onUpdateFile && att.generatedBy !== 'tuneset' && att.generatedBy !== 'thesession'
     ? (data) => {
-      const j = index();
-      return j === -1 ? 'failed' : onUpdateFile(j, data);
+      const at = placeNow(options, att, i);
+      return at === -1 ? 'failed' : onUpdateFile(at, data);
     }
     : undefined;
 }
@@ -976,6 +998,9 @@ function fileSaver(options: AttachmentListOptions, att: FileAttachment, at: numb
 
 export interface AttachmentListOptions {
   attachments: Attachment[];
+  /** The deck or folder they belong to, `card` being the card's: what each
+   *  write finds its file by, in the state as it is by then (placeNow). */
+  owner?: Pick<AttachmentOwner, 'kind' | 'id'>;
   editable: boolean;
   onAdd?: (a: Attachment) => void | Promise<void>;
   /** Adds a recording made while reading the card's score — the
@@ -1134,13 +1159,13 @@ async function openResolvedScore(
     transcriptionOf: transcriptionLink(options, att, i),
     initialIndex: editAt ?? openAt ?? att.preferredIndex,
     initialFace: editAt !== undefined ? 'both' : undefined,
-    editGate: att.generatedBy === 'thesession' ? theSessionGate(options, i) : undefined,
+    editGate: att.generatedBy === 'thesession' ? theSessionGate(options, att, i) : undefined,
     favoriteIndex: att.preferredIndex,
     onSetPreferredIndex: options.onSetPreferredIndex && att.generatedBy !== 'tuneset'
-      ? (index) => options.onSetPreferredIndex!(i, index)
+      ? (index) => onPlace(options, att, i, at => options.onSetPreferredIndex!(at, index))
       : undefined,
     onRename: editable && options.onRenameFile && att.generatedBy !== 'tuneset'
-      ? (name) => options.onRenameFile!(i, name)
+      ? (name) => onPlace(options, att, i, at => options.onRenameFile!(at, name))
       : undefined,
     // Rebuilt from the SAME resolved members, not from the live map: a reload
     // happens when the score preferences change, and re-reading the state
@@ -1198,15 +1223,6 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
 
   const scratch = useRef<DragScratch>({ draggedIdx: null, indicatorEl: null }).current;
 
-  // The list as it stands now, for a viewer opened earlier: its saves find
-  // their note again by id (the list may have moved meanwhile).
-  const latest = useRef(attachments);
-  latest.current = attachments;
-  /** Where `att` stands in the list NOW, by its id; its position at render
-   *  time when it has none yet (a list not settled). -1: gone. */
-  const indexNow = (att: Attachment, i: number): number =>
-    att.itemId ? latest.current.findIndex(a => a.itemId === att.itemId) : i;
-
   /** The « Note » entry: a blank page opened straight in the viewer, its
    *  source side, and added unfolded at its first save — not before, so that
    *  a viewer closed without a word leaves nothing behind. The next saves
@@ -1220,7 +1236,7 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
     showPreviewModal(draft, async (data) => {
       try {
         if (!added) { added = true; await onAdd({ ...draft, data }); return; }
-        const i = latest.current.findIndex(a => a.itemId === draft.itemId);
+        const i = placeNow(options, draft, -1);
         if (i === -1) return 'failed';
         await options.onUpdateFile?.(i, data);
       } catch { return 'failed'; }
@@ -1294,7 +1310,7 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
             <IconButton
               data-tour="content-add"
               label={t('fileViewer.addAttachment')}
-              onClick={(e) => addMenu.open(e.clientX, e.clientY)}
+              onClick={addMenu.openFrom}
             >
               <PlusIcon size={14} />
             </IconButton>
@@ -1322,7 +1338,7 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
               ) : att.type === 'file' ? (
                 <FileRowContent
                   entry={resolve(att) as FileEntry & { preferredIndex?: number }}
-                  onRemove={() => onRemove(i)} editable={editable}
+                  onRemove={() => onPlace(options, att, i, onRemove)} editable={editable}
                   // A gear rather than the clef: this file is produced by the
                   // app, not attached by the user, and that is worth seeing.
                   glyph={att.generatedBy === 'tuneset' ? <GearIcon size={12} filled /> : undefined}
@@ -1330,11 +1346,11 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
                   // fused set is a single page — so neither editing its text
                   // nor starring a version applies to it. TheSession's is
                   // edited on a copy.
-                  onSave={fileSaver(options, att, () => indexNow(att, i))}
-                  editGate={att.generatedBy === 'thesession' ? theSessionGate(options, i) : undefined}
+                  onSave={fileSaver(options, att, i)}
+                  editGate={att.generatedBy === 'thesession' ? theSessionGate(options, att, i) : undefined}
                   // Its name is derived from the set's, so it has none of its own to change.
-                  onRename={onRenameFile && att.generatedBy !== 'tuneset' ? (name) => onRenameFile(i, name) : undefined}
-                  onSetPreferredIndex={onSetPreferredIndex && att.generatedBy !== 'tuneset' ? (index) => onSetPreferredIndex(i, index) : undefined}
+                  onRename={onRenameFile && att.generatedBy !== 'tuneset' ? (name) => onPlace(options, att, i, at => onRenameFile(at, name)) : undefined}
+                  onSetPreferredIndex={onSetPreferredIndex && att.generatedBy !== 'tuneset' ? (index) => onPlace(options, att, i, at => onSetPreferredIndex(at, index)) : undefined}
                   audioPresets={onSetAudioPresets ? audioPresetsBinding(att, i, onSetAudioPresets, card, !!options.transcribe) : undefined}
                   // A film too (2026-11-28, the user): a lesson filmed, a tune
                   // played in a session — its sound, whole, into the module.
@@ -1355,14 +1371,14 @@ export function AttachmentList({ options }: { options: AttachmentListOptions }) 
                       if (e) downloadBlob(base64ToBlob(e.data, e.mimeType), tunesetAbcFileName(card.name));
                     })
                     : undefined}
-                  pin={isNote(att) && onSetCollapsed ? { pinned: !isCollapsed(att), toggle: () => { const j = indexNow(att, i); if (j !== -1) onSetCollapsed(j, !isCollapsed(att)); } } : undefined}
+                  pin={isNote(att) && onSetCollapsed ? { pinned: !isCollapsed(att), toggle: () => onPlace(options, att, i, at => onSetCollapsed(at, !isCollapsed(att))) } : undefined}
                 />
               ) : att.type === 'card' ? (
-                <CardRefRowContent entry={att} onRemove={() => onRemove(i)} editable={editable} />
+                <CardRefRowContent entry={att} onRemove={() => onPlace(options, att, i, onRemove)} editable={editable} />
               ) : (
                 <EmbedRowContent
-                  entry={att} onRemove={() => onRemove(i)} editable={editable}
-                  onEdit={onUpdateLink ? () => showEditLinkModal(att, (next) => onUpdateLink(i, next)) : undefined}
+                  entry={att} onRemove={() => onPlace(options, att, i, onRemove)} editable={editable}
+                  onEdit={onUpdateLink ? () => showEditLinkModal(att, (next) => onPlace(options, att, i, at => onUpdateLink(at, next))) : undefined}
                   audioPresets={onSetAudioPresets ? linkPresetsBinding(att, i, onSetAudioPresets, card, !!options.transcribe) : undefined}
                   score={isAbcLink(att) ? { audioSync: cardAudioSync(attachments, card?.id), onKeepRecording: options.onKeepRecording } : undefined}
                 />

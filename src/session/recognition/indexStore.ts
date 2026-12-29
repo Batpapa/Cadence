@@ -71,14 +71,18 @@ async function keptIndex(d: ExternalIndexDescriptor): Promise<TuneIndexData | un
  *  recognition to the next, so only versions added or edited since are
  *  converted again. A new key whenever the reading changes, every version
  *  converted again once: 'cardContours' (abc2midi, ornaments kept),
- *  'cardContours2' (abc2midi, ornaments out, 2026-12-17), this one since
- *  2026-12-18 (Cadence's reader, abcContour.ts). */
-export const KV_CARD_CONTOURS = 'cardContours3';
+ *  'cardContours2' (abc2midi, ornaments out, 2026-12-17), 'cardContours3'
+ *  (Cadence's reader, abcContour.ts, 2026-12-18: an `R: hornpipe` read with
+ *  one note in two, `G>F` without its F, nothing of a tune without its X: or
+ *  K:), this one since 2026-12-29. */
+export const KV_CARD_CONTOURS = 'cardContours4';
 /** The caches before, deleted when a recognition starts (ffWorker.ts).
  *  LEGACY until 2027-06-17 — the cards' contours kept under 'cardContours', not written since 2026-12-17 (535ec86): this key and its delete in ffWorker.ts. */
 export const KV_CARD_CONTOURS_ABC2MIDI_ORNAMENTS = 'cardContours';
 /** LEGACY until 2027-06-18 — the cards' contours made by abc2midi under 'cardContours2', not written since 2026-12-18 (535ec86): this key and its delete in ffWorker.ts. */
 export const KV_CARD_CONTOURS_ABC2MIDI = 'cardContours2';
+/** LEGACY until 2027-06-29 — the cards' contours under 'cardContours3', their hornpipes swung, not written since 2026-12-29 (after b140dfa): this key and its delete in ffWorker.ts. */
+export const KV_CARD_CONTOURS_SWUNG = 'cardContours3';
 
 /** What a recognition is doing before it can start, step by step — said rather
  *  than one "loading" line, which, once the cards came in (2026-11-16), could
@@ -248,9 +252,16 @@ export async function loadExternalIndex(d: ExternalIndexDescriptor, onProgress?:
   }
 
   const downloaded = await fetchIndex(d, onProgress, contours);
-  await kvSet(indexStorageKey(d), downloaded);
-  const meta = d.metaUrl ? await fetchMeta(d) : { v: today() };
-  if (meta) await kvSet(metaKey(d), meta);
+  try {
+    await kvSet(indexStorageKey(d), downloaded);
+    const meta = d.metaUrl ? await fetchMeta(d) : { v: today() };
+    if (meta) await kvSet(metaKey(d), meta);
+  } catch (e) {
+    // Not stored (the device's storage full, refused): used for this
+    // recognition all the same, as TheSession's is (theSessionIndex.ts) —
+    // thrown, it stopped the recognition whole, every other index included.
+    console.warn(`[index] ${d.id} could not be kept on this device`, e);
+  }
   return downloaded;
 }
 
@@ -373,14 +384,41 @@ export interface SettingAbcMeta {
 interface AbcLookup {
   promise: Promise<Map<string, SettingAbcMeta> | null> | null;
   map: Map<string, SettingAbcMeta> | null;
+  /** Which copy `map` was read off (copyStamp). */
+  stamp: string;
   looks: number;
+  rereading: boolean;
 }
 const lookups = new Map<string, AbcLookup>();
 const lookupOf = (index: string): AbcLookup => {
   let l = lookups.get(index);
-  if (!l) lookups.set(index, l = { promise: null, map: null, looks: 0 });
+  if (!l) lookups.set(index, l = { promise: null, map: null, stamp: '', looks: 0, rereading: false });
   return l;
 };
+
+/** Which copy of an index this device keeps, off its small meta alone: the
+ *  build it is, or its version. Not the whole meta, whose `nextCheck` moves
+ *  with the copy unchanged. */
+async function copyStamp(d: ExternalIndexDescriptor): Promise<string> {
+  const meta = await kvGet<Partial<BuiltIndexMeta & IndexMeta>>(metaKey(d));
+  return String(meta?.built?.at ?? meta?.v ?? '');
+}
+
+async function readAbcMap(d: ExternalIndexDescriptor): Promise<{ map: Map<string, SettingAbcMeta>; stamp: string } | null> {
+  // Read before the copy, as it is written after it: a copy replaced in
+  // between is read once more, never taken for the new one.
+  const stamp = await copyStamp(d);
+  const cached = await keptIndex(d);
+  if (!cached) return null;
+  const map = new Map<string, SettingAbcMeta>();
+  for (const id in cached.indexData.settings) {
+    const s = cached.indexData.settings[id]!;
+    // Keyed as the copy kept (the index's own ids), named as the merged
+    // index names them.
+    map.set(id, { abc: cached.abcStrings[id] ?? '', meter: s.meter, mode: s.mode, dance: s.dance, ...(s.unit ? { unit: s.unit } : {}), tune_id: indexedId(d.id, s.tune_id) });
+  }
+  return { map, stamp };
+}
 
 /** An absent index is NOT kept: only the recognition worker downloads it, and
  *  a device that received its analyses through Drive has never run one. Kept,
@@ -395,23 +433,15 @@ export function getSettingAbcMeta(settingId: string): Promise<SettingAbcMeta | n
   const l = lookupOf(d.id);
   if (!l.promise) {
     const look = ++l.looks;
-    l.promise = (async () => {
-      const cached = await keptIndex(d);
-      if (!cached) {
-        // Unless a newer look has started meanwhile (noteTuneIndexCached).
-        if (look === l.looks) l.promise = null;
-        return null;
-      }
-      const map = new Map<string, SettingAbcMeta>();
-      for (const id in cached.indexData.settings) {
-        const s = cached.indexData.settings[id]!;
-        // Keyed as the copy kept (the index's own ids), named as the merged
-        // index names them.
-        map.set(id, { abc: cached.abcStrings[id] ?? '', meter: s.meter, mode: s.mode, dance: s.dance, ...(s.unit ? { unit: s.unit } : {}), tune_id: indexedId(d.id, s.tune_id) });
-      }
-      l.map = map;
-      return map;
-    })();
+    // Neither an absence nor a failed read is kept — unless a newer look has
+    // started meanwhile (noteTuneIndexCached).
+    const letGo = () => { if (look === l.looks) l.promise = null; };
+    l.promise = readAbcMap(d).then(read => {
+      if (!read) { letGo(); return null; }
+      l.map = read.map;
+      l.stamp = read.stamp;
+      return read.map;
+    }, (e: unknown) => { letGo(); throw e; });
   }
   return l.promise.then(map => map?.get(localIdOf(settingId)) ?? carriedMeta(settingId));
 }
@@ -425,16 +455,40 @@ function carriedMeta(settingId: string): SettingAbcMeta | null {
 
 const indexCachedListeners = new Set<() => void>();
 
+/** A table already loaded, read again if its copy has been replaced since: a
+ *  build of TheSession's index, the refresh of an added one. The old table
+ *  answers until the new one is read — and stays if it cannot be. */
+async function rereadIfReplaced(d: ExternalIndexDescriptor, l: AbcLookup): Promise<void> {
+  if (l.rereading) return;
+  l.rereading = true;
+  try {
+    if (await copyStamp(d) === l.stamp) return;
+    const read = await readAbcMap(d);
+    if (!read) return;
+    l.map = read.map;
+    l.stamp = read.stamp;
+    l.promise = Promise.resolve(read.map);
+    for (const listener of indexCachedListeners) listener();
+  } catch { /* looked at again next time */ } finally {
+    l.rereading = false;
+  }
+}
+
 /** Main thread, from recognitionClient.ts: the worker is ready, so the indexes
- *  it searched are in IndexedDB now. Whatever found one missing is told to
- *  look again. */
+ *  it searched are in IndexedDB now; and from theSessionRebuild.ts, once a new
+ *  build is. Whatever found one missing is told to look again, and a table
+ *  whose copy was replaced is read again. */
 export function noteTuneIndexCached(): void {
   // The lists of tunes are read again (indexTunes): a copy may have come, or
   // been refreshed, since.
   tuneLists.clear();
   let again = false;
-  for (const l of lookups.values()) {
-    if (l.map) continue;
+  for (const [id, l] of lookups) {
+    if (l.map) {
+      const d = externalIndexOf(id);
+      if (d) void rereadIfReplaced(d, l);
+      continue;
+    }
     l.promise = null;
     again = true;
   }

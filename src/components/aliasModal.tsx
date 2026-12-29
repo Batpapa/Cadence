@@ -39,13 +39,19 @@ function AliasRow({ cardId, alias, index, editing, onEdit, onDone }: {
   const [note, setNote] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // Set when the edit is over, however it ended. Chrome blurs the field as it is
+  // removed, and that blur must not save what Escape cancelled, nor rename
+  // whatever alias has the row's place after "use as name" or a removal.
+  const settled = useRef(false);
+  const finish = () => { settled.current = true; onDone(); };
+
   // The field is filled when the edit STARTS, in the click, not in an effect:
   // an effect runs after the field is on screen, and wrote the old text over
   // whatever was typed first (caught in the browser, 2026-09-17). Focus is a
   // layout effect for a related reason: given after paint, a quick Escape
   // landed before the field had focus and closed the whole dialog instead of
   // cancelling the edit.
-  const startEdit = () => { setValue(alias); setNote(null); onEdit(); };
+  const startEdit = () => { settled.current = false; setValue(alias); setNote(null); onEdit(); };
   useLayoutEffect(() => {
     if (editing && inputRef.current) { focusIfDesktop(inputRef.current); inputRef.current.select(); }
   }, [editing]);
@@ -55,19 +61,20 @@ function AliasRow({ cardId, alias, index, editing, onEdit, onDone }: {
   /** Enter keeps the field open on a refused name, to say why; leaving the
    *  field (`leaving`) gives up on it instead, as Escape does. */
   const commit = (leaving: boolean) => {
+    if (settled.current) return;
     const card = appState.value.cards[cardId];
-    if (!card) { onDone(); return; }
+    if (!card) { finish(); return; }
     // The field itself, not the state: a paste followed at once by Enter can
     // reach this before the render that would have updated `value`.
     const v = (inputRef.current?.value ?? value).trim();
-    if (v === alias || v === '') { onDone(); return; }
+    if (v === alias || v === '') { finish(); return; }
     const problem = aliasProblem(card, v, index);
     if (problem) {
-      if (leaving) onDone(); else setNote(problemNote(problem, v));
+      if (leaving) finish(); else setNote(problemNote(problem, v));
       return;
     }
     void edit(c => { renameAlias(c, index, v); });
-    onDone();
+    finish();
   };
 
   return (
@@ -77,6 +84,7 @@ function AliasRow({ cardId, alias, index, editing, onEdit, onDone }: {
           <input
             ref={inputRef}
             type="text"
+            aria-label={t('card.aliases.rename')}
             class="input flex-1 min-w-0 text-sm py-1"
             value={value}
             onInput={(e) => { setValue((e.target as HTMLInputElement).value); setNote(null); }}
@@ -85,7 +93,7 @@ function AliasRow({ cardId, alias, index, editing, onEdit, onDone }: {
               if (e.key === 'Enter') { e.preventDefault(); commit(false); }
               // Marked handled so the shell's Escape cancels the edit rather
               // than closing the whole dialog.
-              if (e.key === 'Escape') { e.preventDefault(); onDone(); }
+              if (e.key === 'Escape') { e.preventDefault(); finish(); }
             }}
           />
         ) : (
@@ -95,7 +103,7 @@ function AliasRow({ cardId, alias, index, editing, onEdit, onDone }: {
           label={t('card.aliases.useAsName')}
           // Before the input's blur commits: the swap must see the list as it is.
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { onDone(); void edit(c => promoteAliasToName(c, index)); }}
+          onClick={() => { finish(); void edit(c => promoteAliasToName(c, index)); }}
         >
           <PromoteIcon size={14} />
         </IconButton>
@@ -112,7 +120,7 @@ function AliasRow({ cardId, alias, index, editing, onEdit, onDone }: {
           class="hover:text-danger"
           label={t('card.aliases.remove')}
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { onDone(); void edit(c => removeAlias(c, index)); }}
+          onClick={() => { finish(); void edit(c => removeAlias(c, index)); }}
         >
           <TrashIcon size={14} />
         </IconButton>

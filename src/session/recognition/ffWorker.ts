@@ -1,7 +1,9 @@
 import { Analyzer, TuneSearch } from '../../../vendor/cadence-transcriptor/cadence_transcriptor.js';
+import { CaptureClock } from './captureClock';
+import type { CapturedChunk } from '../audio/pcmWorklet';
 import { wasmAnalyser } from '../../../transcriptor/src/unified/index.ts';
 import type { TakeLevel } from '../../../transcriptor/src/unified/takeLevel.ts';
-import { loadExternalIndex, prefixedIndex, KV_CARD_CONTOURS, KV_CARD_CONTOURS_ABC2MIDI, KV_CARD_CONTOURS_ABC2MIDI_ORNAMENTS, type ContourMaker, type IndexProgress } from './indexStore';
+import { loadExternalIndex, prefixedIndex, KV_CARD_CONTOURS, KV_CARD_CONTOURS_ABC2MIDI, KV_CARD_CONTOURS_ABC2MIDI_ORNAMENTS, KV_CARD_CONTOURS_SWUNG, type ContourMaker, type IndexProgress } from './indexStore';
 import type { ExternalIndexDescriptor } from './externalIndex';
 import { loadTheSessionIndex } from './theSessionIndex';
 import { abcVersionHash, buildCardIndex, type CardIndexTune } from './cardIndex';
@@ -83,7 +85,7 @@ export type FFWorkerRequest =
   | { type: 'cards'; tunes: CardIndexTune[] }
   | { type: 'worklet-port'; port: MessagePort }
   | { type: 'pcm'; buffer: ArrayBuffer; ack?: boolean }
-  | { type: 'live-resume' }
+  | { type: 'live-resume'; at: number }
   | { type: 'stop' }
   /** The twins of a tune's version in the loaded search (twins.ts) — never
    *  asked of a live recording's worker, which would hold its windows meanwhile. */
@@ -157,26 +159,14 @@ const SEARCH_VERSION = 'cadence 2026-12-09';
 let recognition: UnifiedRecognition | null = null;
 let totalSamples = 0;     // global sample counter since start (time source of truth)
 
-// #16: same class of bug as the file-import decode deficit (see
-// streamingFileSource.ts) but via a different mechanism — on a long live
-// session (phone, hours, real CPU contention), the browser can skip audio
-// worklet render quanta entirely (a well-known glitch under load); those
-// samples never arrive here at all, so totalSamples silently falls behind
-// real elapsed time with nothing to signal it happened. Only ever relevant
-// to the worklet (live) path — file import feeds PCM via the `pcm` message
-// instead, with its own PTS-based catch-up upstream. `null` = not anchored yet;
-// the first worklet chunk sets it. A live-resume does not null it, it
-// re-anchors directly — and LiveSession.resume() sends that BEFORE restarting
-// the audio, because a chunk arriving first would have the whole pause padded
-// as silence. See the comment there.
-let liveWallClockAnchorMs: number | null = null;
-const LIVE_DEFICIT_SAFETY_MARGIN_S = 1;
+/** Live: when the samples were captured, against how many came. */
+let captureClock = new CaptureClock(sampleRate);
 
 /** A new recognition for the next recording, on the loaded index. */
 function newRecognition(): void {
   if (!query) return;
   totalSamples = 0;
-  liveWallClockAnchorMs = null;
+  captureClock = new CaptureClock(sampleRate);
   liveFailed = false;
   recognition = new UnifiedRecognition({
     rate: sampleRate,
@@ -198,16 +188,11 @@ function newRecognition(): void {
   });
 }
 
-/** Pads the recording with silence if totalSamples has fallen behind real
- *  wall-clock time since the anchor — called once per worklet message, before
- *  the new chunk is fed, never for file-import PCM. */
-function padToWallClock(): void {
-  if (liveWallClockAnchorMs === null) {
-    liveWallClockAnchorMs = Date.now() - (totalSamples / sampleRate) * 1000;
-    return;
-  }
-  const expectedSamples = Math.round(((Date.now() - liveWallClockAnchorMs) / 1000) * sampleRate);
-  const deficit = expectedSamples - totalSamples - Math.round(LIVE_DEFICIT_SAFETY_MARGIN_S * sampleRate);
+/** Silence in the place of the sound that never came before a chunk captured
+ *  at `at` (captureClock.ts) — called once per worklet message, before the
+ *  chunk is fed, never for file-import PCM. */
+function padToWallClock(at: number): void {
+  const deficit = captureClock.missing(at, totalSamples);
   if (deficit > 0) {
     // A second of silence at a time: the decoder takes any chunking, and a
     // gap of minutes in one array was hundreds of MB at once on a phone.
@@ -263,9 +248,10 @@ const indexContours: ContourMaker = async () => {
  *  there are none — and the contour cache keeps exactly the versions still on
  *  the cards. A TheSession tune keeps its own names. */
 async function mergeCardIndex(search: TuneSearch, aliases: Record<string, string[]>, tunes: CardIndexTune[]): Promise<void> {
-  // the caches of before, their contours made by abc2midi (indexStore.ts)
+  // the caches of before (indexStore.ts)
   void kvDelete(KV_CARD_CONTOURS_ABC2MIDI_ORNAMENTS).catch(() => { /* a cache: nothing lost */ });
   void kvDelete(KV_CARD_CONTOURS_ABC2MIDI).catch(() => { /* a cache: nothing lost */ });
+  void kvDelete(KV_CARD_CONTOURS_SWUNG).catch(() => { /* a cache: nothing lost */ });
   if (!tunes.length) return;
   const cached = (await kvGet<Record<string, string>>(KV_CARD_CONTOURS).catch(() => undefined)) ?? {};
   // Every version not in the cache: buildCardIndex converts each of them.
@@ -380,16 +366,16 @@ let liveFailed = false;
  *  arrivals after a resume are always visible, however rare they are. */
 let verboseChunks = 3;
 
-function handleWorkletPcm(buffer: ArrayBuffer): void {
+function handleWorkletPcm({ buffer, at }: CapturedChunk): void {
   workletChunks++;
   if (DEBUG_LIVE_AUDIO && (verboseChunks-- > 0 || workletChunks % 20 === 0)) {
     post({
       type: 'debug',
       line: `chunk #${workletChunks} samples=${buffer.byteLength / 4} total=${(totalSamples / sampleRate).toFixed(1)}s `
-        + `decoded=${(recognition?.heard ?? 0).toFixed(1)}s anchor=${liveWallClockAnchorMs === null ? 'null' : 'set'}`,
+        + `decoded=${(recognition?.heard ?? 0).toFixed(1)}s`,
     });
   }
-  padToWallClock();
+  padToWallClock(at);
   handlePcm(buffer);
 }
 
@@ -445,7 +431,7 @@ function onRequest(e: MessageEvent<FFWorkerRequest>): void {
         // Out of onRequest's try: an error here went up to the page uncaught,
         // and the live screen said nothing of a recognition gone dead
         // (2026-11-02). Said once — every chunk after would fail the same.
-        msg.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
+        msg.port.onmessage = (ev: MessageEvent<CapturedChunk>) => {
           if (liveFailed) return;
           try {
             handleWorkletPcm(ev.data);
@@ -475,15 +461,14 @@ function onRequest(e: MessageEvent<FFWorkerRequest>): void {
         break;
       case 'live-resume':
         // A deliberate pause/resume must NOT be padded as if it were lost
-        // audio — re-anchor so "expected samples" picks up exactly where
-        // totalSamples already is, with no gap to catch up on.
-        liveWallClockAnchorMs = Date.now() - (totalSamples / sampleRate) * 1000;
+        // audio.
+        captureClock.resume(msg.at);
         // The music after a pause is not the music before it: the tempo shown
         // starts again. (The decoder goes on: the file joins the two.)
         recognition?.restartTempo();
         if (DEBUG_LIVE_AUDIO) {
           verboseChunks = 3;   // make the first arrivals after this visible
-          post({ type: 'debug', line: `live-resume recu, re-ancre a total=${(totalSamples / sampleRate).toFixed(1)}s` });
+          post({ type: 'debug', line: `live-resume recu, total=${(totalSamples / sampleRate).toFixed(1)}s` });
         }
         break;
       case 'stop':

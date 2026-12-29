@@ -32,7 +32,7 @@ describe('the key of the twins\' search', () => {
     expect(key).toContain('thesession@');
     expect(key).toContain('built:1000');
     expect(key).toContain('v:20000');
-    expect(key).toContain('cards@cards-1');
+    expect(key).toContain('cardContours4@cards-1');
     expect(await twinsSearchKey(plan(), () => 'cards-1')).toBe(key);
   });
 

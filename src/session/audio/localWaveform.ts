@@ -1,5 +1,5 @@
 import { openAudioInput } from './clipExtract';
-import { PEAK_BUCKET_S } from '../ui/boundEditorModel';
+import { PEAK_BUCKET_S } from '../boundEditorModel';
 
 // ── A waveform for one stretch of a recording ────────────────────────────────
 // The session player has never drawn a waveform, and for good reason: an

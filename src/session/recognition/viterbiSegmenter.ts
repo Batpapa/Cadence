@@ -1,14 +1,13 @@
 import type { WindowResult, WindowCandidate, Detection, DetectionAlternate, DetectionEvidence, DetectionEvent } from '../model';
 import { StreamingViterbiDecoder, cutSegment, filterShortSegments, hideUnclearTail, mergeNearbySameTune, type DetectedTuneSegment } from './viterbiDetector';
 import { pitchCuts, segmentPitch } from './pitchSplit';
-import { IncrementalTimelineBuilder, UNKNOWN_STATE } from './temporalObservationBuilder';
+import { IncrementalTimelineBuilder, UNKNOWN_STATE, leadsAsGroup } from './temporalObservationBuilder';
 import { DETECTION_TEMPORAL_CONFIG, type DetectionTemporalConfig } from './detectionTemporalConfig';
 
 // ── Incremental adapter over the Viterbi detector ───────────────────────────
 // Wraps StreamingViterbiDecoder for the worker's window-by-window feed (both
-// live and import go through the exact same maybeAnalyzeLive() loop in
-// ffWorker.ts — import is just "faster than real time", not a different code
-// path).
+// live and import go through the same unifiedRecognition.ts — import is just
+// "faster than real time", not a different code path).
 //
 // 2026-08-23: used to call runViterbiDetection() — a stateless global decode
 // over the WHOLE recording — from scratch on every single window, which is
@@ -332,7 +331,9 @@ export class IncrementalViterbiSegmenter {
     // tune showed. What is on screen when Stop is pressed stays.
     // ...but it must first have named its tune clearly once (tailClearLead,
     // 2026-11-07): until then the screen names nothing rather than a guess.
-    const tailChecked = hideUnclearTail(result.segments, this.windows, this.cfg.tailClearLead, this.cfg.tailClearLeadOverThird);
+    const { flatWindowGroup: group, flatWindowTopN: topN, flatWindowMarginThreshold: margin } = this.cfg;
+    const tailChecked = hideUnclearTail(result.segments, this.windows, this.cfg.tailClearLead, this.cfg.tailClearLeadOverThird,
+      group && (cs => leadsAsGroup(cs, topN, margin, group)));
     const filteredSegments = filterShortSegments(tailChecked, timeline, this.cfg.minSegmentWindows, true);
     // Bridges a brief UNKNOWN drop between two occurrences of the same tune
     // (e.g. a couple of quiet/noisy windows mid-performance) into one
@@ -374,7 +375,7 @@ export class IncrementalViterbiSegmenter {
       // is a filter() of result.segments, so surviving elements are the exact
       // same object references, not copies.
       const openEnded = seg === lastSegment;
-      // Safe from ANY future revision — not just to Viterbi's own raw state
+      // Safe from any future revision of the PATH — not just Viterbi's own raw state
       // path (result.convergedThroughIndex — see its doc), but also to
       // mergeNearbySameTune still bridging a same-tune neighbour in from
       // later: that only ever happens within sameTuneMergeGapWindows of this
@@ -382,6 +383,12 @@ export class IncrementalViterbiSegmenter {
       // past it rules out a same-tune merge arriving after the fact too.
       // filterShortSegments' rank-1 confirmation only ever looks at a
       // segment's OWN window range, already covered by convergence alone.
+      // NOT covered: the pitch split (pitchCuts, above), read over the whole of a
+      // tune still going on. Its cut can move or go away as windows come, and a
+      // part it had closed as final then grows again under the same id. The list
+      // at the end is the same either way; whoever acts on `finalized` during the
+      // recording must accept the detection again with other bounds (takeSettled
+      // and the alignment requests do).
       const lastWindowIndex = seg.firstWindowIndex + seg.windowCount - 1;
       const finalized = forceFinalizeAll
         || result.convergedThroughIndex >= lastWindowIndex + this.cfg.sameTuneMergeGapWindows;
@@ -422,8 +429,8 @@ export class IncrementalViterbiSegmenter {
     // because finalization used to be a time-based GUESS, so "it looked
     // confirmed" was the best available proxy for "probably real, just
     // superseded". Now that finalization is driven by
-    // ViterbiResult.convergedThroughIndex — an exact, provable guarantee, not
-    // a guess — a segment only ever reaches this loop while genuinely
+    // ViterbiResult.convergedThroughIndex — an exact, provable guarantee on
+    // the path, not a guess — a segment only ever reaches this loop while genuinely
     // unproven, so closing it as if the guess were reliable is exactly the
     // "doublons consécutifs pas fusionnés" bug reported 2026-08-20/21 (two
     // separate "Rolling Waves, The" results from one performance): the

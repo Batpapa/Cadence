@@ -48,7 +48,7 @@ export function EvidenceBars({ followed, tuneId, large = false }: {
       {heights.map((h, k) => (
         <span
           key={k}
-          class={`block rounded-[1px] ${large ? 'w-[3.5px]' : 'w-[2.5px]'} ${
+          class={/* ui-ok: 1 px on a bar 2.5 px wide */ `block rounded-[1px] ${large ? 'w-[3.5px]' : 'w-[2.5px]'} ${
             !tracked ? 'outline-dashed outline-1 -outline-offset-1 outline-dim/70' : k < lit ? '' : 'bg-border'}`}
           style={{ height: `${h}px`, ...(tracked && k < lit ? lightStyle : {}) }}
         />

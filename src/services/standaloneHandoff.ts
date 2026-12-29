@@ -1,9 +1,12 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import type { AppContext } from '../types';
 import type { Analysis } from '../session/model';
+import { loadSessionMeta } from '../session/db';
 import { importAnalysis } from './sessionShareService';
 import { tuneAnalyserOffered } from './extensions';
 import { ownedCopy } from './ownedBlob';
+import { reportSaveFailure } from './saveHealth';
+import { generateId } from '../utils';
 
 // ── Analyses carried from the standalone analyser into an account ────────────
 // (2026-10-26) TuneAnalyser/ keeps nothing; its "Sign in to Cadence to keep
@@ -24,6 +27,13 @@ const STORE = 'analyses';
 interface Staged {
   session: Analysis;
   audio: Blob | null;
+}
+
+/** As it waits: with the id it will have in the app, drawn once, so that an
+ *  import cut half-way is done over rather than done twice. Absent from what
+ *  was left before 2026-12-29. */
+interface Waiting extends Staged {
+  id?: string;
 }
 
 let _db: IDBPDatabase | null = null;
@@ -49,7 +59,8 @@ export async function stageAnalyses(items: ReadonlyArray<Staged>): Promise<void>
   // the transaction opens: one that waits on anything but its own requests
   // (arrayBuffer here) is closed by the browser — "The transaction has
   // finished" (2026-10-26).
-  const copies: Staged[] = await Promise.all(items.map(async item => ({
+  const copies: Waiting[] = await Promise.all(items.map(async item => ({
+    id: generateId(),
     session: item.session,
     audio: item.audio ? await ownedCopy(item.audio) : null,
   })));
@@ -64,8 +75,8 @@ export async function hasStagedAnalyses(): Promise<boolean> {
 }
 
 /** The app's side, once a user is open. Each analysis is removed as soon as
- *  it is in: one failing half-way leaves only the ones not yet imported,
- *  tried again with the next user opened, none of them twice. */
+ *  it is in. One that fails stays, tried again with the next user opened, and
+ *  the others go on; the failure is told once, by the "Not saved" pill. */
 export async function importStagedAnalyses(ctx: AppContext): Promise<void> {
   const d = await db();
   const keys = await d.getAllKeys(STORE);
@@ -81,13 +92,17 @@ export async function importStagedAnalyses(ctx: AppContext): Promise<void> {
     });
   }
 
-  for (const key of keys) {
-    const item = await d.get(STORE, key) as Staged | undefined;
+  for (const key of keys) try {
+    const item = await d.get(STORE, key) as Waiting | undefined;
     // A copy of its bytes, not the Blob read here: this row is deleted right
     // after, and on an iPhone the recording, read back from the analyser
     // before the page let go of that Blob, pointed at the deleted row's file
     // (services/ownedBlob.ts). One at a time, so one recording in memory.
-    if (item) await importAnalysis(item.session, item.audio && await ownedCopy(item.audio));
+    // Already in: the last import was cut between the two.
+    const there = item?.id !== undefined && await loadSessionMeta(item.id) !== undefined;
+    if (item && !there) await importAnalysis(item.session, item.audio && await ownedCopy(item.audio), item.id ?? generateId());
     await d.delete(STORE, key);
+  } catch (e) {
+    reportSaveFailure('handoff', e);
   }
 }

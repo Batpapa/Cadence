@@ -51,8 +51,25 @@ function firstNoteGain(swing: number): number {
 
 /** Whether this metre is one swung here — three quavers to the beat — rather
  *  than by abcjs. 3/8 is in: abcjs counts it in threes too (abc_tune.js). */
-function isCompoundMeter(meter: MeterFraction): boolean {
+export function isCompoundMeter(meter: MeterFraction): boolean {
   return meter.den === 8 && meter.num % 3 === 0;
+}
+
+/** Where a written moment is heard, both counted from a beat. */
+export function jigBeatWarp(swing: number): (t: number) => number {
+  // The three parts, in quavers.
+  const k = firstNoteGain(swing);
+  const a = 1 + k;
+  const b = JIG_SWING_SHAPE === 'longShortShort' ? 1 - k / 2 : 1 - k;
+  const c = 3 - a - b;
+  return (pos) => {
+    // A moment exactly on a beat belongs to the beat it opens — the nudge
+    // keeps abcjs's rounding (to 1e-6) from putting it at the end of the last.
+    const beat = Math.floor(pos / BEAT + 1e-6);
+    const u = Math.max(0, (pos - beat * BEAT) / QUAVER);
+    const w = u <= 1 ? u * a : u <= 2 ? a + (u - 1) * b : a + b + (u - 2) * c;
+    return beat * BEAT + w * QUAVER;
+  };
 }
 
 /** Swings every beat, in place, on every track. `pickupLength` is where the
@@ -61,22 +78,8 @@ function isCompoundMeter(meter: MeterFraction): boolean {
  *  beat. */
 export function swingJigNotes(tracks: SwingNote[][], swing: number, pickupLength: number): void {
   if (!(swing > NO_SWING)) return;
-  // The three parts, in quavers.
-  const k = firstNoteGain(swing);
-  const a = 1 + k;
-  const b = JIG_SWING_SHAPE === 'longShortShort' ? 1 - k / 2 : 1 - k;
-  const c = 3 - a - b;
-
-  /** Where a written moment is heard. */
-  const warp = (t: number): number => {
-    const pos = t - pickupLength;
-    // A moment exactly on a beat belongs to the beat it opens — the nudge
-    // keeps abcjs's rounding (to 1e-6) from putting it at the end of the last.
-    const beat = Math.floor(pos / BEAT + 1e-6);
-    const u = Math.max(0, (pos - beat * BEAT) / QUAVER);
-    const w = u <= 1 ? u * a : u <= 2 ? a + (u - 1) * b : a + b + (u - 2) * c;
-    return pickupLength + beat * BEAT + w * QUAVER;
-  };
+  const fromBeat = jigBeatWarp(swing);
+  const warp = (t: number): number => pickupLength + fromBeat(t - pickupLength);
 
   for (const track of tracks) {
     for (const n of track) {

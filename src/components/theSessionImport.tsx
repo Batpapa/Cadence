@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { render } from 'preact';
 import type { ComponentChild } from 'preact';
 import type { AppContext, Card } from '../types';
-import { generateId, externalSourceLink } from '../utils';
+import { generateId, externalSourceLink, parseIdList } from '../utils';
 import { focusIfDesktop, ownFormatAccept } from '../services/device';
 import { sortByRelevance } from '../services/nameSearch';
 import { readCardPackage, ownCopyOf, placeDeckPackage, shapeAlreadyHere, looseCardsOf, packageKindOf, packageExtensions, type CardPackageParts, type PlacedDeckPackage } from '../services/importExport';
 import { addCardsToDecks } from '../services/deckService';
 import { externaliseIncoming, uploadAttachmentSoon, mutateWithRule } from '../services/attachmentStore';
+import { addOrLinkCards, addedCount, fileFetchedCards } from '../services/fetchedCards';
 import { downloadShareBlob, shareFailure } from '../services/shareService';
 import { mutate, appState } from '../store';
 import {
@@ -21,17 +22,19 @@ import { skippedClauses, skippableTune, tuneFetchStatus, TuneUnavailableError, t
 import { ensureTuneSearchIndex, searchLocalTuneIndex, aliasesUnavailable } from '../services/tuneNameIndexService';
 import { HttpError, describeFailure } from '../services/networkRequest';
 import { t } from '../services/i18nService';
+import { holdUpdateDuring } from '../services/updateRequired';
 import { theSessionOffered, irishTuneInfoOffered } from '../services/extensions';
 import { modalMaxH, modalMaxW } from '../services/zoomService';
 import { IrishTuneInfoBody } from './irishTuneInfoImport';
 import { InputRow, SuggestDropdown, SourceEye, ImportProgress, errorLine, successLine, failureLine } from './importAtoms';
-import { useDebounce, useLatestOnly, useSuggestions } from './lookupHooks';
+import { useDebounce, useLatestOnly, useStopOnLeave, useSuggestions } from './lookupHooks';
 import { showDeckChoiceModal } from './deckSelector';
 import { deckPins } from './deckPins';
 import { CheckIcon, ArrowLeftIcon, ArrowRightIcon, CrossIcon, ImportTrayIcon, SearchIcon, GlobeIcon, FileIcon, ShareIcon } from './icons';
 import { ChoiceCard, InlineStatus, Segmented } from './ui';
 import { registerOverlay } from './overlayStack';
-import { usePinnedTop, useBackdropClose, confirmModal, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
+import { usePinnedTop, useBackdropClose, useDialogFrame, confirmModal, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
+import { PRESSABLE } from './pressable';
 
 // ── Shared: import a batch of cards from a .cdc package (file or share key) ────
 // A card already here (ownCopyOf: by id, then by externalId — two independent
@@ -210,6 +213,14 @@ function batchSummary(imported: number, skipped: number, blocked: SkippedTune[])
   return extras.length > 0 ? base.replace('.', '') + extras.join('') + '.' : base;
 }
 
+/** The one write of a batch of tunes, and its summary: `owned`, the cards its
+ *  listing found already here; what turned up here since then is counted with
+ *  them (addOrLinkCards). */
+async function fileBatch(newCards: Card[], owned: string[], blocked: SkippedTune[], deckIds: Iterable<string>): Promise<string> {
+  const added = addedCount(newCards, await fileFetchedCards(newCards, deckIds, owned));
+  return batchSummary(added, owned.length + newCards.length - added, blocked);
+}
+
 /** Cards already owned, by TheSession tune ID — shared by every batch path
  *  (member tunebook, pasted ID list) to skip re-fetching and still link the
  *  existing card into the target deck. */
@@ -227,11 +238,6 @@ function buildExistingByTuneId(): Map<number, string> {
 /** Parses a pasted delimited ID list ("1;5;97", "1, 5, 97", "1 5 97") — returns
  *  [] unless there are at least two distinct positive integers, so a lone ID
  *  still falls through to the regular single-tune lookup. */
-function parseIdList(text: string): number[] {
-  if (!/^\d+(?:[;,\s]+\d+)+[;,\s]*$/.test(text)) return [];
-  return [...new Set(text.split(/[;,\s]+/).filter(Boolean).map(Number).filter(n => Number.isFinite(n) && n > 0))];
-}
-
 // ── TheSession body ───────────────────────────────────────────────────────────
 
 export interface TheSessionBodyProps {
@@ -248,12 +254,13 @@ export interface TheSessionBodyProps {
 export function TheSessionBody({ ctx, getTargetDeckIds, onNavigateToCard, withDeckChoice = onReady => onReady(), initialQuery }: TheSessionBodyProps) {
   const [tab, setTab] = useState<'tune' | 'member' | 'bookmarks' | 'sets'>('tune');
   const [status, setStatus] = useState<ComponentChild>('');
+  const leaving = useStopOnLeave();
 
   const setImportedStatus = (cardId: string, cardName: string) => {
     setStatus(successLine(
       <>
         {t('theSession.status.imported', { name: '\x00' }).split('\x00')[0]}
-        <span class="text-accent cursor-pointer hover:underline" data-tour="ts-imported" onClick={() => { ctx.navigate({ view: 'card', cardId }); onNavigateToCard?.(); }}>
+        <span class="text-accent cursor-pointer hover:underline" data-tour="ts-imported" {...PRESSABLE} onClick={() => { ctx.navigate({ view: 'card', cardId }); onNavigateToCard?.(); }}>
           {cardName}
         </span>
         {t('theSession.status.imported', { name: '\x00' }).split('\x00')[1]}
@@ -268,30 +275,28 @@ export function TheSessionBody({ ctx, getTargetDeckIds, onNavigateToCard, withDe
   const importTune = async (tuneId: number, onSuccess: () => void, setBusy: (b: boolean) => void) => {
     setBusy(true);
     setStatus(t('theSession.status.fetching'));
+    const stop = leaving.signal();
     let tune;
     try {
       tune = await fetchTuneById(tuneId);
     } catch (e) {
+      if (stop.aborted) return;
       setStatus(errorLine(tsFailure(e)));
       setBusy(false);
       return;
     }
-    const existing = findByExternalId(`thesession:${tune.id}`, appState.value.cards);
+    if (stop.aborted) return;
     withDeckChoice(() => { void (async () => {
-      if (existing) {
-        await mutate(s => { addCardsToDecks(s, getTargetDeckIds?.() ?? [], [existing.id]); });
+      const card = tuneResultToCard(tune);
+      const ids = await fileFetchedCards([card], getTargetDeckIds?.() ?? []);
+      if (addedCount([card], ids) === 0) {
         setStatus(t('theSession.status.alreadyInLibrary', { name: tune.name }));
         setBusy(false);
       } else {
-        const card = tuneResultToCard(tune);
-        await mutateWithRule(s => {
-          s.cards[card.id] = card;
-          addCardsToDecks(s, getTargetDeckIds?.() ?? [], [card.id]);
-        });
         setImportedStatus(card.id, card.name);
         onSuccess();
       }
-    })(); }, () => { setStatus(''); setBusy(false); });
+    })().catch(e => { setStatus(errorLine(tsFailure(e))); setBusy(false); }); }, () => { setStatus(''); setBusy(false); });
   };
 
   /** Shared: import a list of tune IDs (e.g. pasted "1;5;97"), same shape as
@@ -302,16 +307,19 @@ export function TheSessionBody({ ctx, getTargetDeckIds, onNavigateToCard, withDe
     onDone: () => void,
   ): Promise<void> => {
     setStatus(t('theSession.status.fetching'));
+    const stop = leaving.signal();
     let fetched;
     try {
       const existingCardIdByTuneId = buildExistingByTuneId();
-      const { tunes, skippedIds, blocked } = await fetchTunesByIds(ids, onProgress, id => existingCardIdByTuneId.has(id));
+      const { tunes, skippedIds, blocked } = await fetchTunesByIds(ids, onProgress, id => existingCardIdByTuneId.has(id), undefined, stop);
       fetched = { newCards: tunes.map(tune => tuneResultToCard(tune)), skippedIds, blocked, existingCardIdByTuneId };
     } catch (e) {
+      if (stop.aborted) return;
       setStatus(errorLine(tuneFetchStatus(e, 'theSession.error')));
       onDone();
       return;
     }
+    if (stop.aborted) return;
     const { newCards, skippedIds, blocked, existingCardIdByTuneId } = fetched;
     // The whole batch came back empty (every id blocked or unknown): there is
     // no card to place, so the deck question would have no subject.
@@ -321,14 +329,9 @@ export function TheSessionBody({ ctx, getTargetDeckIds, onNavigateToCard, withDe
       return;
     }
     withDeckChoice(() => { void (async () => {
-      await mutateWithRule(s => {
-        for (const card of newCards) { s.cards[card.id] = card; }
-        const linkIds = [...newCards.map(c => c.id), ...skippedIds.map(id => existingCardIdByTuneId.get(id)!)];
-        addCardsToDecks(s, getTargetDeckIds?.() ?? [], linkIds);
-      });
-      setStatus(successLine(batchSummary(newCards.length, skippedIds.length, blocked)));
+      setStatus(successLine(await fileBatch(newCards, skippedIds.map(id => existingCardIdByTuneId.get(id)!), blocked, getTargetDeckIds?.() ?? [])));
       onDone();
-    })(); }, () => { setStatus(''); onDone(); });
+    })().catch(e => { setStatus(errorLine(tsFailure(e))); onDone(); }); }, () => { setStatus(''); onDone(); });
   };
 
   return (
@@ -338,7 +341,9 @@ export function TheSessionBody({ ctx, getTargetDeckIds, onNavigateToCard, withDe
           value={tab}
           // Another tab, another question: the last one's answer (« Morceau
           // introuvable. ») must not stand under it (the tester, 2026-12-06).
-          onChange={next => { setTab(next); setStatus(''); }}
+          // An id list runs here, above its tab: stopped by hand, as the other
+          // tabs' imports stop by leaving with them.
+          onChange={next => { if (next === tab) return; leaving.stop(); setTab(next); setStatus(''); }}
           options={[
             { value: 'tune', label: t('theSession.tabTune') },
             { value: 'member', label: t('theSession.tabMember') },
@@ -417,9 +422,9 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
       setBusy(true);
       setBatchBusy(true);
       setProgress(0);
-      void importIds(ids, (loaded, total) => { setProgress(Math.round((loaded / total) * 100)); setStatus(t('theSession.status.fetchingTunes', { loaded, total })); }, () => {
+      void holdUpdateDuring(() => importIds(ids, (loaded, total) => { setProgress(Math.round((loaded / total) * 100)); setStatus(t('theSession.status.fetchingTunes', { loaded, total })); }, () => {
         setBusy(false); setBatchBusy(false); setProgress(null); setValue(''); clearResult();
-      });
+      }));
       return;
     }
     if (pendingId === null) return;
@@ -463,6 +468,7 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
     } else if (trimmed.length >= 2) {
       debounce.schedule(async () => {
         setStatus(t('theSession.status.searching'));
+        const fresh = latest.begin();
         try {
           let tunes: Array<{ id: number; name: string; type: string; via?: string }>;
           try {
@@ -484,6 +490,7 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
             // TheSession names the alias it matched on; shown the same way.
             tunes = sortByRelevance(remote, trimmed).map(r => ({ ...r, via: r.alias }));
           }
+          if (!fresh()) return;
           suggestions.show(tunes);
           // Nothing found while the aliases could not load: said, since the
           // name searched for may well be one (2026-12-06). With results, the
@@ -491,7 +498,7 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
           setStatus(tunes.length ? '' : aliasesUnavailable()
             ? <InlineStatus tone="warn">{t('theSession.noResultsNoAliases')}</InlineStatus>
             : t('theSession.noResults'));
-        } catch (e) { setStatus(errorLine(tsFailure(e))); }
+        } catch (e) { if (fresh()) setStatus(errorLine(tsFailure(e))); }
       }, 300);
     }
   };
@@ -503,6 +510,8 @@ function TuneTab({ setStatus, importTune, importIds, initialQuery }: {
   useEffect(() => { if (initialQuery) onInputChange(initialQuery); }, []);
 
   const pick = (tune: { id: number; name: string; type: string }) => {
+    // Picked from the list of a search: one still under way has nothing to add.
+    latest.cancel();
     setValue(tune.name);
     suggestions.close();
     setPendingId(tune.id); setPendingIds(null);
@@ -644,12 +653,14 @@ function useMemberLookup(setStatus: (c: ComponentChild) => void, preview: (membe
     } else if (trimmed.length >= 2) {
       debounce.schedule(async () => {
         setStatus(t('theSession.status.searching'));
+        const fresh = latest.begin();
         try {
           const members = await searchMembers(trimmed);
+          if (!fresh()) return;
           const sorted = sortByRelevance(members, trimmed);
           suggestions.show(sorted);
           setStatus(sorted.length ? '' : t('theSession.noResults'));
-        } catch (e) { setStatus(errorLine(tsFailure(e))); }
+        } catch (e) { if (fresh()) setStatus(errorLine(tsFailure(e))); }
       }, 300);
     }
   };
@@ -729,6 +740,7 @@ interface MemberTabProps {
 // ── Tab: Member (the member's whole tunebook) ─────────────────────────────────
 
 function MemberTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps) {
+  const leaving = useStopOnLeave();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const lookup = useMemberLookup(setStatus, async (memberId) => {
@@ -746,12 +758,14 @@ function MemberTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabPro
     setBusy(true);
     setProgress(0);
     setStatus(t('theSession.status.fetchingPage'));
+    const stop = leaving.signal();
     try {
       const existingCardIdByTuneId = buildExistingByTuneId();
       const { tunes, skippedIds, blocked } = await fetchMemberTunes(memberId, (loaded, total, phase) => {
         setProgress(Math.round((loaded / total) * 100));
         setStatus(phase === 'pages' ? t('theSession.status.collectingIds', { loaded, total }) : t('theSession.status.fetchingTunes', { loaded, total }));
-      }, id => existingCardIdByTuneId.has(id));
+      }, id => existingCardIdByTuneId.has(id), stop);
+      if (stop.aborted) return;
       const newCards = tunes.map(tune => tuneResultToCard(tune));
       // The tunebook yielded nothing to file — asking for a destination would
       // be a question about no cards at all.
@@ -762,24 +776,21 @@ function MemberTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabPro
         return;
       }
       withDeckChoice(() => { void (async () => {
-        await mutateWithRule(s => {
-          for (const card of newCards) { s.cards[card.id] = card; }
-          // Already-owned tunes were skipped above (no re-fetch), but they
-          // still belong in the chosen decks if they were missing there.
-          const linkIds = [...newCards.map(c => c.id), ...skippedIds.map(id => existingCardIdByTuneId.get(id)!)];
-          addCardsToDecks(s, getTargetDeckIds?.() ?? [], linkIds);
-        });
+        // Already-owned tunes were skipped above (no re-fetch), but they
+        // still belong in the chosen decks if they were missing there.
+        const summary = await fileBatch(newCards, skippedIds.map(id => existingCardIdByTuneId.get(id)!), blocked, getTargetDeckIds?.() ?? []);
         setProgress(100);
-        setStatus(successLine(batchSummary(newCards.length, skippedIds.length, blocked)));
+        setStatus(successLine(summary));
         setBusy(false);
-      })(); }, () => { setStatus(''); setProgress(null); setBusy(false); });
+      })().catch(e => { setStatus(errorLine(tsFailure(e))); setProgress(null); setBusy(false); }); }, () => { setStatus(''); setProgress(null); setBusy(false); });
     } catch (e) {
+      if (stop.aborted) return;
       setStatus(errorLine(tuneFetchStatus(e, 'theSession.error')));
       setBusy(false);
     }
   };
 
-  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.member.importAll')} onImport={() => void doImportAll()} page="tunebook" />;
+  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.member.importAll')} onImport={() => void holdUpdateDuring(doImportAll)} page="tunebook" />;
 }
 
 // ── Tab: Bookmarks (the settings a member has starred) ────────────────────────
@@ -795,6 +806,7 @@ function MemberTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabPro
 // tune created here opens on the very version the member starred.
 
 function BookmarksTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps) {
+  const leaving = useStopOnLeave();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const lookup = useMemberLookup(setStatus, async (memberId) => {
@@ -813,12 +825,14 @@ function BookmarksTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTab
     const memberId = lookup.memberId;
     if (memberId === null) return;
     setBusy(true); setProgress(0);
+    const stop = leaving.signal();
     try {
       // Phase one: the listing, paged towards the total the endpoint reports.
       const bookmarks = await fetchMemberBookmarks(memberId, (loaded, total) => {
         setProgress(Math.round((loaded / total) * 50));
         setStatus(t('theSession.bookmarks.collecting', { loaded, total }));
-      });
+      }, stop);
+      if (stop.aborted) return;
       if (bookmarks.length === 0) {
         setStatus(t('theSession.bookmarks.none'));
         setProgress(null);
@@ -845,6 +859,7 @@ function BookmarksTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTab
           if (!skippedTune) throw e;
           blocked.push(skippedTune);
         }
+        if (stop.aborted) return;
       }
 
       // Everything is fetched by now, so the deck question is asked over a
@@ -856,28 +871,23 @@ function BookmarksTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTab
         return;
       }
       withDeckChoice(() => { void (async () => {
-        await mutateWithRule(s => {
-          for (const card of newCards) s.cards[card.id] = card;
-          // Bookmarks ARE tunes, so the deck choice applies to them directly —
-          // unlike a set import, where the deck belongs to the set card and the
-          // tunes it pulls in land unfiled.
-          const linkIds = [
-            ...newCards.map(c => c.id),
-            ...bookmarks.map(b => existingByTuneId.get(b.tuneId)).filter((id): id is string => !!id),
-          ];
-          addCardsToDecks(s, getTargetDeckIds?.() ?? [], linkIds);
-        });
+        // Bookmarks ARE tunes, so the deck choice applies to them directly —
+        // unlike a set import, where the deck belongs to the set card and the
+        // tunes it pulls in land unfiled.
+        const owned = bookmarks.map(b => existingByTuneId.get(b.tuneId)).filter((id): id is string => !!id);
+        const summary = await fileBatch(newCards, owned, blocked, getTargetDeckIds?.() ?? []);
         setProgress(100);
-        setStatus(successLine(batchSummary(newCards.length, skipped, blocked)));
+        setStatus(successLine(summary));
         setBusy(false);
-      })(); }, () => { setStatus(''); setProgress(null); setBusy(false); });
+      })().catch(e => { setStatus(errorLine(tsFailure(e))); setProgress(null); setBusy(false); }); }, () => { setStatus(''); setProgress(null); setBusy(false); });
     } catch (e) {
+      if (stop.aborted) return;
       setStatus(errorLine(e instanceof MemberUnavailableError ? memberErrorStatus(e) : tuneFetchStatus(e, 'theSession.error')));
       setBusy(false);
     }
   };
 
-  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.member.importAll')} onImport={() => void doImportAll()} page="bookmarks" />;
+  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.member.importAll')} onImport={() => void holdUpdateDuring(doImportAll)} page="bookmarks" />;
 }
 
 // ── Tab: Sets (a member's published sets) ─────────────────────────────────────
@@ -889,10 +899,7 @@ function BookmarksTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTab
 function SetsTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
-  /** False once the dialog is closed: an import under way stops, and writes
-   *  nothing (importSets). */
-  const aliveRef = useRef(true);
-  useEffect(() => () => { aliveRef.current = false; }, []);
+  const leaving = useStopOnLeave();
   // One cheap request that answers "does this member exist, and is there
   // anything to page through" before any paging begins.
   const lookup = useMemberLookup(setStatus, async (memberId) => {
@@ -908,6 +915,7 @@ function SetsTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps
     const memberId = lookup.memberId;
     if (memberId === null) return;
     setBusy(true); setProgress(0);
+    const stop = leaving.signal();
     let sets;
     try {
       // Phase one: the listing, which for a prolific member runs to dozens of
@@ -916,12 +924,14 @@ function SetsTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps
       sets = await fetchMemberSets(memberId, (loaded, total) => {
         setProgress(Math.round((loaded / total) * 50));
         setStatus(t('theSession.sets.loading', { loaded, total }));
-      });
+      }, stop);
     } catch (e) {
+      if (stop.aborted) return;
       setStatus(errorLine(tuneFetchStatus(e, 'theSession.error')));
       setBusy(false);
       return;
     }
+    if (stop.aborted) return;
     if (sets.length === 0) {
       setProgress(100);
       setStatus(t('theSession.sets.done', { sets: 0, tunes: 0 }));
@@ -931,7 +941,7 @@ function SetsTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps
     // The deck answer is taken here, once the listing has proved there is
     // something to file, and before the sets themselves are fetched — the
     // part that takes long.
-    withDeckChoice(() => { void importSets(sets!); }, () => { setStatus(''); setProgress(null); setBusy(false); });
+    withDeckChoice(() => { void importSets(sets!, stop); }, () => { setStatus(''); setProgress(null); setBusy(false); });
   };
 
   /** All or nothing (2026-11-06): every set is fetched first, then ONE write
@@ -939,7 +949,7 @@ function SetsTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps
    *  by set, which copied the whole library per set and left half an import
    *  behind when it stopped. Closing the dialog part-way now writes nothing,
    *  and so does a failure: the error is said, the library is untouched. */
-  const importSets = async (sets: Awaited<ReturnType<typeof fetchMemberSets>>) => {
+  const importSets = async (sets: Awaited<ReturnType<typeof fetchMemberSets>>, stop: AbortSignal) => {
     let created = 0, imported = 0, skipped = 0;
     try {
       /** Sets already in the library, to be filed into the chosen decks only. */
@@ -950,7 +960,7 @@ function SetsTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps
       const createdInRun: Record<string, Card> = {};
       // Phase two: one set at a time.
       for (let i = 0; i < sets.length; i++) {
-        if (!aliveRef.current) return;
+        if (stop.aborted) return;
         const set = sets[i]!;
         setProgress(50 + Math.round((i / sets.length) * 50));
 
@@ -963,26 +973,30 @@ function SetsTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps
         if (already) { skipped++; alreadyIds.push(already.id); continue; }
 
         setStatus(t('theSession.sets.importing', { name: set.name, n: i + 1, total: sets.length }));
-        const one = await buildSetCards(set, { ...appState.value.cards, ...createdInRun }, defaultTuneRepeat(appState.value));
+        const one = await buildSetCards(set, { ...appState.value.cards, ...createdInRun }, defaultTuneRepeat(appState.value), undefined, stop);
         for (const tune of one.newTunes) createdInRun[tune.id] = tune;
         built.push(one);
-        created += one.newTunes.length;
-        imported++;
       }
-      if (!aliveRef.current) return;
+      if (stop.aborted) return;
       setStatus(t('sessions.batch.saving'));
       await mutateWithRule(s => {
-        const file = (cardId: string) => { addCardsToDecks(s, getTargetDeckIds?.() ?? [], [cardId]); };
-        for (const id of alreadyIds) file(id);
-        for (const { setCard, newTunes } of built) {
-          for (const tune of newTunes) s.cards[tune.id] = tune;
-          s.cards[setCard.id] = setCard;
-          // The deck choice applies to the SET — that is what was imported.
-          // Tunes created along the way land in the library with no deck; they
-          // are reachable from the set, and each shows it under "played in
-          // these sets". Filing them is the user's call, later or never.
-          file(setCard.id);
+        const deckIds = getTargetDeckIds?.() ?? [];
+        // The deck choice applies to the SETS — that is what was imported.
+        // Tunes created along the way land in the library with no deck; they
+        // are reachable from the set, and each shows it under "played in
+        // these sets". Filing them is the user's call, later or never.
+        const newTunes = built.flatMap(b => b.newTunes);
+        const tuneIds = addOrLinkCards(s, newTunes, []);
+        // A tune that reached the library while the sets were fetched is used
+        // in the place of the one fetched: the sets point at that card.
+        for (const { setCard } of built) {
+          setCard.tunes = setCard.tunes?.map(ref => ({ ...ref, id: tuneIds.get(ref.id) ?? ref.id }));
         }
+        const setCards = built.map(b => b.setCard);
+        const setIds = addOrLinkCards(s, setCards, deckIds, alreadyIds);
+        created = addedCount(newTunes, tuneIds);
+        imported = addedCount(setCards, setIds);
+        skipped += setCards.length - imported;
       });
       setProgress(100);
       setStatus(successLine(
@@ -990,13 +1004,13 @@ function SetsTab({ getTargetDeckIds, withDeckChoice, setStatus }: MemberTabProps
         + (skipped > 0 ? t('theSession.sets.doneSkipped', { count: skipped }) : ''),
       ));
     } catch (e) {
-      setStatus(errorLine(tuneFetchStatus(e, 'theSession.error')));
+      if (!stop.aborted) setStatus(errorLine(tuneFetchStatus(e, 'theSession.error')));
     } finally {
       setBusy(false);
     }
   };
 
-  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.sets.importAll')} onImport={() => void doImportAll()} page="sets" />;
+  return <MemberField lookup={lookup} busy={busy} progress={progress} importLabel={t('theSession.sets.importAll')} onImport={() => void holdUpdateDuring(doImportAll)} page="sets" />;
 }
 
 // ── New Card modal (hierarchical flow) ─────────────────────────────────────────
@@ -1077,7 +1091,7 @@ function CreateStep({ withDeckChoice, getChosenDeckIds, onOpenCard }: {
     setStatus(successLine(
       <>
         {t('newCard.create.done', { name: '\x00' }).split('\x00')[0]}
-        <span class="text-accent cursor-pointer hover:underline" data-tour="newcard-open" onClick={() => onOpenCard(createdId)}>{trimmed}</span>
+        <span class="text-accent cursor-pointer hover:underline" data-tour="newcard-open" {...PRESSABLE} onClick={() => onOpenCard(createdId)}>{trimmed}</span>
         {t('newCard.create.done', { name: '\x00' }).split('\x00')[1]}
       </>,
     ));
@@ -1101,6 +1115,7 @@ function CreateStep({ withDeckChoice, getChosenDeckIds, onOpenCard }: {
         ref={inputRef}
         type="text"
         class="input"
+        aria-label={t('newCard.nameLabel')}
         placeholder={t('newCard.namePlaceholder')}
         value={name}
         onInput={(e) => setName((e.target as HTMLInputElement).value)}
@@ -1158,7 +1173,7 @@ function JsonFileStep({ getChosenDeckIds, withDeckChoice, packages }: {
     setBusy(true); setStatus(t('newCard.import.importing'));
     let parts: CardPackageParts;
     try {
-      parts = await readCardPackage(file);
+      parts = await readCardPackage(file, appState.value.cards);
     } catch (e) {
       setStatus(failureLine(e, tsFailure));
       setBusy(false);
@@ -1212,7 +1227,7 @@ function ShareStep({ getChosenDeckIds, withDeckChoice, packages }: {
     try {
       // Bytes, not text: a package is a zip since 2026-11-15 (importExport.ts).
       const file = new File([await downloadShareBlob(trimmed)], `share-${trimmed}.cdc`, { type: 'application/octet-stream' });
-      parts = await readCardPackage(file);
+      parts = await readCardPackage(file, appState.value.cards);
     } catch (e) {
       setStatus(failureLine(e, shareFailure, true));
       setBusy(false);
@@ -1326,6 +1341,7 @@ function NewCardModal({ ctx, initialDeckIds, preset, packages, onClose }: {
   const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const pinned = usePinnedTop(true, overlayRef, dialogRef);
+  const frame = useDialogFrame(overlayRef, dialogRef, TITLES[step]);
 
   return (
     <div
@@ -1335,6 +1351,7 @@ function NewCardModal({ ctx, initialDeckIds, preset, packages, onClose }: {
     >
       <div
         ref={dialogRef}
+        {...frame}
         class="bg-elevated border border-border rounded-xl shadow-2xl w-full mx-4 overflow-hidden flex flex-col"
         style={{ maxWidth: `min(${MODAL_W.m}, ${modalMaxW(0.9)})`, maxHeight: modalMaxH(0.85), ...pinned.dialogStyle }}
         onPointerDownCapture={pinned.onPointerDownCapture}

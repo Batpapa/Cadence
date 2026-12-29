@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatBytes, formatDiskBytes } from './utils';
+import { csvField, formatBytes, formatDiskBytes, parseIdList } from './utils';
 
 // formatBytes is what tells someone a recording is about to be re-uploaded on
 // every sync, and what stands between them and the embed budget. A figure that
@@ -46,5 +46,25 @@ describe('formatDiskBytes', () => {
     expect(formatDiskBytes(3_000_000_000, 'fr')).toBe('3,0 Go');
     expect(formatDiskBytes(2_500_000_000, 'en')).toBe('2.5 GB');
     expect(formatDiskBytes(850_000_000, 'fr')).toBe('850 Mo');
+  });
+});
+
+describe('csvField', () => {
+  it('quotes only what needs it, on one line', () => {
+    expect(csvField('Cooley\'s')).toBe('Cooley\'s');
+    expect(csvField('Wise Maid, The')).toBe('"Wise Maid, The"');
+    expect(csvField('the "real" one')).toBe('"the ""real"" one"');
+    expect(csvField('a\r\nb')).toBe('a\\nb');
+  });
+});
+
+describe('parseIdList', () => {
+  it('reads a list of tune numbers, each once', () => {
+    expect(parseIdList('12; 34, 56 12;')).toEqual([12, 34, 56]);
+  });
+
+  it('leaves a single number, or a name, to the search', () => {
+    expect(parseIdList('12')).toEqual([]);
+    expect(parseIdList('12 pins')).toEqual([]);
   });
 });

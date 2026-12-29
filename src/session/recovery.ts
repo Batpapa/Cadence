@@ -1,9 +1,10 @@
 import { patchWebmDuration } from './audio/webmDuration';
-import { repairLiveRecording } from './audio/webmGapRepair';
+import { repairLiveRecording, recordedMs } from './audio/webmGapRepair';
 import {
-  listDraftSessions, collectChunks, collectChunkCopies, clearChunks, saveSessionAudio, saveSessionMeta, loadSessionAudio,
-  loadSessionWindows, deleteSessionWindows, deleteSession,
+  listDraftSessions, collectChunks, collectChunkCopies, clearChunks, saveSessionAudio, saveFinishedMeta, loadSessionAudio,
+  loadSessionWindows, deleteSessionWindows, deleteSession, finishedSessionMeta, deleteDraft,
 } from './db';
+import { saveFailure, isReportedSaveError, isQuotaError } from '../services/saveHealth';
 import { RECORDER_TIMESLICE_MS, ANALYSIS_HOP_S } from './sessionConfig';
 import { IncrementalViterbiSegmenter } from './recognition/viterbiSegmenter';
 import type { Analysis, Detection, WindowResult } from './model';
@@ -102,9 +103,21 @@ async function repairedOrphanAudio(
   return repairLiveRecording(new Blob(stored, { type: mimeType }), recordedMs + ANALYSIS_HOP_S * 1000);
 }
 
-async function finalizeOrphan(session: Analysis): Promise<void> {
+/** The recording's length in ms: what its file says, its last packet's end.
+ *  Else an estimate, the larger of the chunk count and the elapsed time its
+ *  draft was last written with: the count runs ahead (a page hidden flushes a
+ *  short chunk, recorder.ts — minutes over an evening, 2026-12-29), and holds
+ *  only while one chunk is one timeslice, which the few parts of a Drive
+ *  backup (liveBackup.ts) are not. */
+async function orphanLengthMs(session: Analysis, chunks: readonly Blob[], type: string): Promise<number> {
+  const measured = chunks.length ? await recordedMs(new Blob(chunks as Blob[], { type })).catch(() => null) : null;
+  return measured ?? Math.max(chunks.length * RECORDER_TIMESLICE_MS, session.duration * 1000);
+}
+
+/** The recording put together from its chunks and saved; its length, as the
+ *  chunks tell it. */
+async function saveOrphanAudio(session: Analysis, windows: readonly WindowResult[] | undefined): Promise<number> {
   const mimeType = session.mimeType || 'audio/webm';
-  const windows = await loadSessionWindows(session.id);
   // Its holes filled first, as a stop would have (recorder.ts) — before any
   // copy is made, so the two are never in memory together. The bounds are
   // not put on the passes again here: a recovery puts none on them at all
@@ -112,15 +125,8 @@ async function finalizeOrphan(session: Analysis): Promise<void> {
   // chunks.
   const repaired = session.discardAudio ? null : await repairedOrphanAudio(session, mimeType, windows);
   // Copies: the file is saved and the chunks cleared below (collectChunkCopies).
-  // Not needed once repaired — only counted.
-  const chunks = repaired ? await collectChunks(session.id) : await collectChunkCopies(session.id);
-  // Chunk count × timeslice is a better duration estimate than wall-clock
-  // deltas here — it isn't thrown off by a backgrounded/suspended tab. But it
-  // only holds while one chunk is one timeslice: a recording put back from its
-  // Drive backup (liveBackup.ts) arrives as a few parts of many chunks each,
-  // and would be stamped a few minutes long. Its draft carries the elapsed time
-  // instead, so the larger of the two stands.
-  const durationMs = Math.max(chunks.length * RECORDER_TIMESLICE_MS, session.duration * 1000);
+  const chunks = repaired ? [] : await collectChunkCopies(session.id);
+  const durationMs = await orphanLengthMs(session, repaired ? [repaired] : chunks, mimeType);
 
   // No chunks at all — the tab died inside the first timeslice, or they were
   // already consumed. Until 2026-09-23 the empty Blob was saved anyway, which
@@ -144,6 +150,36 @@ async function finalizeOrphan(session: Analysis): Promise<void> {
     }
     await saveSessionAudio(session.id, blob);
   }
+  return durationMs;
+}
+
+/** A draft whose analysis is finished and in the library (2026-12-29): a stop
+ *  that could not write the recording, or whose library was refused, or a tab
+ *  killed between the two writes. That analysis is the whole one — its hearts,
+ *  its notes, its tempo — and a replay of the windows would take them away:
+ *  only the sound is put together, if it is missing. */
+async function completeFinished(draft: Analysis, finished: Analysis): Promise<void> {
+  const audio = await loadSessionAudio(draft.id);
+  if (!audio || audio.size === 0) {
+    await saveOrphanAudio({ ...draft, duration: finished.duration }, await loadSessionWindows(draft.id));
+  }
+  // The library not written yet (store.ts tries again): on disk, the draft is
+  // still all there is of the analysis.
+  if (saveFailure.value?.kinds.includes('library')) return;
+  await dropLeftovers(draft.id).catch(() => { /* the next pass */ });
+}
+
+/** What the recording left once the analysis and its sound are written. The
+ *  draft last: it is what leads here to the rest. */
+async function dropLeftovers(sessionId: string): Promise<void> {
+  await clearChunks(sessionId);
+  await deleteSessionWindows(sessionId);
+  await deleteDraft(sessionId);
+}
+
+async function finalizeOrphan(session: Analysis): Promise<void> {
+  const windows = await loadSessionWindows(session.id);
+  const durationMs = await saveOrphanAudio(session, windows);
 
   const annotations = windows
     ? recomputeDetections(windows, ANALYSIS_HOP_S, session.confirmations)
@@ -154,14 +190,19 @@ async function finalizeOrphan(session: Analysis): Promise<void> {
     : session.annotations.map(a => ({ ...a, finalized: true }));
 
   const { confirmations: _draftOnly, discardAudio: _draftOnlyToo, ...saved } = session;
-  await saveSessionMeta({
-    ...saved,
-    duration: Math.max(session.duration, durationMs / 1000),
-    status: 'done',
-    annotations,
-  });
-  await clearChunks(session.id);
-  if (windows) await deleteSessionWindows(session.id);
+  try {
+    await saveFinishedMeta({
+      ...saved,
+      duration: Math.max(session.duration, durationMs / 1000),
+      status: 'done',
+      annotations,
+    });
+  } catch (e) {
+    // The library refused, and the user told (store.ts): as completeFinished.
+    if (isReportedSaveError(e)) return;
+    throw e;
+  }
+  await dropLeftovers(session.id).catch(() => { /* the next pass */ });
 }
 
 // ── When recovery fails (2026-09-17) ───────────────────────────────────────────
@@ -185,6 +226,11 @@ export interface RecoveryFailure {
    *  earlier attempt never finished — the tab died during it. */
   kind: 'error' | 'interrupted';
   message: string;
+  /** The device had no room left for it. */
+  quota?: boolean;
+  /** The analysis itself is finished and in the library: only its sound could
+   *  not be put together, and only that is abandoned. */
+  soundOnly?: boolean;
 }
 
 /** localStorage, not IndexedDB: it has to be on disk BEFORE the work that may
@@ -243,14 +289,21 @@ async function recoverOrphan(session: Analysis, retry: boolean): Promise<Recover
   return withAnalysisLockIfFree<RecoveryFailure | null>(session.id, null, async () => {
     const current = (await listDraftSessions()).find(s => s.id === session.id);
     if (!current) return null;
-    if (!retry && attemptMarked(current.id)) return { session: current, kind: 'interrupted', message: '' };
+    const finished = await finishedSessionMeta(current.id);
+    const shown = finished ? { ...current, name: finished.name } : current;
+    const soundOnly = !!finished;
+    if (!retry && attemptMarked(current.id)) return { session: shown, kind: 'interrupted', message: '', soundOnly };
     markAttempt(current.id, true);
     try {
-      await finalizeOrphan(current);
+      if (finished) await completeFinished(current, finished);
+      else await finalizeOrphan(current);
       return null;
     } catch (err) {
       console.error('[sessions] recovery failed for ' + current.id, err);
-      return { session: current, kind: 'error', message: err instanceof Error ? `${err.name}: ${err.message}` : String(err) };
+      return {
+        session: shown, kind: 'error', soundOnly, quota: isQuotaError(err),
+        message: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+      };
     } finally {
       markAttempt(current.id, false);
     }
@@ -315,7 +368,7 @@ export async function orphanAudio(session: Analysis): Promise<Blob | null> {
   if (chunks.length > 0) {
     const blob = new Blob(chunks, { type: session.mimeType || chunks[0]!.type || 'audio/webm' });
     if (!blob.type.includes('webm')) return blob;
-    const durationMs = Math.max(chunks.length * RECORDER_TIMESLICE_MS, session.duration * 1000);
+    const durationMs = await orphanLengthMs(session, chunks, blob.type);
     try { return await patchWebmDuration(chunks, blob.type, durationMs); } catch { return blob; }
   }
   const saved = await loadSessionAudio(session.id);
@@ -325,14 +378,19 @@ export async function orphanAudio(session: Analysis): Promise<Blob | null> {
 /** Deletes the orphan for good: draft, chunks, window rows, and any audio a
  *  failed attempt had already saved. Under the lock, and only if the draft is
  *  still there — another tab may have recovered it meanwhile, and deleting a
- *  finalized analysis is not what the user was asked about. */
+ *  finalized analysis is not what the user was asked about. An analysis
+ *  already finished stays too: only its sound was waiting. */
 export async function abandonRecovery(sessionId: string): Promise<void> {
   const release = await holdAnalysisLock(sessionId);
   try {
     const stillDraft = (await listDraftSessions()).some(s => s.id === sessionId);
     if (!stillDraft) return;
-    await clearChunks(sessionId);
-    await deleteSession(sessionId);
+    if (await finishedSessionMeta(sessionId)) {
+      await dropLeftovers(sessionId);
+    } else {
+      await clearChunks(sessionId);
+      await deleteSession(sessionId);
+    }
     // And its Drive backup, if any: abandoning is the end of the recording, and
     // a copy left there would be offered back at the next visit.
     void import('./liveBackup').then(m => m.discardLiveBackup(sessionId));

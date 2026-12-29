@@ -252,6 +252,47 @@ describe('the Play-along on a live\'s sound', () => {
       expect(FakeWorker.made[0]!.terminated).toBe(true);
     });
 
+    // Whatever fails between the microphone and the follower (2026-12-29): it
+    // stayed open, and every other recording was refused for the page.
+    it.each([
+      ['a context that will not take the microphone', () => { ctx.createMediaStreamSource = () => { throw new DOMException('no', 'NotSupportedError'); }; }],
+      ['a context the system never starts', () => { ctx.state = 'suspended'; ctx.resume = vi.fn(() => Promise.reject(new Error('refused'))); }],
+    ])('%s gives everything back, and says so', async (_name, breakIt) => {
+      vi.useFakeTimers();
+      try {
+        breakIt();
+        const failed = expect(startPlayAlong(vi.fn())).rejects.toThrow();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await failed;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(micTrack.stopped).toBe(true);
+      expect(ctx.close).toHaveBeenCalled();
+      expect(endCaptureSession).toHaveBeenCalledTimes(1);
+      expect(wake.held).toBe(0);
+    });
+
+    it('closed while the context is waited for, gives the microphone back at once', async () => {
+      ctx.state = 'interrupted';
+      ctx.resume = vi.fn(() => new Promise(() => {}));
+      const closed = new AbortController();
+      vi.useFakeTimers();
+      try {
+        const failed = expect(startPlayAlong(vi.fn(), closed.signal)).rejects.toMatchObject({ name: 'AbortError' });
+        await vi.advanceTimersByTimeAsync(100);
+        closed.abort();
+        expect(micTrack.stopped).toBe(true);
+        expect(endCaptureSession).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await failed;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(endCaptureSession).toHaveBeenCalledTimes(1);
+      expect(FakeWorker.made).toHaveLength(0);
+    });
+
     it('the microphone ending ends it once, and tells the view', async () => {
       const onEnded = vi.fn();
       const client = await startPlayAlong(onEnded);

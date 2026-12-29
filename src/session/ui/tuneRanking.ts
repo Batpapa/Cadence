@@ -2,7 +2,7 @@ import type { TuneSort, FilterState } from '../../types';
 import { hasRecognisedSetting, keyOffsetOf, type Analysis, type Detection } from '../model';
 import { transposeMode } from '../keyName';
 import { titleOrUnnamed } from '../unnamedTune';
-import { chainsOf } from './timelineModel';
+import { chainsOf } from '../timelineModel';
 import { localDayRange } from '../../services/reviewRange';
 
 // ── What this scene actually plays ───────────────────────────────────────────

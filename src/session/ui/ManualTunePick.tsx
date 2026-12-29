@@ -303,6 +303,8 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
         if (card) { reportCard(card); return; }
         continue;
       }
+      // An index added from a link has no numbers of its own to answer with.
+      if (source !== THESESSION_INDEX) continue;
       const answer = await fetchTheSession(parseInt(q, 10), fresh);
       if (answer === null || answer === true) return;
       failure = answer;

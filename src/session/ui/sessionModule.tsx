@@ -23,7 +23,7 @@ import { nameTemplateSetting, launchNameTemplate } from '../sessionNaming';
 import {
   activeLive, activeImport, setActiveLive, setActiveImport, liveStartFailed,
   lastImportDump, importStarting, importPlaybackWarn, bulkReanalysisRunning,
-} from './sessionStore';
+} from '../sessionStore';
 import { registerCardPanel } from '../../services/cardPanels';
 import { registerCardPassages } from '../../components/cardAudioSync';
 import { cardPassages } from './cardPassages';
@@ -283,25 +283,31 @@ async function finishImportRun(
       const dismiss = () => { setActiveImport(null); onCancelledOrError(); };
       const body = document.createElement('p');
       body.className = 'text-sm text-muted leading-relaxed';
-      body.textContent = t('sessions.keepPartial.message', { n: imp.getClosedCount() });
+      // A re-analysis saves in place of the analysis it redoes: there it is
+      // keeping the partial one that destroys something.
+      const redo = imp.replacesAnalysis;
+      body.textContent = t(redo ? 'sessions.keepPartial.redoMessage' : 'sessions.keepPartial.message', { n: imp.getClosedCount() });
+      const keep = () => {
+        void imp.keepPartial().then(session2 => {
+          if (!session2) { dismiss(); return; }
+          lastImportDump.value = { sessionId: session2.id, windows: [...imp.windows] };
+          setActiveImport(null);
+          ctx.navigate({ view: 'sessions', sessionId: session2.id });
+        }).catch((err: unknown) => {
+          // Nothing kept: the screen lets go rather than stay on "saving".
+          setActiveImport(null);
+          onCancelledOrError();
+          alertModal(t('sessions.import'), describeFailure(err, words => words));
+        });
+      };
       showModal(t('sessions.keepPartial.title'), body, [
-        { label: t('common.cancel'), onClick: () => { closeModal(); dismiss(); } },
+        { label: t(redo ? 'sessions.keepPartial.keepPrevious' : 'sessions.keepPartial.discard'), onClick: () => { closeModal(); dismiss(); } },
         {
-          label: t('sessions.keepPartial.keep'), danger: true, onClick: () => {
-            closeModal();
-            void imp.keepPartial().then(session2 => {
-              lastImportDump.value = { sessionId: session2.id, windows: [...imp.windows] };
-              setActiveImport(null);
-              ctx.navigate({ view: 'sessions', sessionId: session2.id });
-            }).catch((err: unknown) => {
-              // Nothing kept: the screen lets go rather than stay on "saving".
-              setActiveImport(null);
-              onCancelledOrError();
-              alertModal(t('sessions.import'), describeFailure(err, words => words));
-            });
-          },
+          label: t(redo ? 'sessions.keepPartial.replace' : 'sessions.keepPartial.keep'), danger: redo, primary: !redo,
+          onClick: () => { closeModal(); keep(); },
         },
-      ], { maxWidth: MODAL_W.m, onDismiss: dismiss }); // onDismiss covers the X button / outside click too
+        // Closed without an answer (the ✕, Escape, a click outside): what loses nothing.
+      ], { maxWidth: MODAL_W.m, onDismiss: redo ? dismiss : keep });
       return;
     }
     setActiveImport(null);
@@ -358,7 +364,6 @@ export async function reanalysisOf(session: Analysis, blob: Blob, fromDrive: boo
   imp.name = session.name;
   imp.dateOverride = session.date;
   imp.sourceOverride = session.source;
-  imp.notes = session.notes;
   // What the user put on it carries over (detectionState.ts's carryOver).
   const { isRated } = await import('../ratingFollow');
   imp.carryOver(session, d => isRated(session.id, d));

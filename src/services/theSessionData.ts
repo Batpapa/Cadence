@@ -49,8 +49,9 @@ export function isLfsPointer(content: string | Uint8Array): boolean {
 // compressed, ~6.2 MB — and make all they keep of TheSession from it. Never
 // the repository any more (the user, 2026-12-21: no last resort there): its
 // Git LFS bandwidth is adactio's own, and the copy has been published since
-// 2026-12-18. Only Trending still reads the repository, for the history of
-// tune_popularity.json (trendingSyncService.ts), which no copy has.
+// 2026-12-18. Only Trending still reads the repository, for the weeks of
+// tune_popularity.json that data/popularity.json does not have yet
+// (trendingSyncService.ts).
 //
 // LEGACY until 2027-06-21 — tunes.json and aliases.json in the published copy, not read since 2026-12-21 (database.json): bundles of before still read them, and their meta.json entries; scripts/publish-thesession-data.mjs stops publishing them.
 //

@@ -1,4 +1,4 @@
-import { PEAK_BUCKET_S } from './boundEditorModel';
+import { PEAK_BUCKET_S } from '../boundEditorModel';
 import { isRead, levelOver, type PeakBuffer } from '../audio/localWaveform';
 
 // ── Drawing a stretch of a recording on a canvas ─────────────────────────────

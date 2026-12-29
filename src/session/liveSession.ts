@@ -1,5 +1,6 @@
 import { signal } from '@preact/signals';
 import { WakeLockManager } from '../services/wakeLock';
+import { capturing } from '../services/audioSession';
 import { startLiveForeground, refreshLiveForeground, stopLiveForeground } from '../native/liveForeground';
 import { createLiveSource, type LiveStreamSource, type LiveSourceKind } from './audio/sources';
 import { SessionFileRecorder } from './audio/recorder';
@@ -7,7 +8,10 @@ import { keepRecordings } from './keepRecordings';
 import { RecognitionClient } from './recognitionClient';
 import { describeFailure } from '../services/networkRequest';
 import { t } from '../services/i18nService';
-import { saveSessionMeta, saveSessionAudio, appendSessionWindow, deleteSessionWindows, deleteSession, collectChunks, clearChunks } from './db';
+import {
+  saveSessionMeta, saveFinishedMeta, deleteDraft, saveSessionAudio, appendSessionWindow, deleteSessionWindows, deleteSession, collectChunks, clearChunks,
+} from './db';
+import { isReportedSaveError } from '../services/saveHealth';
 import { holdAnalysisLock } from './recovery';
 import type { Analysis, Detection, WindowResult, DetectionEvent, DetectionAlternate, TunesetRecord } from './model';
 import { withSets } from './tunesets';
@@ -19,8 +23,7 @@ import { ANALYSIS_SAMPLE_RATE, DEBUG_LIVE_AUDIO } from './sessionConfig';
 import { FOLLOW_HOP } from '../../transcriptor/src/unified/recipe.ts';
 import { recordSoundLevel, type LevelSource } from './micLevel';
 import type { BoundAligner } from './boundSuggestClient';
-import type { FinishingState } from './ui/finishingModal';
-import { FinishingSteps } from './finishingSteps';
+import { FinishingSteps, type FinishingState } from './finishingSteps';
 import type { SessionClock } from './reviewLink';
 import { NoveltyStore, type TempoReading } from './liveTempo';
 import { withTempo, DetectionTempoCache, insideTempo } from './tempoSummary';
@@ -86,6 +89,10 @@ function startFailureMessage(err: unknown): string {
   if (name === 'NotSupportedError' || name === 'OverconstrainedError') return t('sessions.micUnavailable');
   return describeFailure(err, message => t('sessions.startFailed', { message }));
 }
+
+/** How long after the microphone came back from another app the hole it left
+ *  may still be measured (onLiveGap). */
+const MIC_BACK_GAP_MS = 5000;
 
 /** What a live card is told of the tune trackers (LiveSession.lookFor). */
 export interface LiveCardLook {
@@ -274,7 +281,11 @@ export class LiveSession {
    *  minSegmentWindows/'retract' in viterbiSegmenter.ts) that a crash would
    *  otherwise resurrect as if it were a real, finalized detection. */
   private persistDraft(): void {
-    const session: Analysis = {
+    void saveSessionMeta(this.draft()).catch(() => { /* best-effort — stop() still writes the final copy */ });
+  }
+
+  private draft(): Analysis {
+    return {
       id: this.sessionId,
       name: this.draftName(),
       date: new Date(this.startedAt).toISOString(),
@@ -283,17 +294,29 @@ export class LiveSession {
       source: this.sourceKind === 'device' ? 'device' : 'live',
       status: 'recording',
       annotations: this.getDetections(),
-      // Unlike the snapshot above, these ARE trusted by a recovery: they are
-      // the user's word, applied again to the replayed detections.
+      ...this.userWord(),
+      ...(this.keepAudio ? {} : { discardAudio: true as const }),
+    };
+  }
+
+  /** What a recovery cannot find again in the chunks and the windows — kept
+   *  with the draft, and with the Drive backup (liveBackup.ts). */
+  userWord(): Pick<Analysis, 'confirmations' | 'pauses' | 'pauseDurations'> {
+    return {
+      // Unlike the detections' snapshot, these ARE trusted by a recovery: they
+      // are the user's word, applied again to the replayed detections.
       confirmations: this.tracker.snapshot(),
       ...(this.pauses.length ? { pauses: [...this.pauses] } : {}),
       ...(this.pauseDurations.length ? { pauseDurations: Array.from(this.pauseDurations, d => d ?? null) } : {}),
-      ...(this.keepAudio ? {} : { discardAudio: true as const }),
     };
-    void saveSessionMeta(session).catch(() => { /* best-effort — stop() still writes the final copy */ });
   }
 
+  /** stop() or cancel() was called: whatever start() still waits for is not
+   *  to go on. */
+  private ended = false;
+
   async start(): Promise<void> {
+    const goOn = () => { if (this.ended) throw new DOMException('Stopped while starting', 'AbortError'); };
     try {
       this.setPhase('initializing');
 
@@ -308,12 +331,17 @@ export class LiveSession {
       };
       // Lost to another app (a camera filming) and being taken back: the
       // recording goes on in silence meanwhile (sources.ts, recoverLostTrack).
-      this.source.onMicLost = lost => { this._micLost = lost; this.cb.onMicLost?.(lost); };
+      this.source.onMicLost = lost => {
+        this._micLost = lost;
+        if (!lost) this.micBackAtMs = Date.now();
+        this.cb.onMicLost?.(lost);
+      };
       this.source.onStall = stalled => {
         if (stalled && this.phase === 'recording') void this.pause(true);
         else if (!stalled && this.autoPaused && this.phase === 'paused') void this.resume();
       };
       await this.source.open();
+      goOn();
       // Lent from here on: a Play-along opened meanwhile hears this live
       // rather than a second microphone (2026-12-27, the user; liveTap.ts).
       this.source.lend();
@@ -348,7 +376,10 @@ export class LiveSession {
         onDetections: events => this.applyEvents(events),
         onLook: look => { if (this.phase === 'recording' || this.phase === 'paused') this.look.value = look; },
         onError: message => this.cb.onError?.(message),
-        onLiveGap: seconds => this.cb.onLiveGap?.(seconds),
+        // Not a microphone taken by another app, which the screen has told.
+        onLiveGap: seconds => {
+          if (!this._micLost && Date.now() - this.micBackAtMs > MIC_BACK_GAP_MS) this.cb.onLiveGap?.(seconds);
+        },
         onTempo: reading => {
           this.tempo.push(reading);
           for (const fn of this.tempoListeners) fn();
@@ -358,6 +389,7 @@ export class LiveSession {
         onLevel: take => recordSoundLevel(levelSource, this.sessionId, take),
       }, { tempo: true });
       await this.recognition.ready;
+      goOn();
 
       // Held from before the first draft write until the recording is saved or
       // discarded. Without it, another tab opening the analyser saw this
@@ -367,9 +399,11 @@ export class LiveSession {
       // not next to the recorder: nothing may be awaited between the worklet
       // going live and the recorder starting.
       this.releaseLock = await holdAnalysisLock(this.sessionId);
+      goOn();
 
       // Hot path: worklet → worker via dedicated MessageChannel.
       await this.source.start(this.recognition);
+      goOn();
 
       // Recorder starts in the same frame as the worklet is now live.
       // recordingStream: graph-routed, NOT the raw track (silent-recording bug).
@@ -380,6 +414,7 @@ export class LiveSession {
       this.persistDraft();
 
       await this.wakeLock.start();
+      goOn();
       // Android app only: what lets the recording outlive the screen, and its
       // lock-screen notification.
       void startLiveForeground(
@@ -398,6 +433,8 @@ export class LiveSession {
     } catch (err) {
       this.cleanup();
       this.releaseLock();
+      // Dropped while it started, by the user: nothing failed.
+      if (this.ended) return;
       // Kept for the screen: a microphone refused fails before the live screen
       // has registered its callbacks, so onError alone reached nobody and the
       // screen said no why (the tester, 2026-12-06).
@@ -517,6 +554,7 @@ export class LiveSession {
   /** The microphone taken by another app, being taken back — recording
    *  silence meanwhile (onMicLost). */
   private _micLost = false;
+  private micBackAtMs = 0;
   get micLost(): boolean {
     return this._micLost;
   }
@@ -543,7 +581,19 @@ export class LiveSession {
 
   /** Pauses the whole capture graph (recognition feed + recorder) in one shot —
    *  the worker's sample clock simply stops advancing, no offset bookkeeping needed. */
-  async pause(auto = false): Promise<void> {
+  pause(auto = false): Promise<void> {
+    return this.pausing ??= this.doPause(auto).finally(() => { this.pausing = null; });
+  }
+
+  /** The pause and the resume under way: the phase only follows at their end,
+   *  and a second call meanwhile — another tap, or the context coming back as
+   *  the resume restarts it (onStall) — joins the first. Two resumes opened
+   *  two microphones on an iPhone, one of which nothing ended, and counted
+   *  the pause twice (2026-12-29). */
+  private pausing: Promise<void> | null = null;
+  private resuming: Promise<void> | null = null;
+
+  private async doPause(auto: boolean): Promise<void> {
     if (this.phase !== 'recording') {
       if (DEBUG_LIVE_AUDIO) console.log(`[live] pause IGNOREE, phase=${this.phase}`);
       return;
@@ -564,13 +614,18 @@ export class LiveSession {
       this.pauseOpen = false;
       throw e;
     }
+    if (this.getPhase() !== 'recording') return;   // stopped meanwhile
     this.setAutoPaused(auto);
     this.setPhase('paused');
     void refreshLiveForeground();
     if (DEBUG_LIVE_AUDIO) console.log('[live] pause effective');
   }
 
-  async resume(): Promise<void> {
+  resume(): Promise<void> {
+    return this.resuming ??= this.doResume().finally(() => { this.resuming = null; });
+  }
+
+  private async doResume(): Promise<void> {
     if (this.phase !== 'paused') {
       if (DEBUG_LIVE_AUDIO) console.log(`[live] reprise IGNOREE, phase=${this.phase}`);
       return;
@@ -592,15 +647,21 @@ export class LiveSession {
     // session's only clock — jumped forward by the whole pause, so every
     // detection after it was timestamped that far late.
     //
-    // Sending it first costs nothing: the anchor is set a few ms early, far
-    // inside LIVE_DEFICIT_SAFETY_MARGIN_S.
+    // Sending it first costs nothing: the clock starts again on the first chunk
+    // captured after it (captureClock.ts).
     this.recognition?.notifyLiveResume();
 
     // On an iPhone this reopens the microphone the pause gave back, and may
     // throw (refused, unreadable). Nothing below has run then: still paused,
     // recorder included, and Resume can be pressed again — the anchor above
     // is simply set again by that next attempt.
-    await this.source.resume();
+    try {
+      await this.source.resume();
+    } catch (err) {
+      if (this.getPhase() !== 'paused') return;   // stopped meanwhile
+      throw err;
+    }
+    if (this.getPhase() !== 'paused') return;
     // A resume the system did not let through — the context would not start
     // (sources.ts, startContext; it used to throw): still paused, by the
     // system now, resumed by itself when the context comes back or by ▶
@@ -608,6 +669,7 @@ export class LiveSession {
     // second, empty pause in Analysis.pauses.
     if (this.source.stalled) {
       await this.source.suspend(true);
+      if (this.getPhase() !== 'paused') return;
       this.setAutoPaused(true);
       if (DEBUG_LIVE_AUDIO) console.log('[live] reprise refusee par le systeme, toujours en pause');
       return;
@@ -626,6 +688,7 @@ export class LiveSession {
 
   /** Stops everything and persists the session (audio + annotations). */
   async stop(): Promise<Analysis> {
+    this.ended = true;
     // The Play-along on this live ends now, not once the end is saved: what
     // it follows was stopped, and its take is finished while the context
     // still runs (sources.ts, withdraw).
@@ -648,8 +711,15 @@ export class LiveSession {
     steps.begin('last');
     try {
       const recorded = await this.recorder!.stop();
-      const { events, tFinal } = await this.recognition!.stop();
-      this.applyEvents(events, true);
+      const last = await this.recognition!.stop().catch((err: unknown) => {
+        console.error('[live] the recognition did not answer at the stop:', err);
+        return null;
+      });
+      // Its worker died: what it had recognised is kept, the tune it was on
+      // closed where the recording ends.
+      if (last) this.applyEvents(last.events, true);
+      else { this.tracker.finishWithout(recorded.durationMs / 1000); this.afterChange([]); }
+      const tFinal = last?.tFinal ?? 0;
       // The last tunes, finalized only now: a second or two each. Waited for
       // to the last (2026-12-11, the user): the modal shows how it goes.
       // Nothing to skip since 2026-12-13 (the user: the bounds are put on
@@ -695,12 +765,23 @@ export class LiveSession {
       };
       // Not kept: no file is made at all (the bounds were put on the passes
       // from the chunks), and the chunks go below.
+      //
+      // A recording that cannot be written (a full device: it takes its size
+      // again, on top of its chunks) no longer takes the finished analysis
+      // with it (2026-12-29): that one is saved below all the same, and the
+      // draft and the chunks stay, for recovery.ts to put the sound together.
+      let audioFailure: { error: unknown } | null = null;
       if (this.keepAudio) {
-        // the file made only now, kept: its holes filled, or its chunks copied
-        steps.begin('check');
-        const file = await this.recorder!.file({ step: key => steps.begin(key), ratio: r => steps.progress(r) });
-        steps.begin('write');
-        await saveSessionAudio(session.id, file);
+        try {
+          // the file made only now, kept: its holes filled, or its chunks copied
+          steps.begin('check');
+          const file = await this.recorder!.file({ step: key => steps.begin(key), ratio: r => steps.progress(r) });
+          steps.begin('write');
+          // Every chunk refused: no recording, rather than an empty one.
+          if (file.size > 0) await saveSessionAudio(session.id, file);
+        } catch (error) {
+          audioFailure = { error };
+        }
       }
       // Only now, the recording written: anything that failed before — the
       // write refused, the tab killed after hours — left the draft AND its
@@ -709,7 +790,7 @@ export class LiveSession {
       // analysis is saved, not after: a tab dying in between leaves a draft
       // whose recording is already in place, which recovery keeps, rather
       // than chunks no draft names, which nothing would ever clear.
-      await clearChunks(session.id).catch(() => { /* leftover chunks, nothing lost */ });
+      if (!audioFailure) await clearChunks(session.id).catch(() => { /* leftover chunks, nothing lost */ });
       // Another device may have written to Drive during the recording — the
       // computer, while the phone recorded. Taken in first, it is applied
       // silently and the session lands on top of it; saved first, the two
@@ -726,14 +807,30 @@ export class LiveSession {
       ]).catch(() => { /* best-effort */ });
       saving = true;
       steps.begin('save');
-      await saveSessionMeta(session);
-      // A cleanly-stopped session no longer needs its crash-recovery replay
-      // source — drop it rather than keeping a growing raw-windows dump
-      // around forever for every past session.
-      await deleteSessionWindows(session.id);
-      // Its Drive backup, if one was sent, goes once the recording is safe —
-      // possibly not yet, while the audio upload is still on its way.
-      void import('./liveBackup').then(m => m.settleLiveBackup(session.id));
+      // Written again: it may have been refused all along, and nothing else
+      // names the chunks left.
+      if (audioFailure) await saveSessionMeta({ ...this.draft(), duration: session.duration }).catch(() => { /* held in memory (db.ts) */ });
+      let inLibrary = true;
+      try {
+        await saveFinishedMeta(session);
+      } catch (e) {
+        // The library refused, and the user told: it holds the analysis in
+        // memory and writes it as soon as it can (store.ts). The draft and the
+        // windows stay until it has, for the next pass of recovery.ts to drop.
+        if (!isReportedSaveError(e)) throw audioFailure?.error ?? e;
+        inLibrary = false;
+      }
+      if (audioFailure) throw audioFailure.error;
+      if (inLibrary) {
+        // A cleanly-stopped session no longer needs its crash-recovery replay
+        // source — drop it rather than keeping a growing raw-windows dump
+        // around forever for every past session. The windows first: the draft
+        // is what leads recovery.ts to them.
+        await deleteSessionWindows(session.id).then(() => deleteDraft(session.id)).catch(() => { /* recovery.ts drops them */ });
+        // Its Drive backup, if one was sent, goes once the recording is safe —
+        // possibly not yet, while the audio upload is still on its way.
+        void import('./liveBackup').then(m => m.settleLiveBackup(session.id));
+      }
       steps.end();
 
       this.setPhase('done');
@@ -748,6 +845,7 @@ export class LiveSession {
    *  deletes whatever draft/chunks were already persisted. Unlike stop(),
    *  nothing is saved. */
   async cancel(): Promise<void> {
+    this.ended = true;
     this.source.withdraw();   // as stop() does
     this.setPhase('stopping');
     try {
@@ -774,10 +872,12 @@ export class LiveSession {
   private cleanup(): void {
     void import('./liveBackup').then(m => m.stopAutoBackup(this.sessionId));
     this.wakeLock.stop();
-    void stopLiveForeground();
     this.recognition?.dispose();
     this.recognition = null;
     this.source.stop();
+    // Once its own capture is over: a live dropped while it started may end
+    // after another has begun, whose service this is then.
+    if (!capturing()) void stopLiveForeground();
     this.alignerOff = true;
     // Whatever the way out — saved, cancelled, failed — the end is over: the
     // aligner's last word, once its loop has let go, must not open the modal

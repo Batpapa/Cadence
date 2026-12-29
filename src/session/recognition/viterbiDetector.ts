@@ -240,22 +240,26 @@ function asUnknown(s: DetectedTuneSegment): DetectedTuneSegment {
 /** Whether one of the segment's windows named its tune clearly — the live
  *  tail's rule, see tailClearLead in detectionTemporalConfig.ts. Reads the RAW
  *  windows (the segmenter's own array, index-aligned with the timeline), whose
- *  candidates come sorted by score. */
+ *  candidates come sorted by score. `group`: whether a window's first candidates
+ *  are the entries of one tune (leadsAsGroup), none of which ever leads the
+ *  others — such a window named it clearly. */
 export function hasClearWindow(
   seg: DetectedTuneSegment,
   windows: readonly { candidates: readonly { tuneId: string; score: number }[] }[],
   lead: number,
   leadOverThird: number,
+  group?: (candidates: readonly { score: number }[]) => boolean,
 ): boolean {
   for (let i = seg.firstWindowIndex; i < seg.firstWindowIndex + seg.windowCount; i++) {
     const cs = windows[i]?.candidates;
     if (!cs || cs.length === 0) continue;
     const k = cs.findIndex(c => c.tuneId === seg.tuneId);
-    if (k < 0 || k > 1 || cs[k]!.score < cs[0]!.score - 0.005) continue;
+    if (k < 0 || cs[k]!.score < cs[0]!.score - 0.005) continue;
     const s = cs[k]!.score;
     const other = cs.find(c => c.tuneId !== seg.tuneId)?.score ?? 0;
     if (s - other >= lead) return true;
     if (s - (cs[2]?.score ?? 0) >= leadOverThird) return true;
+    if (group?.(cs)) return true;
   }
   return false;
 }
@@ -268,10 +272,11 @@ export function hideUnclearTail(
   windows: readonly { candidates: readonly { tuneId: string; score: number }[] }[],
   lead: number | undefined,
   leadOverThird: number | undefined,
+  group?: (candidates: readonly { score: number }[]) => boolean,
 ): DetectedTuneSegment[] {
   const last = segments[segments.length - 1];
   if (lead === undefined || !last || last.tuneId === UNKNOWN_STATE) return segments;
-  if (hasClearWindow(last, windows, lead, leadOverThird ?? Infinity)) return segments;
+  if (hasClearWindow(last, windows, lead, leadOverThird ?? Infinity, group)) return segments;
   return [...segments.slice(0, -1), asUnknown(last)];
 }
 
@@ -1139,8 +1144,11 @@ function computeColumn(
  *  A pointer landing on a slot the column predates is HELD IN PLACE rather than
  *  trusted — same defensive choice the Map version documents: per the
  *  correctness theorem this is unreachable, and if it ever were reached, failing
- *  to converge is safe where a corrupted walk is not. */
-function convergenceFromSlots(columns: Column[], slotCount: number, T: number, bound: number): number {
+ *  to converge is safe where a corrupted walk is not.
+ *
+ *  `columns[0]` is window `first`'s column: the walk never reads one at or
+ *  before `bound`, which is why the streaming decoder can let those go. */
+function convergenceFromSlots(columns: Column[], slotCount: number, T: number, bound: number, first: number): number {
   if (T === 0) return -1;
   if (slotCount <= 1) return T - 1;
 
@@ -1149,10 +1157,10 @@ function convergenceFromSlots(columns: Column[], slotCount: number, T: number, b
   for (let s = 0; s < slotCount; s++) pointer[s] = s;
 
   for (let t = T - 1; t >= 1; t--) {
-    const prevCol = columns[t]!.prev;
-    const first = pointer[0]!;
-    let p0 = prevAt(prevCol, first);
-    if (p0 === -1) p0 = first;
+    const prevCol = columns[t - first]!.prev;
+    const s0 = pointer[0]!;
+    let p0 = prevAt(prevCol, s0);
+    if (p0 === -1) p0 = s0;
     next[0] = p0;
     let allSame = true;
     for (let s = 1; s < slotCount; s++) {
@@ -1169,20 +1177,12 @@ function convergenceFromSlots(columns: Column[], slotCount: number, T: number, b
   return -1;
 }
 
-/** Slot-indexed twin of buildResult. Scans in CANONICAL order with a strict
- *  `>`, exactly as the reference does, so a tie on the final score picks the
- *  same state. */
-function buildResultFromSlots(
-  T: number,
-  space: SlotSpace,
-  columns: Column[],
-  debugSteps: StepDebugEntry[][],
-  timeline: TemporalTimeline,
-  cfg: DetectionTemporalConfig,
-  convergedThroughIndex: number,
-  debug: boolean,
-): ViterbiResult {
-  const lastScore = columns[T - 1]!.score;
+/** The winning path, one slot per window. Scans the last column in CANONICAL
+ *  order with a strict `>`, exactly as the reference does, so a tie on the final
+ *  score picks the same state. The windows of `settled` are read there rather
+ *  than walked again; `columns[0]` is window `first`'s column. */
+function backtrackSlots(T: number, space: SlotSpace, columns: Column[], first: number, settled: readonly number[]): Int32Array {
+  const lastScore = columns[T - 1 - first]!.score;
   let bestSlot = -1;
   let bestFinalScore = -Infinity;
   for (let ci = 0; ci < space.tuneSlots.length; ci++) {
@@ -1194,9 +1194,25 @@ function buildResultFromSlots(
   if (su > bestFinalScore) { bestFinalScore = su; bestSlot = space.unknownSlot; }
 
   const slotPath = new Int32Array(T);
+  slotPath.set(settled);
   slotPath[T - 1] = bestSlot;
-  for (let t = T - 1; t > 0; t--) slotPath[t - 1] = columns[t]!.prev[slotPath[t]!]!;
+  for (let t = T - 1; t > settled.length; t--) slotPath[t - 1] = columns[t - first]!.prev[slotPath[t]!]!;
+  return slotPath;
+}
 
+/** Slot-indexed twin of buildResult, from the path backtrackSlots gave.
+ *  `columns` is read in debug only, and then holds every window's. */
+function buildResultFromSlots(
+  slotPath: Int32Array,
+  space: SlotSpace,
+  columns: Column[],
+  debugSteps: StepDebugEntry[][],
+  timeline: TemporalTimeline,
+  cfg: DetectionTemporalConfig,
+  convergedThroughIndex: number,
+  debug: boolean,
+): ViterbiResult {
+  const T = slotPath.length;
   const path: string[] = new Array(T);
   for (let t = 0; t < T; t++) path[t] = space.names[slotPath[t]!]!;
 
@@ -1246,8 +1262,8 @@ export function runViterbiDetectionOptimized(
   }
 
   return buildResultFromSlots(
-    T, space, columns, debugSteps, timeline, cfg,
-    convergenceFromSlots(columns, space.names.length, T, -1), debug,
+    backtrackSlots(T, space, columns, 0, []), space, columns, debugSteps, timeline, cfg,
+    convergenceFromSlots(columns, space.names.length, T, -1, 0), debug,
   );
 }
 
@@ -1324,8 +1340,8 @@ export const runViterbiDetection = runViterbiDetectionOptimized;
 
 /** First mismatch description between two ViterbiResults over the SAME
  *  timeline, or null if they agree — path (segments) AND scores
- *  (per-segment probability stats) AND convergence. Used only by the
- *  dev-only shadow-assert below; not part of the production hot path. */
+ *  (per-segment probability stats) AND convergence. For the equivalence tests
+ *  only: the app never calls it. */
 export function describeViterbiDivergence(streaming: ViterbiResult, reference: ViterbiResult): string | null {
   if (streaming.segments.length !== reference.segments.length) {
     return `segment count: streaming=${streaming.segments.length} reference=${reference.segments.length}`;
@@ -1358,8 +1374,19 @@ export function describeViterbiDivergence(streaming: ViterbiResult, reference: V
   return null;
 }
 
+/** Windows a batch decodes before it settles what it can (StreamingViterbiDecoder.settle). */
+const SETTLE_EVERY = 256;
+
 export class StreamingViterbiDecoder {
+  /** The columns still read: from window `first` on. Those at or before
+   *  `frozenThrough` are let go (settle) — a column is as long as the number of
+   *  tunes seen so far, so keeping them all grew with the square of the
+   *  recording's length: 176 MB for a real 5 h 26 session (measured 2026-12-29). */
   private columns: Column[] = [];
+  private first = 0;
+  /** The path of the windows up to `frozenThrough`, final — in SLOTS, which never
+   *  move, where a position in tuneIds does. */
+  private settled: number[] = [];
   private debugSteps: StepDebugEntry[][] = [];
   /** Slots are what make caching columns safe across calls — see the slot doc
    *  near SlotSpace. Extended, never renumbered. */
@@ -1399,18 +1426,35 @@ export class StreamingViterbiDecoder {
     // slots for tunes admitted AFTER some of those columns.
     const epsScore = preAdmissionScore(cfg);
 
-    for (let t = this.columns.length; t < T; t++) {
-      const prevCol = t === 0 ? null : this.columns[t - 1]!;
+    for (let t = this.first + this.columns.length; t < T; t++) {
+      const prevCol = t === 0 ? null : this.columns[this.columns.length - 1]!;
       const col = computeColumn(
         space, this.scratch, obsEntriesForWindow(space, timeline, t, cfg), floorScore, t, epsScore,
         prevCol && prevCol.score, prevCol && prevCol.prev, cfg, this.debug,
       );
       this.columns.push(col);
       if (this.debug) this.debugSteps.push(col.debugRow!);
+      if ((t + 1) % SETTLE_EVERY === 0) this.settle(t + 1, space);
     }
 
-    this.frozenThrough = convergenceFromSlots(this.columns, space.names.length, T, this.frozenThrough);
-
-    return buildResultFromSlots(T, space, this.columns, this.debugSteps, timeline, cfg, this.frozenThrough, this.debug);
+    return buildResultFromSlots(this.settle(T, space), space, this.columns, this.debugSteps, timeline, cfg, this.frozenThrough, this.debug);
   }
+
+  /** Advances the frozen point over the first `T` windows, writes down the path it
+   *  makes final and lets go of the columns nothing reads any more; the whole path
+   *  as known now. The last column always stays: the next one is computed from it.
+   *  In debug every column stays, its scores being part of the payload. */
+  private settle(T: number, space: SlotSpace): Int32Array {
+    this.frozenThrough = convergenceFromSlots(this.columns, space.names.length, T, this.frozenThrough, this.first);
+    const path = backtrackSlots(T, space, this.columns, this.first, this.settled);
+    for (let t = this.settled.length; t <= this.frozenThrough; t++) this.settled.push(path[t]!);
+    if (!this.debug) {
+      const gone = Math.min(this.frozenThrough + 1, T - 1) - this.first;
+      if (gone > 0) { this.columns.splice(0, gone); this.first += gone; }
+    }
+    return path;
+  }
+
+  /** Columns kept (the memory checks). */
+  get heldColumns(): number { return this.columns.length; }
 }

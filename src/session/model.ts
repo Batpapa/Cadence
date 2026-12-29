@@ -144,7 +144,7 @@ export interface Detection {
    *  the group on 11-11) — what happened on that tune, who started it. Same
    *  rules as Analysis.notes: absent = no note, a cleared note is deleted
    *  rather than stored empty. Absent on every detection before it existed —
-   *  no migration. A merge keeps both notes (SessionSummary); a re-analysis
+   *  no migration. A merge keeps both notes (analysisEdits.ts); a re-analysis
    *  carries them over, as it does the hearts (detectionState.ts's carryOver). */
   notes?: string;
   /** The user's word on whether this detection OPENS a set (2026-10-20) — the
@@ -275,7 +275,7 @@ export interface Analysis {
   /** The user's free notes on the analysis, markdown (2026-10-15). Absent = no
    *  note; a cleared note is deleted rather than stored empty. Everything that
    *  builds an Analysis from scratch over an existing one must carry it — a
-   *  re-analysis does (startReanalyze → ImportSession.notes). */
+   *  re-analysis does (importSession.ts's carriedByReanalysis). */
   notes?: string;
   /** The sets heard in this analysis — chains of detections played without a
    *  silence between them (timelineModel.ts's withChains), 2026-10-19.
@@ -551,11 +551,11 @@ export interface WindowResult {
   tWindowEnd: number;
   empty: boolean;       // no notes detected, or nothing above SCORE_FLOOR
   candidates: WindowCandidate[]; // sorted desc by score, deduplicated by tuneId
-  /** EXPERIMENTAL (2026-08-18) — note/tempo/quantization features + full
-   *  (untruncated) candidate list, populated ONLY by the offline noise-study
-   *  harness (experiments/noise-study/), NEVER by the live production
-   *  ffWorker.ts path. Absent on every real session recorded through the app.
-   *  See experiments/noise-study/README.md. */
+  /** What the window was recognised from. The recognition writes it on every
+   *  window (unifiedRecognition.ts): the contour, and two fields that no longer
+   *  vary, `octaveShiftApplied` 0 and `features` null. Windows stored before
+   *  the single decoder, and those of the noise-study bench, may have features;
+   *  only their tempo_candidates are still read (temporalObservationBuilder.ts). */
   debug?: WindowDebugFeatures;
 }
 

@@ -27,6 +27,16 @@ export function newItemId(): string {
   return generateId();
 }
 
+/** Where `att` stands in `list` now, whatever position it was opened at: a
+ *  viewer or a question stays open while a Drive pull may take out or reorder
+ *  what is under it, and a position kept from before would then write into
+ *  another file (2026-12-29). By its id; at `i` for one that has none yet (a
+ *  list not settled). -1: gone. */
+export function placeOf(list: Attachment[] | undefined, att: Pick<Attachment, 'itemId'>, i: number): number {
+  if (!list) return -1;
+  return att.itemId ? list.findIndex(a => a.itemId === att.itemId) : i < list.length ? i : -1;
+}
+
 /** Gives every attachment of `list` an id, in place: kept when it has one not
  *  already taken in the list, a link's own `id` otherwise, else derived. A
  *  repeated id — a copy made by hand, a file pasted twice — is the second

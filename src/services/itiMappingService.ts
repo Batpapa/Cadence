@@ -6,15 +6,14 @@ import { HttpError, fetchWithin, readJson } from './networkRequest';
 // IrishTuneInfo tune with its TheSession equivalent, paginated JSON, fetchable
 // client-side (no server proxy needed, same discovery as the Trending module's
 // GitHub dump). Only needs re-syncing in full when the collection's `total`
-// changes — otherwise a single page-1 fetch confirms nothing changed. Modeled
-// on trendingSyncService.ts: paginate, checkpoint IndexedDB periodically so an
-// interrupted first sync doesn't lose all progress, no internal retry (a thrown
+// changes — otherwise a single page-1 fetch confirms nothing changed. Written
+// once, whole: a sync cut short leaves the mapping of before as it was, and
+// the next one starts again from page 1. No internal retry (a thrown
 // fetch error just propagates — the caller treats any failure as "no mapping
 // known" and must never let it block the underlying IrishTuneInfo import).
 
 const COLLECTION_URL = 'https://thesession.org/tunes/collections/4';
 const PER_PAGE = 50;
-const CHECKPOINT_EVERY_N_PAGES = 10;
 const ITI_ID_RE = /\/tune\/(\d+)/;
 
 interface RawCollectionTune {
@@ -71,10 +70,6 @@ export async function ensureItiMapping(onProgress?: (p: MappingSyncProgress) => 
     const data = await fetchCollectionPage(page);
     applyPage(byItiId, data);
     onProgress?.({ done: page, total: first.pages });
-
-    if (page % CHECKPOINT_EVERY_N_PAGES === 0) {
-      await saveItiMappingDb({ total: local.total, byItiId });
-    }
   }
 
   const result: ItiMappingDb = { total: first.total, byItiId };
@@ -90,7 +85,7 @@ export class ItiMappingUnavailable {
 
 /** Single-id convenience wrapper around ensureItiMapping(), for call sites
  *  (like card.tsx's context menu) that only need to check one card rather
- *  than a whole batch — irishTuneInfoImport.ts keeps its own batch-oriented
+ *  than a whole batch — irishTuneInfoImport.tsx keeps its own batch-oriented
  *  mapping check. Never throws: null is "TheSession has no equivalent", and a
  *  failure (offline, etc.) is an ItiMappingUnavailable — until 2026-12-06 it
  *  was null too, and the migrate entry vanished as if there were none. */

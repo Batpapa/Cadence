@@ -10,7 +10,7 @@ import { scoreMatch, NO_SCORE_MATCH } from '../services/nameSearch';
 import { promptModal, confirmModal } from './modal';
 import { PencilIcon, TrashIcon, FolderIcon, PlusIcon, ChevronDownIcon } from './icons';
 import { CustomSelect } from './customSelect';
-import { IconButton, EmptyState } from './ui';
+import { IconButton, EmptyState, RowCheckbox } from './ui';
 import { fromAttrs, originOf } from './navOrigin';
 import { leaveDeletedPage, navEntry } from '../store';
 import {
@@ -18,6 +18,7 @@ import {
   folderChain, folderOrder, folderPathOf, isFolderDescendant, levelItems, moveFolder, parentFolderOf,
   placeSession, renameFolder, searchItems, selectionContent, type SessionTree, type TreeItem,
 } from '../session/sessionTree';
+import { PRESSABLE } from './pressable';
 
 // ── Browsing a module's items, one folder at a time ──────────────────────────
 // A file explorer, deliberately: "un système à la Windows". One level on
@@ -291,7 +292,6 @@ function Card({ icon, iconTitle, name, detail, aside, onOpen, dragItem, target, 
     ? createLongPressHandlers(holdRefs, () => selection.hold(), { ms: LONG_PRESS_MS })
     : {};
   const dim = dragItem !== undefined && carried.value.has(keyOf(dragItem));
-  const shiftRef = useRef(false);
 
   return (
     <div
@@ -311,18 +311,10 @@ function Card({ icon, iconTitle, name, detail, aside, onOpen, dragItem, target, 
         {...longPress}
       >
         {selection && (
-          <input
-            type="checkbox"
+          <RowCheckbox
             checked={selection.selected}
-            aria-label={t('sessions.folder.selectRow', { name })}
-            class={`card-checkbox shrink-0 transition-opacity ${selection.selected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'}`}
-            onMouseDown={(e) => { e.stopPropagation(); shiftRef.current = e.shiftKey; }}
-            onClick={(e) => e.stopPropagation()}
-            onChange={() => {
-              const range = shiftRef.current;
-              shiftRef.current = false;
-              selection.toggle(range);
-            }}
+            label={t('sessions.folder.selectRow', { name })}
+            onToggle={selection.toggle}
           />
         )}
         <div class="flex-1 min-w-0">
@@ -331,7 +323,7 @@ function Card({ icon, iconTitle, name, detail, aside, onOpen, dragItem, target, 
                 and an icon that moves with the end of a truncated name cannot
                 be scanned at all. */}
             <span class="text-dim shrink-0 flex items-center h-5" title={iconTitle}>{icon}</span>
-            <span class="name-wrap">{name}</span>
+            <span class="name-wrap" {...PRESSABLE}>{name}</span>
           </div>
           <div class="text-xs text-dim">{detail}</div>
         </div>

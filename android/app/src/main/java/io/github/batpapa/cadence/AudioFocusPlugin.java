@@ -1,10 +1,14 @@
 package io.github.batpapa.cadence;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -25,6 +29,12 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  * "loss" (another player for good), "lossTransient" (a call, an assistant),
  * "duck" (a navigation prompt: the system lowers us by itself, nothing to do)
  * and "gain" (the transient loss is over). What to pause is the page's call.
+ *
+ * And "noisy": the headphones unplugged, or a Bluetooth pair gone. Android
+ * moves the sound to the loudspeaker by itself and leaves the pause to the
+ * app. Listened to for the app's whole life, whoever plays: a media element
+ * never comes through here, and a player started during a live asks for no
+ * focus.
  */
 @CapacitorPlugin(name = "AudioFocus")
 public class AudioFocusPlugin extends Plugin {
@@ -46,9 +56,27 @@ public class AudioFocusPlugin extends Plugin {
         notifyListeners("change", data);
     };
 
+    private final BroadcastReceiver noisy = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (!AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) return;
+            JSObject data = new JSObject();
+            data.put("focus", "noisy");
+            notifyListeners("change", data);
+        }
+    };
+
     @Override
     public void load() {
         audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        // A system broadcast: received whether exported or not.
+        ContextCompat.registerReceiver(getContext(), noisy,
+            new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        getContext().unregisterReceiver(noisy);
     }
 
     @PluginMethod

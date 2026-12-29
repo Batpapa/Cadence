@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { Analysis, Detection } from '../session/model';
-import { readZip } from './zip';
+import { readZipBlob } from './zip';
 
 // ── The clips zip ────────────────────────────────────────────────────────────
 // The cutting itself is clipExtract's (mediabunny, real audio): stood in for
@@ -37,6 +37,16 @@ function analysis(dets: Detection[]): Analysis {
 beforeEach(() => { cuts.length = 0; downloads.length = 0; failAt = -1; });
 
 describe('exportAnalysisClipsZip', () => {
+  it('is named after the analysis, its accents and spaces kept', async () => {
+    const nameOf = async (name: string) => {
+      downloads.length = 0;
+      await exportAnalysisClipsZip({ ...analysis([det({})]), name }, new Blob(['audio']), 5, d => d.title!, () => {});
+      return downloads[0]!.name;
+    };
+    expect(await nameOf('Fête au pub')).toBe('Fête au pub-clips.zip');
+    expect(await nameOf('')).toBe('analysis-clips.zip');
+  });
+
   it('cuts every detection in playing order, numbered, with file-safe names', async () => {
     const session = analysis([
       det({ id: 'b', title: 'second', start: 200, end: 300 }),
@@ -53,8 +63,8 @@ describe('exportAnalysisClipsZip', () => {
     expect(progress).toEqual([[0, 3], [1, 3], [2, 3], [3, 3]]);
 
     expect(downloads).toHaveLength(1);
-    expect(downloads[0]!.name).toBe('Session_22_14-clips.zip');
-    const entries = readZip(new Uint8Array(await downloads[0]!.blob.arrayBuffer()));
+    expect(downloads[0]!.name).toBe('Session 22-14-clips.zip');
+    const entries = await readZipBlob(downloads[0]!.blob);
     // "{index} - {tune}" only — no slash (a folder in a zip), no colon
     // (Windows refuses to extract one).
     expect(entries.map(e => e.name)).toEqual([
@@ -62,7 +72,7 @@ describe('exportAnalysisClipsZip', () => {
       '2 - Cooley\'s - The Wise- Maid.webm',
       '3 - open.webm',
     ]);
-    expect(new TextDecoder().decode(entries[1]!.data)).toBe('clip 200-300');
+    expect(await entries[1]!.text()).toBe('clip 200-300');
   });
 
   it('downloads nothing when one clip cannot be cut', async () => {

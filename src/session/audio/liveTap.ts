@@ -1,3 +1,5 @@
+import { computed, signal } from '@preact/signals';
+
 // ── A live recording's sound, lent to the Play-along ─────────────────────────
 // Since 2026-12-27 (the user, on a tester's proposal): the Play-along opened
 // during a live listens to the live's own graph rather than to a second
@@ -26,12 +28,16 @@ export interface LiveTap {
   onClose(fn: () => void): () => void;
 }
 
-let lent: LiveTap | null = null;
+const lent = signal<LiveTap | null>(null);
 
 /** The live recording's sound, while there is one. */
 export function liveTap(): LiveTap | null {
-  return lent;
+  return lent.peek();
 }
+
+/** Whether a live listens to the room: what a loudspeaker plays goes into its
+ *  analysis. Not the device's sound, Cadence's own being left out of it. */
+export const liveAtMicrophone = computed(() => lent.value?.kind === 'mic');
 
 /** Lends a live source's sound until `withdraw`, which tells every borrower
  *  first. A borrower that throws is logged: it never stops the live's own
@@ -45,10 +51,10 @@ export function lendLiveTap(tap: Omit<LiveTap, 'onClose'>): { withdraw(): void }
       return () => { listeners.delete(fn); };
     },
   };
-  lent = shown;
+  lent.value = shown;
   return {
     withdraw: () => {
-      if (lent === shown) lent = null;
+      if (lent.peek() === shown) lent.value = null;
       for (const fn of [...listeners]) {
         try { fn(); } catch (err) { console.error('[live tap]', err); }
       }

@@ -129,7 +129,7 @@ export async function findDriveOrphans(userId: string): Promise<{
   // after the push, which can itself resolve a conflict and so take one.
   const held = { attachments: new Set<string>(), recordings: new Set<string>() };
   try {
-    for (const state of await snapshotStates(userId)) {
+    for await (const state of snapshotStates(userId)) {
       const r = referenced(state);
       for (const id of r.attachments) held.attachments.add(id);
       for (const id of r.recordings) held.recordings.add(id);

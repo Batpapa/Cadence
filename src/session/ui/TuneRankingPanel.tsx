@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentType } from 'preact';
 import { t } from '../../services/i18nService';
 import { HeartIcon, ChevronDownIcon, SortAlphaIcon, ClockIcon, WeightedBarsIcon, LibraryIcon, TuneSetIcon, UploadIcon, MoreHorizontalIcon } from '../../components/icons';
-import { IconButton, EmptyState } from '../../components/ui';
+import { IconButton, EmptyState, RowCheckbox } from '../../components/ui';
 import { fromAttrs, originOf } from '../../components/navOrigin';
 import { CustomSelect } from '../../components/customSelect';
 import { FilterSection, FilterGroup, ReviewedRangeSection, cycleFilter, type FilterMap, type FilterTreeNode } from '../../components/filterSection';
@@ -44,8 +44,9 @@ import { folderChipKey, folderIdOfChip, knownChips, coveredByFolders } from '../
 import { sessionTreeOf, folderChain, parentFolderOf, folderPathOf, type SessionTree } from '../sessionTree';
 import { mutateWithRule, uploadAttachmentSoon } from '../../services/attachmentStore';
 import { hasLibrary } from '../../services/pageMode';
-import { offsetToRestore } from '../../components/scrollRestoration';
+import { usePagedRows } from '../../components/pagedRows';
 import { coveredByTagGroups, keyTag, tagChipValues, tagDisplay, tagLabel, tagNodeExists, tagTree, typeTag } from '../../services/tagGroups';
+import { PRESSABLE } from '../../components/pressable';
 
 // ── Screen: what this scene plays ────────────────────────────────────────────
 // The analyses read the other way round: by tune instead of by evening. It is
@@ -59,8 +60,6 @@ import { coveredByTagGroups, keyTag, tagChipValues, tagDisplay, tagLabel, tagNod
 // attach. A tune found from this side has to be actionable from this side.
 
 const SORT_MODES: TuneSort[] = ['alpha', 'lastHeard', 'count'];
-/** Rows drawn per page (see `drawn`): about ten screens of closed rows. */
-const ROWS_PAGE = 150;
 const SORT_ICON: Record<TuneSort, ComponentType<{ size?: number }>> = {
   alpha: SortAlphaIcon,
   lastHeard: ClockIcon,
@@ -70,8 +69,8 @@ const SORT_ICON: Record<TuneSort, ComponentType<{ size?: number }>> = {
 /** Everything about this list that survives leaving the screen. Held by the
  *  parent and mirrored into the route, so that coming back from a detection
  *  lands on the list you left rather than on its defaults — the same contract
- *  the card library's filters have. Selection and which tune is open are
- *  deliberately NOT in here: they are where you are, not what you asked for. */
+ *  the card library's filters have. The selection is deliberately NOT in here:
+ *  it is where you are, not what you asked for. */
 export interface TuneViewState {
   sort: TuneSort;
   sortAsc: boolean;
@@ -263,7 +262,6 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
   const masterRef = useRef<HTMLInputElement>(null);
 
   const lastClickRef = useRef<string | null>(null);
-  const shiftActiveRef = useRef(false);
   // Shared long-press state (one row touched at a time) — created once here,
   // not per-row, since createLongPressHandlers is a plain function and not a
   // hook, precisely so it can be called inside the .map() below.
@@ -463,54 +461,12 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
   const shown = listFrom(heard, facets);
   const rows = sortTuneRows(shown, sortMode, sortAsc);
 
-  // ── Drawn a page at a time (2026-11-11) ── A tester with 7000 detections
-  // had 3400 rows here, and every gesture — opening a tune, ticking one,
-  // typing a letter — re-drew all of them: about half of a second per click
-  // on the bench. Only the first pages are drawn, the next as the reader
-  // nears the end. Everything that acts on the LIST still reads `rows`, all
-  // of it: the count, "select all", a Shift range, the export.
-  //
-  // Nothing is kept from one render to the next but a number of rows, so a
-  // sync, another tab or an edit is drawn as it lands.
-  const [drawn, setDrawn] = useState(ROWS_PAGE);
-  const listRef = useRef<HTMLDivElement>(null);
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  // Back to the first page when the list itself changes — a filter, the
-  // order, the search — never when a row is ticked or opened, which re-render
-  // the same list. `view` changes only through onView.
-  const firstListRun = useRef(true);
-  useEffect(() => {
-    if (firstListRun.current) { firstListRun.current = false; return; }
-    setDrawn(ROWS_PAGE);
-  }, [view, query]);
-  // Coming back to an offset (from a card, an analysis): draw enough rows at
-  // once for the page to be that tall, or the restoration would wait for a
-  // height that only scrolling brings, then settle at the bottom of page one.
-  // Counted with the shortest row drawn, measured here so the zoom is in it:
-  // a row only grows when opened, so this never draws too few.
-  useEffect(() => {
-    const target = offsetToRestore();
-    const list = listRef.current;
-    if (target <= 0 || !list) return;
-    const heights = Array.from(list.children, c => (c as HTMLElement).offsetHeight).filter(h => h > 0);
-    if (heights.length === 0) return;
-    const needed = Math.ceil((target + window.innerHeight) / Math.min(...heights)) + ROWS_PAGE;
-    setDrawn(d => Math.max(d, needed));
-  }, []);
-  // The next page once the end is in sight. Observed against the view's own
-  // scroller, which is what scrolls: against the window, the margin would not
-  // reach past the scroller's edge. Re-armed after each page, so a screen
-  // that still shows the end asks again instead of waiting for a scroll.
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || drawn >= rows.length) return;
-    const observer = new IntersectionObserver(
-      entries => { if (entries.some(e => e.isIntersecting)) setDrawn(d => d + ROWS_PAGE); },
-      { root: el.closest('.overflow-y-auto'), rootMargin: '0px 0px 1200px 0px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [drawn, rows.length]);
+  // Back to the first page when the list itself changes — a filter, the order,
+  // the search — never when a row is ticked or opened, which re-render the same
+  // list. The open row is in `view` since 2026-11-20, and until 2026-12-28 it
+  // counted as such a change: opening a row past the first page undrew it.
+  const { open: _open, ...listView } = view;
+  const { drawn, list: listRef, sentinel: sentinelRef } = usePagedRows(rows.length, [...Object.values(listView), query]);
 
   // ── Which chips could still do something ──
   // Derived from what is ON SCREEN, not from the whole corpus: a chip that
@@ -581,7 +537,10 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
     ?? (allSets.occurrences.get(key)?.[0]?.chain.map(d => tuneName(d, cardOf).text).join(TUNESET_NAME_SEPARATOR) ?? key);
 
   const hasSelection = selected.size > 0;
-  if (masterRef.current) masterRef.current.indeterminate = hasSelection && selected.size < rows.length;
+  // Of the rows shown: the selection may hold others, which a filter hides.
+  const shownSelected = rows.filter(r => selected.has(r.row.tuneId)).length;
+  const allShownSelected = rows.length > 0 && shownSelected === rows.length;
+  if (masterRef.current) masterRef.current.indeterminate = shownSelected > 0 && !allShownSelected;
 
   /** Shared by the row's click and its long-press (which always ranges, being
    *  a phone's Shift+click — the same equivalence the card library makes). */
@@ -746,6 +705,9 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
       if (!p) { p = loadSessionAudio(sessionId); recordings.set(sessionId, p); }
       return p;
     };
+    /** The selection holds tunes the filters hide; the clips come only of the
+     *  passages they show. */
+    const noClipReason = (passages: number) => t(passages === 0 ? 'sessions.batch.skip.filteredOut' : 'sessions.batch.skip.noAudio');
     const steps: BatchStep[] = selectedRows.map(({ row, name }, step) => ({
       label: name,
       run: async (onProgress): Promise<StepOutcome> => {
@@ -769,7 +731,7 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
           }
           if (added > 0) return { status: 'done' };
           if (already > 0) return { status: 'skipped', reason: t('sessions.batch.skip.already') };
-          return { status: 'skipped', reason: t('sessions.batch.skip.noAudio') };
+          return { status: 'skipped', reason: noClipReason(passages.length) };
         }
         if (!cardOfTuneId(row.tuneId, getContext().user.cards)) {
           return { status: 'skipped', reason: t('sessions.batch.skip.noCard') };
@@ -789,7 +751,7 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
         }
         if (added > 0) return { status: 'done' };
         if (already > 0) return { status: 'skipped', reason: t('sessions.batch.skip.already') };
-        return { status: 'skipped', reason: t('sessions.batch.skip.noAudio') };
+        return { status: 'skipped', reason: noClipReason(passages.length) };
       },
     }));
     const commit: BatchCommit = {
@@ -1003,16 +965,16 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
           <input
             type="checkbox"
             class="card-checkbox"
-            checked={rows.length > 0 && selected.size === rows.length}
+            checked={allShownSelected}
             ref={masterRef}
             onChange={() => {
-              if (selected.size === rows.length && rows.length > 0) setSelected(new Set());
+              if (allShownSelected) setSelected(new Set());
               else setSelected(new Set(rows.map(r => r.row.tuneId)));
             }}
           />
           <span class="text-xs text-dim">
             {hasSelection
-              ? t('sessions.ranking.masterSelected', { count: selected.size, total: rows.length })
+              ? t('sessions.ranking.masterSelected', { count: selected.size, total: rows.length + selected.size - shownSelected })
               : t('sessions.ranking.masterSelectAll', { count: rows.length })}
           </span>
         </label>
@@ -1082,7 +1044,7 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
             {/* Both of its actions file into the library — none on the
                 standalone page (pageMode.ts). */}
             {hasLibrary() && (
-              <IconButton label={t('library.batch.more')} onClick={(e) => bulkMenu.open(e.clientX, e.clientY)}>
+              <IconButton label={t('library.batch.more')} onClick={bulkMenu.openFrom}>
                 <MoreHorizontalIcon size={14} />
               </IconButton>
             )}
@@ -1148,18 +1110,7 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
                     () => selectRange(row.tuneId, true),
                   )}
                 >
-                  <input
-                    type="checkbox"
-                    checked={isSel}
-                    class={`card-checkbox shrink-0 transition-opacity ${isSel ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'}`}
-                    onMouseDown={(e) => { e.stopPropagation(); shiftActiveRef.current = e.shiftKey; }}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => {
-                      const shift = shiftActiveRef.current;
-                      shiftActiveRef.current = false;
-                      selectRange(row.tuneId, shift);
-                    }}
-                  />
+                  <RowCheckbox checked={isSel} label={name} onToggle={(shift) => selectRange(row.tuneId, shift)} />
 
                   {/* Create the card, or file the existing one — the same
                       control an analysis offers, not a second copy of it.
@@ -1197,6 +1148,7 @@ export function TuneRankingPanel({ sessions, query, view, onView, filtersShown }
                       <span
                         class={`text-sm text-primary name-wrap ${selected.size === 0 ? 'cursor-pointer hover:text-accent transition-colors' : ''}`}
                         title={t('sessions.openCard')}
+                        {...PRESSABLE}
                         onClick={(e) => {
                           if (claimedBySelection(e, row.tuneId)) return;
                           e.stopPropagation();

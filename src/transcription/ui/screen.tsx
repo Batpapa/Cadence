@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
-import { failureCause } from '../../services/networkRequest';
+import { failureCause, DeviceFullError } from '../../services/networkRequest';
 import { appState, mutate, navigate } from '../../store';
 import { GearIcon, ExternalLinkIcon, ResetIcon, UploadIcon, CloudUpIcon, TrashIcon, AlignBarIcon } from '../../components/icons';
 import { downloadIcon } from '../../components/playbackIcons';
@@ -26,7 +26,8 @@ import { formatBytes } from '../../utils';
 import { currentAbc, editTranscriptionTree, transcriptionModuleOf, transcriptionTreeOf, type TranscriptionRecord } from '../model';
 import { FolderPicker } from '../../components/folderBrowser';
 import { placeSession } from '../../session/sessionTree';
-import { saveCorrection, revertToDraft, renameTranscription, deleteTranscription } from '../actions';
+import { saveCorrection, revertToDraft, renameTranscription, deleteTranscriptions } from '../actions';
+import { clearDeleted } from './clearDeleted';
 import { transcriptionAudio, transcriptionDownloads } from '../audioSync';
 import { SOURCE_ICON, sourceName, startRedo } from './setup';
 import { showExportAbcModal } from './exportModal';
@@ -114,6 +115,8 @@ async function followFromDrive(r: TranscriptionRecord): Promise<FollowAudio | un
     if (!blob) { alertGone(); return undefined; }
     return { blob, start: 0, id: `transcription:${r.id}` };
   } catch (e) {
+    // No room to keep it: it is here all the same, for this time.
+    if (e instanceof DeviceFullError) return { blob: e.blob, start: 0, id: `transcription:${r.id}` };
     alertTransfer(e);
     return undefined;
   }
@@ -153,8 +156,8 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
   /** Bumped to show the score afresh (back to the draft): the viewer reads
    *  its text once, at its mounting. */
   const [epoch, setEpoch] = useState(0);
-  /** Set while going back to the draft: the edit on screen is dropped, not
-   *  written over the draft just restored. */
+  /** Set while going back to the draft, or renaming: the text on screen is
+   *  dropped, not written over the one just stored. */
   const dropPending = useRef(false);
   const present = !!record;
   /** "Align the bars": a note being chosen on the score (realign.tsx) — read
@@ -238,6 +241,7 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
       text: currentAbc(r),
       name: `${sanitizeFileBase(r.name) || 'transcription'}.abc`,
       save: async (text) => {
+        if (dropPending.current) return 'saved';   // about to be shown afresh
         try { return (await saveCorrection(id, text)) ? 'saved' : 'failed'; } catch { return 'failed'; }
       },
       // On the face the user's preferences open a score on, as a card's: the
@@ -278,6 +282,27 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
     };
     // eslint-disable-next-line
   }, [id, ready, available, epoch, present]);
+
+  /** A write the device refused (full): on screen all the same, said and tried
+   *  again by the app (saveHealth.ts). The viewer still has to be shown afresh:
+   *  until it is, what is typed in it goes nowhere (dropPending). */
+  const evenRefused = (write: Promise<unknown>) => write.catch(() => {});
+
+  /** Renamed: the score's title with it (renameTranscription), so the viewer
+   *  too, which holds the text it was mounted with and would write the old
+   *  title back at the next edit (2026-12-29). What is typed and not written
+   *  yet goes first. */
+  const rename = async (name: string) => {
+    const pending = viewerRef.current?.pendingText() ?? null;
+    dropPending.current = true;   // from here on, the viewer's text is the old one
+    if (pending !== null) await evenRefused(saveCorrection(id, pending));
+    const text = () => { const r = transcriptionModuleOf(appState.value)?.transcriptions[id]; return r && currentAbc(r); };
+    const before = text();
+    await evenRefused(renameTranscription(id, name));
+    if (pending === null && text() === before) { dropPending.current = false; return; }
+    if (pending !== null) reopen.current = {};   // being written in: the editor's face again
+    setEpoch(e => e + 1);
+  };
 
   /** Leaving: an edit not saved asks first (the viewer's own question). */
   const leave = (go: () => void) => { if (!viewerRef.current?.guardLeave(go)) go(); };
@@ -416,7 +441,7 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
   const menu: ContextMenuEntry[] = [
     ...(corrected ? [{ label: t('transcription.menu.revert'), icon: <ResetIcon size={14} />, onClick: () => confirmModal(
       t('transcription.menu.revert'), t('transcription.revert.message'), t('transcription.revert.confirm'),
-      () => { dropPending.current = true; void revertToDraft(id).then(() => setEpoch(e => e + 1)); },
+      () => { dropPending.current = true; void evenRefused(revertToDraft(id)).then(() => setEpoch(e => e + 1)); },
       { destructive: false },
     ) }] : []),
     // Again, other settings or another passage (2026-11-28, the user: a
@@ -452,8 +477,12 @@ export function TranscriptionScreen({ id, target }: { id: string; target?: strin
         <TitleRow
           getName={() => record.name}
           getDefaultName={() => record.name}
-          onRename={(name) => { void renameTranscription(id, name); }}
-          onDelete={() => { void deleteTranscription(id).then(() => navigate({ view: 'transcriptions' })); }}
+          onRename={(name) => { void rename(name); }}
+          onDelete={() => {
+            // Left first: this page has nothing to show for a record gone.
+            navigate({ view: 'transcriptions' });
+            void deleteTranscriptions([id]).then(leftovers => clearDeleted(leftovers, new Map([[id, record.name]])));
+          }}
           deleteTexts={{
             label: t('transcription.delete.title'),
             title: t('transcription.delete.title'),

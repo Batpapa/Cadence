@@ -65,8 +65,6 @@ export function noteText(entry: Pick<FileEntry, 'data'>): string {
 export function noteFile(text: string, name: string, collapsed: boolean, itemId?: string): FileAttachment {
   return {
     type: 'file', name: name + '.md', mimeType: 'text/markdown',
-    // Chunked (fileTransfer.ts): a long note spread into one call, as
-    // encodeAbc does, would run past the engine's argument limit.
     data: text ? arrayBufferToBase64(new TextEncoder().encode(text).buffer as ArrayBuffer) : '', collapsed,
     ...(itemId ? { itemId } : {}),
   };

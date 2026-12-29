@@ -3,9 +3,9 @@ import { generateId } from '../utils';
 import { arrayBufferToBase64 } from './fileTransfer';
 import { normalizeDisplayName } from './tuneDisplayName';
 import { sourceAliases } from './aliasService';
-import { withTuneIdentity, skippableTune, TuneUnavailableError, type SkippedTune } from './tuneFetchError';
+import { withTuneIdentity, skippableTune, TuneUnavailableError, TuneUnreadableError, type SkippedTune } from './tuneFetchError';
 import { SCRAPER_BASE as BASE, SCRAPER_WAKE_MS, markScraperServerWarm } from './scraperServerStatus';
-import { HttpError, NetworkFailure, fetchWithin, readJson } from './networkRequest';
+import { HttpError, NetworkFailure, fetchWithin, readJson, throwIfStopped } from './networkRequest';
 import { CARD_TYPE_TUNE } from './cardTypeService';
 import { keyTag, typeTag } from './tagGroups';
 export { isScraperServerWarm as isServerWarm } from './scraperServerStatus';
@@ -104,7 +104,11 @@ export async function fetchTuneById(id: number): Promise<TuneDetail> {
   const res = await fetchWithin(`${BASE}/tune/${id}`, SCRAPER_WAKE_MS);
   // Legal unavailability, as TheSession's (the user, 2026-12-06).
   if (res.status === 451) throw new TuneUnavailableError(`irishtuneinfo:${id}`);
-  if (!res.ok) throw new HttpError(res.status, await errorMessage(res, 'IrishTuneInfo fetch failed'));
+  if (!res.ok) {
+    const message = await errorMessage(res, 'IrishTuneInfo fetch failed');
+    if (message.startsWith('ParseError')) throw new TuneUnreadableError(`irishtuneinfo:${id}`, message);
+    throw new HttpError(res.status, message);
+  }
   markScraperServerWarm();
   const data = (await readJson(res)) as RawTuneResponse;
   const { name, aliases } = namesOf(data);
@@ -150,6 +154,7 @@ export async function fetchTunesByIds(
   /** Names the caller already knows (a playlist listing), so a failure here can
    *  be reported by name rather than by bare id. */
   names?: Map<number, string>,
+  stop?: AbortSignal,
 ): Promise<{ tunes: PlaylistTuneResult[]; skippedIds: number[]; blocked: SkippedTune[] }> {
   const unique = [...new Set(ids)];
   const toFetch = skipId ? unique.filter(id => !skipId(id)) : unique;
@@ -162,11 +167,12 @@ export async function fetchTunesByIds(
     try {
       tune = await withTuneIdentity(`irishtuneinfo:${id}`, names?.get(id), () => fetchTuneById(id));
     } catch (e) {
-      // Not to be had (404, 451): gone past, as TheSession's batches do
+      // Not to be had (404, 451, a page that cannot be read): gone past, as TheSession's batches do
       // (2026-12-06); the network still ends the batch.
       const skipped = skippableTune(e, id, names?.get(id));
       if (!skipped) throw e;
       blocked.push({ ...skipped, source: 'irishtune.info' });
+      throwIfStopped(stop);
       onProgress(i + 1, toFetch.length);
       continue;
     }
@@ -174,10 +180,11 @@ export async function fetchTunesByIds(
     // that could not be had is noted for the summary, never an abort.
     let audioFile: FileEntry | null = null;
     let audioFailed: unknown;
-    if (includeAudio && tune.featuredAudioUrl) {
+    if (includeAudio && tune.featuredAudioUrl && !stop?.aborted) {
       try { audioFile = await fetchAudioFile(tune.featuredAudioUrl, `${tune.name}.mp3`); } catch (e) { audioFailed = e; }
     }
     tunes.push(audioFailed === undefined ? { tune, audioFile } : { tune, audioFile, audioFailed });
+    throwIfStopped(stop);
     onProgress(i + 1, toFetch.length);
   }
   return { tunes, skippedIds, blocked };

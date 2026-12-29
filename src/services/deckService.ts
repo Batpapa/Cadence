@@ -176,30 +176,13 @@ export function findParentFolder(
 export function deckPath(deckId: string, user: AppState): string {
   const deck = user.decks[deckId];
   if (!deck) return '';
-  const parts: string[] = [deck.name];
-  let folderId = findParentFolder(deckId, 'deck', user);
-  while (folderId) {
-    const folder = user.folders[folderId];
-    if (!folder) break;
-    parts.unshift(folder.name);
-    folderId = findParentFolder(folderId, 'folder', user);
-  }
-  return parts.join(' / ');
+  const above = folderChainIds(findParentFolder(deckId, 'deck', user), user);
+  return [...above.map(id => user.folders[id]!.name), deck.name].join(' / ');
 }
 
 /** Full breadcrumb path for a folder, e.g. "Folk / Reels". */
 export function folderPath(folderId: string, user: AppState): string {
-  const folder = user.folders[folderId];
-  if (!folder) return '';
-  const parts: string[] = [folder.name];
-  let parentId = findParentFolder(folderId, 'folder', user);
-  while (parentId) {
-    const parent = user.folders[parentId];
-    if (!parent) break;
-    parts.unshift(parent.name);
-    parentId = findParentFolder(parentId, 'folder', user);
-  }
-  return parts.join(' / ');
+  return folderChainIds(folderId, user).map(id => user.folders[id]!.name).join(' / ');
 }
 
 /** A folder and every folder above it, outermost first. Empty for `null` (the
@@ -223,6 +206,43 @@ export function isFolderDescendant(user: AppState, ancestorId: string, targetId:
   if (!folder) return false;
   if (folder.folderIds.includes(targetId)) return true;
   return folder.folderIds.some(subId => isFolderDescendant(user, subId, targetId));
+}
+
+/** Undoes folders that hold themselves, directly or through their sub-folders
+ *  — what the sidebar made of a folder dropped on a deck it contains, until
+ *  2026-12-29. Such a folder had left the root: it and all it held were out
+ *  of the sidebar, still counted everywhere, and every walk up or down the
+ *  folders that met it never ended.
+ *
+ *  Run on every state (stateNormalise.ts): no one can have wanted a folder
+ *  inside itself. It touches nothing else — a folder merely found nowhere
+ *  stays so. The link that closes the loop is cut, and the folder it pointed
+ *  at goes back to the root unless something else holds it. Oldest folder
+ *  first: a folder is usually older than its sub-folders, so the outer one is
+ *  the one put back, with its own content as it was. */
+export function breakFolderLoops(s: Pick<AppState, 'folders' | 'rootFolderIds'>): void {
+  const done = new Set<string>();
+  const above = new Set<string>();
+  const cut = new Set<string>();
+  const visit = (id: string): void => {
+    const folder = s.folders[id];
+    if (!folder || done.has(id)) return;
+    above.add(id);
+    const kept = folder.folderIds.filter(sub => {
+      if (above.has(sub)) { cut.add(sub); return false; }
+      visit(sub);
+      return true;
+    });
+    if (kept.length !== folder.folderIds.length) folder.folderIds = kept;
+    above.delete(id);
+    done.add(id);
+  };
+  for (const id of s.rootFolderIds) visit(id);
+  for (const id of Object.keys(s.folders)) visit(id);
+  for (const id of cut) {
+    if (s.rootFolderIds.includes(id) || Object.values(s.folders).some(f => f.folderIds.includes(id))) continue;
+    s.rootFolderIds.push(id);
+  }
 }
 
 /** Reparents a folder, appending it at the end of the new parent's children.

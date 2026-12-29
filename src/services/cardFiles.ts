@@ -4,7 +4,7 @@ import { copyFileName } from './attachmentNames';
 import { decodeAbc, splitAbcTunes, abcVersionNumber } from './abcService';
 import type { FileAttachment } from '../types';
 import { attachmentListOf, type AttachmentOwner } from './attachmentOwners';
-import { newItemId } from './attachmentIds';
+import { newItemId, placeOf } from './attachmentIds';
 
 // ── Writing a card's file from wherever it is open ───────────────────────────
 // The card page's own (views/card.tsx) and a score opened from a detection
@@ -25,21 +25,25 @@ function keepLiveMarks(target: FileAttachment, data: string): void {
   if (live.length) target.transcribed = live; else delete target.transcribed;
 }
 
-/** Writes `data` (base64) into the card's file at `i`. */
-export function updateCardFile(cardId: string, i: number, data: string): Promise<void> {
-  return updateOwnedFile({ kind: 'card', id: cardId }, i, data);
+/** Writes `data` (base64) into the card's file at `i` — or, `itemId` given,
+ *  into that very file wherever it stands now. Rejects when it is gone. */
+export function updateCardFile(cardId: string, i: number, data: string, itemId?: string): Promise<void> {
+  return updateOwnedFile({ kind: 'card', id: cardId }, i, data, itemId);
 }
 
 /** The same for any list — a card's, a deck's, a folder's (2026-12-15: their
  *  notes are files, attachmentOwners.ts). */
-export function updateOwnedFile(owner: Pick<AttachmentOwner, 'kind' | 'id'>, i: number, data: string): Promise<void> {
-  const att = attachmentListOf(appState.value, owner)?.[i];
+export async function updateOwnedFile(owner: Pick<AttachmentOwner, 'kind' | 'id'>, i: number, data: string, itemId?: string): Promise<void> {
+  const list = attachmentListOf(appState.value, owner);
+  const att = list?.[placeOf(list, { itemId }, i)];
+  // Said, not dropped: the viewer then keeps the text as not saved.
+  if (att?.type !== 'file') throw new Error('attachment_gone');
   // An externalised file is edited where its bytes actually are. Only text
   // is editable and text is normally far below the threshold, so this is
   // the rare case of a very large note — but writing `data` here would
   // leave the card carrying both a copy and a pointer, and the pointer
   // would win at every read.
-  if (att?.type === 'file' && isExternal(att)) {
+  if (isExternal(att)) {
     return replaceExternalBytes(att, data)
       // The edit lands under a NEW id, so every other device misses on its
       // own copy and fetches the new content instead of serving the old
@@ -47,8 +51,12 @@ export function updateOwnedFile(owner: Pick<AttachmentOwner, 'kind' | 'id'>, i: 
       // referenced by nothing — dropped here, and only once the state
       // actually carries the new id.
       .then(external => mutate(s => {
-        const target = attachmentListOf(s, owner)?.[i];
-        if (target?.type === 'file' && target.external) { target.external = external; keepLiveMarks(target, data); }
+        // Found again: the new bytes took a while to be written.
+        const now = attachmentListOf(s, owner);
+        const target = now?.[placeOf(now, att, i)];
+        if (target?.type !== 'file' || !target.external) throw new Error('attachment_gone');
+        target.external = external;
+        keepLiveMarks(target, data);
       }).then(() => {
         // The old content is referenced by nothing in the CURRENT state,
         // so its Drive copy goes. Its local bytes stay for the sweep to
@@ -59,8 +67,9 @@ export function updateOwnedFile(owner: Pick<AttachmentOwner, 'kind' | 'id'>, i: 
       }));
   }
   return mutate(s => {
-    const target = attachmentListOf(s, owner)?.[i];
-    if (target && target.type === 'file') { target.data = data; keepLiveMarks(target, data); }
+    const now = attachmentListOf(s, owner);
+    const target = now?.[placeOf(now, att, i)];
+    if (target?.type === 'file') { target.data = data; keepLiveMarks(target, data); }
   });
 }
 

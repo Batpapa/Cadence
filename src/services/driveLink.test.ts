@@ -14,6 +14,8 @@ describe('driveFileIdOf', () => {
     expect(driveFileIdOf(`https://drive.google.com/uc?export=download&id=${ID}`)).toBe(ID);
     expect(driveFileIdOf(`https://drive.usercontent.google.com/download?id=${ID}&export=download`)).toBe(ID);
     expect(driveFileIdOf(`  https://drive.google.com/file/d/${ID}/view  `)).toBe(ID);
+    expect(driveFileIdOf(`https://drive.google.com/file/u/1/d/${ID}/view`)).toBe(ID);
+    expect(driveFileIdOf(`https://drive.google.com/u/1/uc?id=${ID}&export=download`)).toBe(ID);
   });
 
   it('gives none for a folder, a Google Docs document, another site or no URL at all', () => {

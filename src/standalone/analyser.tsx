@@ -7,6 +7,7 @@ import { setLanguage, tIn, type Lang } from '../services/i18nService';
 import { welcomeLanguage, ensureCurrentUser, ensureCurrentProfile } from '../services/userService';
 import { applyTheme } from '../services/themeService';
 import { applyZoom } from '../services/zoomService';
+import { watchSound } from '../services/audioSession';
 import { initPWA } from '../services/pwaService';
 import { emptyState } from '../services/migration';
 import { openEphemeralUser, routeSignal, canGoBack, goBack, navigate, appState } from '../store';
@@ -15,9 +16,9 @@ import { runWithoutLibrary } from '../services/pageMode';
 import { initSessionDbStandalone, deleteLocalSessionData, listSessions, loadSessionAudio, deleteSessions } from '../session/db';
 import { initAttachmentDbForUser, deleteLocalAttachmentData } from '../services/attachmentDb';
 import { stageAnalyses } from '../services/standaloneHandoff';
-import { sessionRecordingSignal } from '../session/ui/sessionStore';
+import { sessionRecordingSignal } from '../session/sessionStore';
 import { ModalHost, alertModal } from '../components/modal';
-import { closeTopOverlay } from '../components/overlayStack';
+import { closeTopOnEscape } from '../components/overlayStack';
 import { SessionsView } from '../views/sessions';
 import { StandaloneShell } from './shell';
 
@@ -36,6 +37,8 @@ import { StandaloneShell } from './shell';
 // At once, not in the async boot: the browser's install offer comes once per
 // page, and is lost if nobody is listening yet (main.ts does the same).
 initPWA();
+// One player at a time (audioSession.ts).
+watchSound();
 
 const USER_ID = 'standalone-analyser';
 /** The app, one folder up. */
@@ -72,9 +75,7 @@ async function boot(): Promise<void> {
   openEphemeralUser(user, { view: 'sessions' });
 
   // Escape closes the topmost layer, as in the app (main.ts).
-  addEventListener('keydown', e => {
-    if (e.key === 'Escape' && closeTopOverlay()) e.preventDefault();
-  });
+  closeTopOnEscape();
 
   render(<AnalyserPage />, document.getElementById('app')!);
 }

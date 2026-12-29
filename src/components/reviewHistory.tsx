@@ -21,20 +21,14 @@ function square(rating: string, size: number) {
   return { width: `${size}px`, height: `${size}px`, borderRadius: '2px', background: RATING_COLORS[rating] ?? 'var(--color-dim)', opacity: 0.75, flexShrink: 0 };
 }
 
-/** Oldest to newest, as they always were. A tap on any of them is `onOpen`. */
-export function ReviewSquares({ entries, onOpen }: { entries: readonly SessionEntry[]; onOpen: () => void }) {
-  return (
-    <div class="flex flex-wrap gap-[3px]">
-      {entries.map((entry, i) => (
-        <div
-          key={i}
-          style={{ ...square(entry.rating, 10), cursor: 'pointer' }}
-          title={`${fmtDate(entry.ts)} — ${ratingWord(entry.rating)}`}
-          onClick={onOpen}
-        />
-      ))}
-    </div>
-  );
+/** Oldest to newest, as they always were. A tap on any of them is `onOpen`;
+ *  without it (a review under way), they are only looked at. */
+export function ReviewSquares({ entries, onOpen }: { entries: readonly SessionEntry[]; onOpen?: () => void }) {
+  const squares = entries.map((entry, i) => {
+    const said = `${fmtDate(entry.ts)} — ${ratingWord(entry.rating)}`;
+    return <div key={i} role="img" aria-label={said} title={said} style={square(entry.rating, 10)} onClick={onOpen} class={onOpen ? 'cursor-pointer' : ''} />;
+  });
+  return <div class="flex flex-wrap gap-[3px]">{squares}</div>;
 }
 
 /** One row per review, newest first — the review one comes to fix is usually

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Detection } from '../model';
+import type { Detection } from './model';
 import {
   contextWindow, waveformFitsContext, loupeDecodeWindow, clampBound,
   snapMarks, alignmentMarks, findSnap, findTwin, clampLinked, closingSnap, missingRanges,

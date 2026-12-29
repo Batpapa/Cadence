@@ -1,10 +1,11 @@
 # transcriptor
 
 Cadence's note decoder: it listens to a recording and writes down the notes that are played.
-It powers two features:
-- the hidden **transcription** (audio to ABC);
+Everything in Cadence that listens uses it:
 - the **recognition** of tunes in recordings, live or imported. FolkFriend's own decoder, which did
-  this job before, is no longer in the app: the two are compared in the benches.
+  this job before, is no longer in the app: the two are compared in the benches;
+- the **transcription** (audio to ABC);
+- the **Play-along** and the **audio sync** of a score with its recording.
 
 Its WebAssembly module also holds Cadence's **index search** (`rust/src/search/`, derived from
 FolkFriend's; see [The index search](#the-index-search)), which finds the tunes a recording's notes
@@ -58,7 +59,7 @@ form): one pitch class per quaver, with the tempo chosen per window.
 | `src/folkfriendView.ts` | FolkFriend's cleaned energies folded into a class view (`classView`, `CLEAN_VIEW`), for the benches |
 | `src/*.test.ts`, `src/golden.ts` | tests, run with Cadence's (`npm test`); `golden.test.ts` freezes what a reference signal is heard as |
 | `rust/` | `spectrum.ts`'s analysis in Rust, the index search (`rust/src/search/`) and the score's alignment (`rust/src/align.rs`, what Cadence's `followScore.ts` runs), built to WebAssembly (scalar and SIMD) |
-| `abccontour/` | Cadence's reader of ABC: a tune's contour in the index's form, for the user's cards and the settings an index file gives none for (a crate of its own, GPL-2.0-or-later as a port of abc2midi; built to `vendor/abccontour/`; its `README.md`, and how it reads: `docs/abc-reading.md`) |
+| `abccontour/` | Cadence's reader of ABC: a tune's contour in the index's form, for TheSession's index, built on the device, the user's cards and the settings an index file gives none for (a crate of its own, GPL-2.0-or-later as a port of abc2midi; built to `vendor/abccontour/`; its `README.md`, and how it reads: `docs/abc-reading.md`) |
 | `bench/` | measurement scripts (see below) |
 
 ## Using it from Cadence

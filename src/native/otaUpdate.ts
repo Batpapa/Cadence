@@ -60,11 +60,43 @@ function within<T>(ms: number, p: Promise<T>, fallback: T): Promise<T> {
   return Promise.race([p, new Promise<T>(r => setTimeout(() => r(fallback), ms))]);
 }
 
+// ── A build that does not start ──────────────────────────────────────────────
+// The plugin rolls such a bundle back, reloads the page on the previous one,
+// and deletes it: the deployed build then reads as newer again, and was
+// downloaded and applied again, for as long as it stayed deployed (2026-12-28).
+// So a page start counts the times it applied a build that never said it was
+// ready. Two, not one: an app closed while it starts leaves the same trace.
+// After that the header's pill alone offers it.
+
+const STARTS_KEY = 'cadence.otaStarts';
+const MAX_STARTS = 2;
+
+/** The last build a page start applied, and how many times. */
+function startsOf(): { build: string; count: number } | null {
+  try { return JSON.parse(localStorage.getItem(STARTS_KEY) ?? 'null') as { build: string; count: number } | null; }
+  catch { return null; }
+}
+
+/** Another build than the one counted starts from zero. */
+function countStart(build: string): void {
+  const last = startsOf();
+  try { localStorage.setItem(STARTS_KEY, JSON.stringify({ build, count: last?.build === build ? last.count + 1 : 1 })); }
+  catch { /* storage refused: applied without a count, as before */ }
+}
+
+function givenUp(build: string): boolean {
+  const last = startsOf();
+  return last?.build === build && last.count >= MAX_STARTS;
+}
+
 /** The running bundle started properly. Without this the plugin takes a
  *  freshly applied bundle for a broken one and rolls back. Called once the
  *  app or the user selector is on screen — not earlier, so that a bundle
  *  that cannot boot does get rolled back. */
 export function markAppReady(): void {
+  // Its own count only: the version come back to starts well too, and must not
+  // forget the one that did not.
+  if (startsOf()?.build === APP_BUILD.build) localStorage.removeItem(STARTS_KEY);
   void CapacitorUpdater.notifyAppReady().catch(() => { /* bundled build: nothing to confirm */ });
 }
 
@@ -119,11 +151,13 @@ let download: { build: string; done: Promise<BundleInfo> } | null = null;
 
 function downloadDeployed(deployed: DeployedBundle, base: string): Promise<BundleInfo> {
   if (download?.build === deployed.build) return download.done;
-  const done = CapacitorUpdater.download({
+  // One an earlier run downloaded is taken as it is: a build given up at page
+  // starts stays offered, and must not come down again at every launch.
+  const done = downloadedFor(deployed.build).then(here => here ?? CapacitorUpdater.download({
     url: new URL(deployed.native.bundle, base).href,
     version: deployed.build,
     checksum: deployed.native.sha256,
-  }).then(bundle => {
+  })).then(bundle => {
     readyBundleId = bundle.id;
     updateReady.value = { version: deployed.version, commit: deployed.commit, dirty: !!deployed.dirty, build: deployed.build };
     return bundle;
@@ -134,9 +168,9 @@ function downloadDeployed(deployed: DeployedBundle, base: string): Promise<Bundl
   return done;
 }
 
-/** A bundle already here for that build, and not one that failed to start
- *  (`error`: the plugin rolled it back — taking it again would fail every
- *  launch). */
+/** A bundle already here for that build. Never one that failed to start: the
+ *  plugin marks it `error`, then deletes it — what keeps it from being
+ *  downloaded again is `givenUp`. */
 async function downloadedFor(build: string): Promise<BundleInfo | null> {
   const { bundles } = await CapacitorUpdater.list();
   return bundles.find(b => b.version === build && (b.status === 'success' || b.status === 'pending')) ?? null;
@@ -197,6 +231,8 @@ export function initNativeUpdateCheck(): void {
  *  gets the new one by itself on both). When it switches, the page reloads
  *  and this never returns.
  *
+ *  Not a build that failed to start twice already (`givenUp`).
+ *
  *  The bundle already downloaded for that build is taken as it is; otherwise
  *  it is downloaded now, behind the update screen (updateOverlay.tsx), whose
  *  `Later` lets the app start on what it has — the download carries on, and
@@ -218,13 +254,14 @@ export async function updateAtPageStart(root: HTMLElement): Promise<void> {
     let target: BundleInfo | null;
     if (deployed) {
       requireForDeployed(deployed);
-      if (!await isNewer(deployed)) return;
+      if (!await isNewer(deployed) || givenUp(deployed.build)) return;
       target = await downloadedFor(deployed.build)
         ?? await downloadBehindOverlay(deployed as DeployedBundle, base, root);
     } else {
       target = await newestDownloaded();
     }
     if (!target) return;
+    countStart(target.version);
     // The switch ends this page; its promise may never settle. Still here
     // after a few seconds means it did not happen.
     await within(4000, CapacitorUpdater.set({ id: target.id }).then(() => new Promise<void>(() => {})), undefined);
@@ -273,7 +310,7 @@ async function newestDownloaded(): Promise<BundleInfo | null> {
   const [{ bundles }, { bundle: current }] = listed;
   const mine = builtAt(APP_BUILD.build);
   return bundles
-    .filter(b => (b.status === 'success' || b.status === 'pending') && b.id !== current.id && builtAt(b.version) > mine)
+    .filter(b => (b.status === 'success' || b.status === 'pending') && b.id !== current.id && builtAt(b.version) > mine && !givenUp(b.version))
     .sort((a, b) => builtAt(b.version) - builtAt(a.version))[0] ?? null;
 }
 

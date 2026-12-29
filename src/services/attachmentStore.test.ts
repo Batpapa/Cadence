@@ -411,7 +411,7 @@ describe('what can be freed locally', () => {
  *  snapshot store that cannot be read. */
 const snaps = vi.hoisted(() => ({ states: [] as unknown[], broken: false }));
 vi.mock('./snapshotService', () => ({
-  snapshotStates: () => (snaps.broken ? Promise.reject(new Error('idb gone')) : Promise.resolve(snaps.states)),
+  snapshotStates: async function* () { if (snaps.broken) throw new Error('idb gone'); yield* snaps.states; },
 }));
 
 describe('the local sweep, while a conversion is in flight', () => {

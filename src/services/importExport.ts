@@ -1,9 +1,10 @@
 import type { AppState, Attachment, Card, DeckEntry } from '../types';
-import { toDateStr, generateId, externalSourceLink } from '../utils';
+import { toDateStr, csvField, generateId, externalSourceLink } from '../utils';
 import { arrayBufferToBase64, downloadTextFile, downloadCadenceFile } from './fileTransfer';
 import { SCHEMA_VERSION, stampTuneType, settleImportTags } from './migration';
 import { NewerVersionError } from './updateRequired';
 import { migrateClipTags } from './attachmentNames';
+import { settleTagTexts } from './tagGroups';
 import { migrateAudioMimeTypes } from './audioSniff';
 import { cardAliases } from './aliasService';
 import { resolveCardRef } from './cardRefService';
@@ -11,9 +12,10 @@ import { externalAttachmentBlobs, type ExportGate } from './attachmentStore';
 import { cardLists, type AttachmentList } from './attachmentOwners';
 import { sanitizeAudioPresets } from './audioPresets';
 import { buildZipBlob, readZipBlob, isZipBlob, type ZipBlobEntry } from './zip';
-import { buildBackup } from './fullBackup';
+import { buildBackup, backupFileName } from './fullBackup';
 import { isNote, noteText, takeTextNotes } from './notes';
 import { isTuneset } from './cardTypeService';
+import { BadFileError } from './badFile';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -30,7 +32,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 export async function exportBackup(user: AppState, gate: ExportGate): Promise<boolean> {
   const zip = await buildBackup(user, gate, false);
   if (!zip) return false;
-  downloadCadenceFile(zip, `cadence-backup-${toDateStr(new Date())}.cdb`);
+  downloadCadenceFile(zip, `${backupFileName('backup', new Date())}.cdb`);
   // Launched, not finished: a browser never says when a download is done —
   // which is why the AI assistant asks the user to confirm it themselves.
   return true;
@@ -41,7 +43,7 @@ export async function exportBackup(user: AppState, gate: ExportGate): Promise<bo
  *  second restore machinery exists to drift out of sync with the first. */
 export async function exportSnapshotBackup(state: AppState, ts: number, gate: ExportGate): Promise<void> {
   const zip = await buildBackup(state, gate, false);
-  if (zip) downloadCadenceFile(zip, `cadence-snapshot-${toDateStr(new Date(ts))}.cdb`);
+  if (zip) downloadCadenceFile(zip, `${backupFileName('snapshot', new Date(ts))}.cdb`);
 }
 
 // ── Card packages (.cdc) ─────────────────────────────────────────────────────
@@ -256,10 +258,10 @@ export async function exportCards(
 async function readCardPackageZip(file: Blob): Promise<unknown> {
   const items = await readZipBlob(file);
   const dataItem = items.find(i => i.name === CDC_DATA_ENTRY);
-  if (!dataItem) throw new Error('File is not a valid card package');
+  if (!dataItem) throw new BadFileError('unreadable', 'File is not a valid card package');
   let data: unknown;
-  try { data = JSON.parse(await dataItem.text()); } catch { throw new Error('Invalid file'); }
-  if (!isCardPackage(data)) throw new Error('File is not a valid card package');
+  try { data = JSON.parse(await dataItem.text()); } catch { throw new BadFileError('unreadable', 'Invalid file'); }
+  if (!isCardPackage(data)) throw new BadFileError('unreadable', 'File is not a valid card package');
   const bytes = new Map(items.filter(i => i.name.startsWith(CDC_ATTACH_DIR)).map(i => [i.name.slice(CDC_ATTACH_DIR.length), i]));
   // The cards' lists, and the decks' and folders' (2026-12-18).
   const holders = [
@@ -340,18 +342,39 @@ function isPlaceholderId(v: unknown): boolean {
   return false;
 }
 
-/** AI-crafted files can reference a sibling card within the same batch by
- *  giving it a small negative "id" (e.g. -1, -2…) — real ids (crypto.randomUUID())
- *  never start with "-", so a placeholder can never collide with or be mistaken
- *  for a genuine one (e.g. a card re-imported from an actual Cadence export).
- *  Replaces every placeholder card id with a real id, then rewrites any "card"
- *  attachment pointing at that placeholder to the real id. */
-function resolvePlaceholderIds(cards: unknown[]): Map<string, string> {
+/** The id a card of a package is read under. Its own, in general — so the same
+ *  file imported twice finds its cards. A new one for:
+ *  - a small negative "id" (e.g. -1, -2…), which an AI-crafted file gives a
+ *    card to reference it from a sibling — real ids (crypto.randomUUID())
+ *    never start with "-", so a placeholder can never collide with or be
+ *    mistaken for a genuine one (e.g. a card re-imported from an actual
+ *    Cadence export);
+ *  - an id not of Cadence's making ("1", in a file written by hand) that
+ *    another card of this library already has: another such file's "1", taken
+ *    for this one until 2026-12-29 and the card left out. The same name or the
+ *    same source says it is that card indeed. */
+function idToRead(raw: Record<string, unknown>, here: Record<string, Card>): string {
+  const id = String(raw['id']);
+  if (isPlaceholderId(raw['id'])) return generateId();
+  // `in`: "constructor" is in every object, and no card of the library.
+  if (CADENCE_ID.test(id) || !(id in here)) return id;
+  const card = Object.hasOwn(here, id) ? here[id]! : null;
+  const same = !!card && (card.name === raw['name'] || (!!card.externalId && card.externalId === raw['externalId']));
+  return same ? id : generateId();
+}
+
+/** Settles the ids of a package's cards (idToRead), a number read as its text,
+ *  and rewrites the references between them. Returns the ids changed, by what
+ *  the package wrote. */
+function settleCardIds(cards: unknown[], here: Record<string, Card>): Map<string, string> {
   const idMap = new Map<string, string>();
   for (const raw of cards) {
-    if (!isRecord(raw) || !isPlaceholderId(raw['id'])) continue;
-    const id = generateId();
-    idMap.set(String(raw['id']), id);
+    if (!isRecord(raw)) continue;
+    const given = raw['id'];
+    if (typeof given !== 'number' && (typeof given !== 'string' || !given)) continue;
+    const id = idToRead(raw, here);
+    if (id === given) continue;
+    idMap.set(String(given), id);
     raw['id'] = id;
   }
   if (idMap.size === 0) return idMap;
@@ -452,7 +475,7 @@ function sanitizeCard(raw: unknown): Card {
   delete card['guid'];
   if (typeof card['name'] !== 'string') card['name'] = '';
   if (typeof card['defaultImportance'] !== 'number') card['defaultImportance'] = 1;
-  if (!Array.isArray(card['tags'])) card['tags'] = [];
+  if (Array.isArray(card['tags'])) settleTagTexts(card); else card['tags'] = [];
   // `type` is an open string: anything unknown degrades to an ordinary card
   // (cardTypeService), so only the wrong SHAPE is worth rejecting here.
   if ('type' in card && typeof card['type'] !== 'string') delete card['type'];
@@ -485,7 +508,7 @@ function sanitizeCard(raw: unknown): Card {
 }
 
 /** Fallback for "card" attachments still without a real id after
- *  `resolvePlaceholderIds` (e.g. the AI didn't use a placeholder id) — matches
+ *  `settleCardIds` (e.g. the AI didn't use a placeholder id) — matches
  *  against the other cards in the same batch by exact name instead. Cards
  *  already carrying real ids (e.g. re-imported from a genuine Cadence export) are untouched. */
 function resolveLocalCardRefs(cards: Card[]): void {
@@ -513,7 +536,7 @@ function stripCodeFence(text: string): string {
 
 function parseCardPackageText(text: string): Card[] {
   let data: unknown;
-  try { data = JSON.parse(stripCodeFence(text)); } catch { throw new Error('Invalid file'); }
+  try { data = JSON.parse(stripCodeFence(text)); } catch { throw new BadFileError('unreadable', 'Invalid file'); }
   return parseCardPackageParts(data).cards;
 }
 
@@ -557,15 +580,29 @@ function sanitizeShape(data: { decks?: unknown; folders?: unknown }, idMap: Map<
   return { decks, folders };
 }
 
-function parseCardPackageParts(data: unknown): CardPackageParts {
-  if (!isCardPackage(data)) throw new Error('File is not a valid card package');
+/** Out of every list of attachments, what is not even an object: every step
+ *  after this one reads them as objects. */
+function dropMalformedAttachments(holders: unknown[]): void {
+  for (const holder of holders) {
+    if (isRecord(holder) && Array.isArray(holder['attachments'])) holder['attachments'] = holder['attachments'].filter(isRecord);
+  }
+}
+
+/** `here`: this library's cards, which an id written by hand may meet
+ *  (idToRead). */
+function parseCardPackageParts(data: unknown, here: Record<string, Card> = {}): CardPackageParts {
+  if (!isCardPackage(data)) throw new BadFileError('unreadable', 'File is not a valid card package');
   const from = typeof data.schemaVersion === 'number' ? data.schemaVersion : 0;
   // Written by a newer Cadence: refused, with its reason (updateRequired.ts).
   if (from > SCHEMA_VERSION) throw new NewerVersionError(from);
   const rawDeps = Array.isArray(data.dependencies) ? data.dependencies.filter(isRecord) : [];
+  dropMalformedAttachments([
+    ...[...data.cards, ...rawDeps].map(raw => (isRecord(raw) ? raw['content'] : null)),
+    ...(Array.isArray(data.decks) ? data.decks : []), ...(Array.isArray(data.folders) ? data.folders : []),
+  ]);
   migrateRawCards(data.cards, from);
   migrateRawCards(rawDeps, from);
-  const idMap = resolvePlaceholderIds(data.cards);
+  const idMap = settleCardIds([...data.cards, ...rawDeps], here);
   const cards = data.cards.map(sanitizeCard);
   const dependencies = rawDeps.map(sanitizeCard);
   resolveLocalCardRefs(cards);
@@ -725,13 +762,14 @@ export function placeDeckPackage(
 }
 
 /** A package's cards and the cards sent along with them, its decks and
- *  folders — a .cdc, .cdd or .cdf (the kind is in the content: packageKindOf). */
-export async function readCardPackage(file: File): Promise<CardPackageParts> {
-  if (!Object.values(PACKAGE_EXTENSION).some(ext => file.name.endsWith(ext))) throw new Error('Expected a .cdc, .cdd or .cdf file');
-  if (await isZipBlob(file)) return parseCardPackageParts(await readCardPackageZip(file));
+ *  folders — a .cdc, .cdd or .cdf (the kind is in the content: packageKindOf).
+ *  `here`: this library's cards. */
+export async function readCardPackage(file: File, here?: Record<string, Card>): Promise<CardPackageParts> {
+  if (!Object.values(PACKAGE_EXTENSION).some(ext => file.name.toLowerCase().endsWith(ext))) throw new BadFileError('kind', 'Expected a .cdc, .cdd or .cdf file', '.cdc, .cdd, .cdf');
+  if (await isZipBlob(file)) return parseCardPackageParts(await readCardPackageZip(file), here);
   let data: unknown;
-  try { data = JSON.parse(stripCodeFence(await file.text())); } catch { throw new Error('Invalid file'); }
-  return parseCardPackageParts(data);
+  try { data = JSON.parse(stripCodeFence(await file.text())); } catch { throw new BadFileError('unreadable', 'Invalid file'); }
+  return parseCardPackageParts(data, here);
 }
 
 /** A .cdc's cards alone. */
@@ -797,13 +835,6 @@ function cardFacts(card: Card, user: AppState): CardFacts {
   };
 }
 
-/** RFC 4180-ish: quote only when needed, double the quotes inside, and flatten
- *  newlines rather than emitting a multi-line field. */
-function csvEscape(v: string): string {
-  const s = v.replace(/\n|\r\n?/g, '\\n');
-  return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
 /** A file's name: the deck's when the export is one (2026-12-22), else the
  *  library's dated default. downloadBlob makes either safe for a file. */
 function exportFileName(deckName: string | undefined, ext: string): string {
@@ -847,7 +878,7 @@ export function cardsCsv(cards: Card[], user: AppState, deck?: ExportedDeck): st
   }
   // BOM (added by the caller): without it Excel reads the file as the system
   // codepage and mangles every accented card name.
-  return rows.map(row => row.map(csvEscape).join(',')).join('\r\n');
+  return rows.map(row => row.map(csvField).join(',')).join('\r\n');
 }
 
 /** Plain-text export — the same fields as the CSV, laid out to be read rather

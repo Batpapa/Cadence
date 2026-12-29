@@ -5,7 +5,9 @@ import {
   getDriveStatus, manualSync, lastDriveSyncError, lastDriveFailureWasRead, hasDriveToken, isConflictPending,
 } from '../services/driveService';
 import { attachmentBacklog, uploadPendingAttachments } from '../services/attachmentStore';
+import { retrySave } from '../store';
 import { alertModal } from './modal';
+import { showSaveFailureModal } from './saveFailureModal';
 
 // ── « Sync now », pressed ─────────────────────────────────────────────────────
 // The header's cloud and Settings' Drive row in its red state (2026-12-06: it
@@ -31,6 +33,9 @@ function syncFailureText(err: unknown, read: boolean): string {
  *  a sync that still fails says why. The automatic syncs only turn the cloud
  *  red — a dialog nobody asked for would be an intrusion. */
 export async function syncFromClick(): Promise<void> {
+  // Nothing goes to Drive that is not on this device first: that is then what
+  // fails, and what to say.
+  if (!(await retrySave())) { showSaveFailureModal(); return; }
   if (isOffline()) { alertModal(t('sidebar.sync.failed.title'), t('common.network.offline')); return; }
   const status = getDriveStatus();
   const synced = status === 'pending' || status === 'error';

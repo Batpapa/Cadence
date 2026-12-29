@@ -2,7 +2,7 @@ import { cardOfTuneId } from '../detections';
 import type { AppContext } from '../../types';
 import { getContext } from '../../store';
 import type { Detection } from '../model';
-import { retargetedHistory } from '../../services/reviewEntries';
+import { retargetedHistory, worksOnCard } from '../../services/reviewEntries';
 import { detectionReviewId, reviewEntryTs, clockOf } from '../reviewLink';
 import { ClipSessionRef } from './clips';
 
@@ -14,6 +14,8 @@ import { ClipSessionRef } from './clips';
  *  ids existed, which also stamps it on the way past. Silent, like the clip
  *  re-cut above and for the same reason: the user corrected the analysis, not
  *  their mind about having played the tune.
+ *
+ *  Under every profile, not only the one in use (worksOnCard).
  *
  *  They all return whether anything changed — false in the ordinary case of a
  *  detection nobody rated.
@@ -35,12 +37,12 @@ async function retargetReview(
 
   let changed = false;
   await ctx.mutate(s => {
-    const work = s.cardWorks[`${s.currentProfileId}:${card.id}`];
-    if (!work) return;
-    const history = retargetedHistory(work.history, id, legacyTs, next);
-    if (!history) return;
-    work.history = history;
-    changed = true;
+    for (const work of worksOnCard(s, card.id)) {
+      const history = retargetedHistory(work.history, id, legacyTs, next);
+      if (!history) continue;
+      work.history = history;
+      changed = true;
+    }
   });
   return changed;
 }
@@ -63,7 +65,8 @@ export async function repinReviewEntry(
 
 /** Hands the rating of a detection being merged away to the one that absorbs
  *  it. If the survivor was rated too, its own rating stands: two detections of
- *  one tune, merged, are one playing and therefore one review. */
+ *  one tune, merged, are one playing and therefore one review — profile by
+ *  profile: another one's rating of either is its own. */
 export async function absorbReviewEntry(
   ctx: AppContext,
   session: ClipSessionRef,
@@ -115,15 +118,15 @@ export async function repinSessionDate(
       if (ann.end === null) continue;
       const card = cardOfTuneId(ann.tuneId, s.cards);
       if (!card) continue;
-      const work = s.cardWorks[`${s.currentProfileId}:${card.id}`];
-      if (!work) continue;
       const id = detectionReviewId(session.id, ann.id);
-      const history = retargetedHistory(work.history, id, reviewEntryTs(from, ann.end), {
-        id, ts: reviewEntryTs(to, ann.end),
-      });
-      if (!history) continue;
-      work.history = history;
-      changed = true;
+      for (const work of worksOnCard(s, card.id)) {
+        const history = retargetedHistory(work.history, id, reviewEntryTs(from, ann.end), {
+          id, ts: reviewEntryTs(to, ann.end),
+        });
+        if (!history) continue;
+        work.history = history;
+        changed = true;
+      }
     }
   });
   return changed;

@@ -1,4 +1,4 @@
-import { PEAK_BUCKET_S } from '../session/ui/boundEditorModel';
+import { PEAK_BUCKET_S } from '../session/boundEditorModel';
 import { makePeakBuffer, type PeakBuffer } from '../session/audio/localWaveform';
 
 // ── The loop editor, what can be said without a screen ───────────────────────

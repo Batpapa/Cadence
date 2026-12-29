@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { detectionsAt, withGaps, headPosition, shortGapsOf } from './timelineModel';
-import type { Detection } from '../model';
+import type { Detection } from './model';
 
 const ann = (id: string, start: number, end: number | null): Detection => ({
   id, tuneId: id, settingId: id, title: id, dance: 'reel', meter: '4/4',

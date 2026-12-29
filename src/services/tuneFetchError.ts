@@ -24,6 +24,16 @@ export class TuneFetchError extends Error {
   }
 }
 
+/** irishtune.info's page for this tune could not be read by the server (its
+ *  `ParseError`): it stays so until the server learns that page, so a batch
+ *  goes past it, where a server that is only busy ends it. */
+export class TuneUnreadableError extends Error {
+  constructor(readonly ref: string, message: string) {
+    super(message);
+    this.name = 'TuneUnreadableError';
+  }
+}
+
 /** HTTP 451 — TheSession answers this for a tune that is not publicly
  *  available for legal reasons (e.g. thesession:5175). It is a standing
  *  verdict on that one tune, not a failure of the batch around it: retrying
@@ -44,27 +54,32 @@ export interface SkippedTune {
   id: number;
   name?: string;
   notFound?: true;
+  /** Its page could not be read (TuneUnreadableError). */
+  unreadable?: true;
   /** Named when it is not TheSession, so that two catalogues' bare ids in one
    *  summary are not mistaken for each other. */
   source?: string;
 }
 
-/** Whether a batch goes past this failure (the tune is not to be had: 451 or
- *  404) rather than abandon the lot — anything else (the network) still does.
+/** Whether a batch goes past this failure (the tune is not to be had: 451,
+ *  404, a page nobody can read) rather than abandon the lot — anything else (the network) still does.
  *  Null when it does not; the entry to record otherwise. */
 export function skippableTune(e: unknown, id: number, name: string | undefined): SkippedTune | null {
   const inner = e instanceof TuneFetchError ? (e.cause ?? e) : e;
   if (e instanceof TuneUnavailableError || inner instanceof TuneUnavailableError) return { id, name };
   if (inner instanceof HttpError && inner.status === 404) return { id, name, notFound: true };
+  if (inner instanceof TuneUnreadableError) return { id, name, unreadable: true };
   return null;
 }
 
 /** The clauses a batch summary appends for the tunes it went past: those not
- *  publicly available (451), then those the source does not have (404). */
+ *  publicly available (451), those the source does not have (404), then those
+ *  whose page could not be read. */
 export function skippedClauses(skipped: SkippedTune[]): string[] {
   const out: string[] = [];
-  const legal = skipped.filter(s => !s.notFound);
+  const legal = skipped.filter(s => !s.notFound && !s.unreadable);
   const missing = skipped.filter(s => s.notFound);
+  const unreadable = skipped.filter(s => s.unreadable);
   if (legal.length > 0) {
     out.push(t(legal.length === 1 ? 'theSession.status.batchBlocked' : 'theSession.status.batchBlockedPlural',
       { count: legal.length, tunes: legal.map(describeTune).join(', ') }));
@@ -72,6 +87,10 @@ export function skippedClauses(skipped: SkippedTune[]): string[] {
   if (missing.length > 0) {
     out.push(t(missing.length === 1 ? 'theSession.status.batchNotFound' : 'theSession.status.batchNotFoundPlural',
       { count: missing.length, tunes: missing.map(describeTune).join(', ') }));
+  }
+  if (unreadable.length > 0) {
+    out.push(t(unreadable.length === 1 ? 'theSession.status.batchUnreadable' : 'theSession.status.batchUnreadablePlural',
+      { count: unreadable.length, tunes: unreadable.map(describeTune).join(', ') }));
   }
   return out;
 }
@@ -129,5 +148,6 @@ export function tuneFailureCause(e: unknown): string {
   const inner = e instanceof TuneFetchError ? (e.cause ?? e) : e;
   if (inner instanceof TuneUnavailableError) return t('common.tuneCause.unavailable');
   if (inner instanceof HttpError && inner.status === 404) return t('common.tuneCause.notFound');
+  if (inner instanceof TuneUnreadableError) return t('common.tuneCause.unreadable');
   return networkCause(inner) ?? failureCause(inner);
 }

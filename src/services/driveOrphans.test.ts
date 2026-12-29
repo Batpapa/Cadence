@@ -31,9 +31,10 @@ vi.mock('./driveService', () => ({
 // stands for a snapshot store that cannot be read.
 const snaps = vi.hoisted(() => ({ states: [] as unknown[], broken: false, askedFor: [] as string[] }));
 vi.mock('./snapshotService', () => ({
-  snapshotStates: (userId: string) => {
+  snapshotStates: async function* (userId: string) {
     snaps.askedFor.push(userId);
-    return snaps.broken ? Promise.reject(new Error('idb gone')) : Promise.resolve(snaps.states);
+    if (snaps.broken) throw new Error('idb gone');
+    yield* snaps.states;
   },
 }));
 

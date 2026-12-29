@@ -67,7 +67,8 @@ export function t(key: string, vars?: Vars): string {
   let str = current[key] ?? key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
+      // A function: in a plain text, replace() reads "$&" or "$$" as its own.
+      str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), () => String(v));
     }
   }
   return str;

@@ -7,9 +7,9 @@ import type { LiveSession } from '../liveSession';
 import { backupLiveSession, liveBackupStatus } from '../liveBackup';
 
 // ── "Last backup: 4 min ago" on the live screen (2026-09-17) ───────────────────
-// Phase 1 of the live backup: the press IS the backup. Always offered while
-// Drive is connected — the automatic backup of phase 2 will not replace it,
-// only add to it.
+// The press IS the backup. Always offered while Drive is connected: the
+// automatic backup (liveBackup.ts, startAutoBackup) does not replace it, only
+// adds to it.
 //
 // A press is a gesture, so it may raise Google's sign-in window when the
 // hour-long token has run out. On Android that sends the app to the background
@@ -31,6 +31,7 @@ export function LiveBackupIndicator({ live }: { live: LiveSession }) {
   const status = liveBackupStatus.value[live.sessionId];
   const busy = status?.busy ?? false;
   const error = status?.error ?? null;
+  const needsAuth = status?.needsAuth ?? false;
   const lastAt = status?.lastAt ?? null;
 
   const label =
@@ -42,16 +43,15 @@ export function LiveBackupIndicator({ live }: { live: LiveSession }) {
   // the quiet colour, since "saved 40 min ago" is not an all-clear.
   const tone =
     busy ? 'text-accent animate-pulse cursor-default' :
-    error ? 'text-danger cursor-pointer' :
+    error || needsAuth ? 'text-danger cursor-pointer' :
     'text-dim hover:text-muted cursor-pointer';
 
-  // An automatic round never opens a sign-in window, so the one failure that
-  // is not really a failure is "no token". Saying so is what tells the user
-  // that pressing solves it — pressing IS the gesture a token needs (see
-  // driveService's getToken).
-  const errorText = error === null ? null
-    : /needs_auth|auth_failed/.test(error) ? t('sessions.liveBackup.needsAuth')
-    : t('sessions.liveBackup.failed', { error });
+  // An automatic round never opens a sign-in window: without a token nothing
+  // goes up any more. Saying so is what tells the user that pressing solves
+  // it — pressing IS the gesture a token needs (see driveService's getToken).
+  const errorText = needsAuth ? t('sessions.liveBackup.needsAuth')
+    : error !== null ? t('sessions.liveBackup.failed', { error })
+    : null;
 
   return (
     <div class="flex flex-col items-end mt-1.5">

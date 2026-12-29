@@ -1,5 +1,5 @@
 import type { FileEntry } from '../types';
-import { arrayBufferToBase64 } from '../services/fileTransfer';
+import { encodeAbc } from '../services/abcService';
 import { mountAbcViewer } from './abcViewer';
 import { showAbcPrefsModal } from './abcPlaybackPrefs';
 import { overlayCount } from './overlayStack';
@@ -56,8 +56,7 @@ export function mountScoreViewer(host: HTMLElement, options: ScoreViewerOptions)
   const entry: FileEntry = {
     name,
     mimeType: 'text/vnd.abc',
-    // Not encodeAbc: its spread of the bytes overflows the stack on a long text.
-    data: arrayBufferToBase64(new TextEncoder().encode(text).buffer),
+    data: encodeAbc(text),
   };
   let closed = false;
   const onClosed: Array<() => void> = [];

@@ -91,3 +91,13 @@ describe('matchesSearch', () => {
     expect(matchesSearch('Drowsy Maggie', 'molly')).toBe(false);
   });
 });
+
+describe('the apostrophe of a phone keyboard', () => {
+  it('finds the straight one, whichever side has it', () => {
+    for (const a of ['’', '‘', 'ʼ', '`', '´']) {
+      expect(matchesSearch("Cooley's Reel", `cooley${a}s`)).toBe(true);
+      expect(matchesSearch(`Cooley${a}s Reel`, "cooley's")).toBe(true);
+      expect(scoreMatch("O'Carolan's Draught", `o${a}carolan`)).toBe(scoreMatch("O'Carolan's Draught", "o'carolan"));
+    }
+  });
+});

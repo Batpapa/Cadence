@@ -7,7 +7,7 @@ import { scoreMatch, scoreWithAliases, NO_SCORE_MATCH } from '../services/nameSe
 import { registerOverlay } from './overlayStack';
 import { tagDisplay } from '../services/tagGroups';
 import { getZoom } from '../services/zoomService';
-import { MODAL_BACKDROP, useBackdropClose } from './modal';
+import { MODAL_BACKDROP, useBackdropClose, useDialogFrame } from './modal';
 import { SearchIcon } from './icons';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -24,6 +24,12 @@ type PaletteItem = {
 };
 
 // ── Search ────────────────────────────────────────────────────────────────────
+
+/** Rows drawn. One letter used to draw every card that has it — 1451 rows with
+ *  1500 cards — and again at every arrow and every row the mouse passed over
+ *  (2026-12-28). They are sorted best first, cards, decks and folders together,
+ *  so what is left out is found by typing one more letter. */
+const MAX_RESULTS = 50;
 
 function buildItems(ctx: AppContext, query: string): PaletteItem[] {
   const q = query.toLowerCase().trim();
@@ -111,8 +117,17 @@ function CommandPalette({ getCtx }: { getCtx: () => AppContext }) {
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // Before the field takes the focus, below: what had it gets it back.
+  const frame = useDialogFrame(overlayRef, dialogRef, t('commandPalette.placeholder'));
 
-  const items = useMemo(() => buildItems(getCtx(), query), [query, getCtx]);
+  // Cut here rather than where the rows are drawn: the arrows and Enter stop
+  // where the list does.
+  const { items, more } = useMemo(() => {
+    const all = buildItems(getCtx(), query);
+    return { items: all.slice(0, MAX_RESULTS), more: Math.max(0, all.length - MAX_RESULTS) };
+  }, [query, getCtx]);
 
   // Focused on a phone too, unlike the app's other fields (focusIfDesktop):
   // there the keyboard is held back because it can cover the very window it
@@ -162,15 +177,21 @@ function CommandPalette({ getCtx }: { getCtx: () => AppContext }) {
 
   return (
     <div
+      ref={overlayRef}
       class={`fixed inset-0 z-[100] flex items-start justify-center pt-[15vh] ${MODAL_BACKDROP}`}
       {...backdrop}
     >
-      <div class="bg-elevated border border-border rounded-xl shadow-2xl w-full max-w-lg mx-4 overflow-hidden flex flex-col">
+      <div ref={dialogRef} {...frame} class="bg-elevated border border-border rounded-xl shadow-2xl w-full max-w-lg mx-4 overflow-hidden flex flex-col">
         <div class="flex items-center gap-3 px-4 py-3 border-b border-border">
           <span class="text-dim shrink-0 flex"><SearchIcon size={16} /></span>
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-label={t('commandPalette.placeholder')}
+            aria-expanded={items.length > 0}
+            aria-controls="palette-rows"
+            aria-activedescendant={items.length > 0 ? `palette-row-${activeIndex}` : undefined}
             placeholder={t('commandPalette.placeholder')}
             class="flex-1 bg-transparent outline-none text-sm text-primary placeholder-dim"
             value={query}
@@ -180,7 +201,7 @@ function CommandPalette({ getCtx }: { getCtx: () => AppContext }) {
           <span class="text-2xs text-dim font-mono shrink-0 [@media(pointer:coarse)]:hidden">Esc</span>
         </div>
 
-        <div ref={listRef} class="max-h-72 overflow-y-auto py-1" style={listMax !== null ? { maxHeight: `min(18rem, ${listMax}px)` } : undefined}>
+        <div ref={listRef} id="palette-rows" role="listbox" class="max-h-72 overflow-y-auto py-1" style={listMax !== null ? { maxHeight: `min(18rem, ${listMax}px)` } : undefined}>
           {!query.trim() ? (
             <p class="text-xs text-dim text-center py-6">{t('commandPalette.typeToSearch')}</p>
           ) : items.length === 0 ? (
@@ -190,6 +211,9 @@ function CommandPalette({ getCtx }: { getCtx: () => AppContext }) {
               <div
                 key={i}
                 data-index={i}
+                id={`palette-row-${i}`}
+                role="option"
+                aria-selected={i === activeIndex}
                 class={`flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors ${i === activeIndex ? 'bg-accent/10' : 'hover:bg-bg'}`}
                 onMouseEnter={() => setActiveIndex(i)}
                 onClick={() => select(item)}
@@ -203,6 +227,9 @@ function CommandPalette({ getCtx }: { getCtx: () => AppContext }) {
                 </div>
               </div>
             ))
+          )}
+          {more > 0 && (
+            <p class="text-xs text-dim text-center px-4 py-2">{t(more === 1 ? 'commandPalette.more' : 'commandPalette.morePlural', { count: more })}</p>
           )}
         </div>
       </div>

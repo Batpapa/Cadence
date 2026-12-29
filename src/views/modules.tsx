@@ -1,11 +1,12 @@
 import { navigate, getContext } from '../store';
 import { t } from '../services/i18nService';
 import { WaveformIcon, TrendIcon, TranscribeIcon, RecordingPulseDot, PinIcon } from '../components/icons';
-import { sessionRecordingSignal } from '../session/ui/sessionStore';
+import { sessionRecordingSignal } from '../session/sessionStore';
 import { offeredModules, pinnedModuleId, togglePin } from '../components/pinnedModule';
 import { showSettingsModal } from '../components/settingsModal';
 import type { JSX } from 'preact';
 import { EmptyState } from '../components/ui';
+import { PRESSABLE } from '../components/pressable';
 
 // ── Modules page ──────────────────────────────────────────────────────────────
 // Was a modal (modulesModal.ts) — moved to a routed page for back/forward
@@ -56,7 +57,7 @@ function ModuleCard({ id, icon, title, desc, extra, onOpen, first }: {
       </div>
       <div class="flex-1 min-w-0">
         <div class="text-sm font-semibold text-primary mb-0.5 flex items-center gap-2">
-          {title}
+          <span {...PRESSABLE}>{title}</span>
           {extra}
         </div>
         <div class="text-xs text-muted">{desc}</div>
@@ -70,7 +71,7 @@ export function ModulesView() {
   // Only the modules of the extensions switched on (services/extensions.ts).
   const offered = new Set(offeredModules().map(m => m.id));
   return (
-    <div class="p-6">
+    <div class="h-full overflow-y-auto p-6">
       <h1 class="text-xl font-semibold text-primary mb-4">{t('modules.title')}</h1>
 
       {offered.size === 0 ? (

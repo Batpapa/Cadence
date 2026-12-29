@@ -275,6 +275,15 @@ describe('normaliseState — automatic set names', () => {
   });
 });
 
+describe('normaliseState — tags that are not texts', () => {
+  it('reads a number as its text and drops the rest, before anything reads them', () => {
+    const c = { id: 'a', name: 'A', externalId: 'thesession:1', tags: [2024, 'mine', null, 'TheSession'], defaultImportance: 1, content: { attachments: [] } } as unknown as Card;
+    const s = { cards: { a: c }, decks: {}, folders: {} } as unknown as AppState;
+    normaliseState(s);
+    expect(s.cards['a']!.tags).toEqual(['2024', 'mine']);
+  });
+});
+
 describe('normaliseState — source tags', () => {
   it("drops the tag naming a card's source, which its externalId carries", () => {
     const s = state(

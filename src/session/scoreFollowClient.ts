@@ -223,7 +223,7 @@ let lastSamples: { key: string; samples: FollowSamples } | null = null;
  *  where the tune is in it — the score left out. */
 let lastHeard: { stretch: string; from: number; to: number; seconds: number; heard: HeardSpan } | null = null;
 
-/** Where `score` — one MIDI pitch per quaver of a pass (syncedScore.tsx's
+/** Where `score` — one MIDI pitch per quaver of a pass (drawnScore.ts's
  *  scoreContour) — is played in `range` of `audio`, or anywhere in it; or
  *  `settingId`'s index contour, when that fits the recording better (the
  *  worker's header). `onSamples` gets the stretch as soon as it is decoded,

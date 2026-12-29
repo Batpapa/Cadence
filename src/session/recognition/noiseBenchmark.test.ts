@@ -33,7 +33,7 @@ describe('noise benchmarks (goal: zero detections, ever)', () => {
       const p = path.join(FIXTURE_DIR, `${name}-windows.json`);
       const windows = JSON.parse(fs.readFileSync(p, 'utf-8')) as WindowResult[];
 
-      const marginFiltered = filterFlatWindows(windows, DETECTION_TEMPORAL_CONFIG.flatWindowTopN, DETECTION_TEMPORAL_CONFIG.flatWindowMarginThreshold);
+      const marginFiltered = filterFlatWindows(windows, DETECTION_TEMPORAL_CONFIG.flatWindowTopN, DETECTION_TEMPORAL_CONFIG.flatWindowMarginThreshold, DETECTION_TEMPORAL_CONFIG.flatWindowGroup);
       const detectionWindows = filterByTempoSpread(marginFiltered, DETECTION_TEMPORAL_CONFIG.tempoSpreadThreshold);
       const timeline = buildTemporalTimeline(detectionWindows, DETECTION_TEMPORAL_CONFIG);
       const raw = runViterbiDetection(timeline, DETECTION_TEMPORAL_CONFIG).segments;

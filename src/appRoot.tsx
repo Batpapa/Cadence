@@ -63,7 +63,10 @@ function ContentSwitch() {
   const e = `e${stateEpoch.value}:`;
   if (route.view === 'study')   return <StudyView key={e} deckId={route.deckId} cardIds={route.cardIds} studyTitle={route.studyTitle} strategy={route.strategy} currentCardId={route.currentCardId} contextDeckId={route.contextDeckId} skippedCardIds={route.skippedCardIds} ratedTs={route.ratedTs} />;
   if (route.view === 'deck')    return <DeckView   key={e + route.deckId}   deckId={route.deckId} />;
-  if (route.view === 'library') return <LibraryView key={e} />;
+  // One per history entry: its search and filters are read from the route as it
+  // mounts, so going between two entries of the library has to mount it again.
+  // A letter typed rewrites the same entry, and does not.
+  if (route.view === 'library') return <LibraryView key={e + navEntry.value} />;
   if (route.view === 'card')    return <CardView   key={e + route.cardId}   cardId={route.cardId} contextDeckId={route.contextDeckId} />;
   if (route.view === 'folder')  return <FolderView key={e + (route.folderId ?? 'root')} folderId={route.folderId} />;
   if (route.view === 'modules') return <ModulesView key={e} />;
@@ -143,6 +146,10 @@ function AppRoot() {
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);
   }, []);
+
+  // Library pressed while there: its search and filters stay as they are, with
+  // no second entry in the history; only the drawer goes, as on arriving.
+  const onStay = () => { if (isNarrow) setSidebarCollapsed(true); };
 
   const toggleSidebar = () => {
     setSidebarCollapsed(c => {
@@ -333,7 +340,7 @@ function AppRoot() {
 
   return (
     <div class="flex flex-col flex-1 overflow-hidden">
-      <AppHeader ctx={ctx} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} isPortraitPhone={isPortraitPhone} />
+      <AppHeader ctx={ctx} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onStay={onStay} isPortraitPhone={isPortraitPhone} />
       <div ref={areaRef} class="relative flex flex-1 overflow-hidden min-h-0">
         {/* Always there in the narrow layout, faded out and click-through
             while the drawer is put away: a swipe fades it with the drawer
@@ -392,7 +399,7 @@ function AppRoot() {
       </div>
       {/* Also wherever the header found no room for its wide layout: Home,
           Library, Modules and ‹ › then live down here, as on a phone. */}
-      {(isPortraitPhone || headerCompact.value) && <BottomNav ctx={ctx} />}
+      {(isPortraitPhone || headerCompact.value) && <BottomNav ctx={ctx} onStay={onStay} />}
       <ModalHost />
       <CommandPaletteHost />
       <DeckPickerHost />

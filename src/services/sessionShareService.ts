@@ -2,17 +2,19 @@ import type { Analysis, CarriedIndexSetting } from '../session/model';
 import { generateId, toDateStr } from '../utils';
 import { base64ToBlob, downloadCadenceFile } from './fileTransfer';
 import { uploadShare, downloadShareBlob, type ShareUploadResult, type UploadShareOptions } from './shareService';
-import { saveSessionMeta, saveSessionAudio, saveImportedAnalyses, undoImportedAnalyses } from '../session/db';
+import { analyserAudio, saveSessionMeta, saveSessionAudio, saveImportedAnalyses, undoImportedAnalyses } from '../session/db';
 import { keepRecordings } from '../session/keepRecordings';
-import { buildZipBlob, readZipBlob, isZipBlob, zipSize, audioExtension, type ZipBlobEntry } from './zip';
+import { buildZipBlob, readZipBlob, isZipBlob, zipSize, audioExtension, type ZipBlobEntry, type ZipBlobItem } from './zip';
 import { isCardId } from '../session/recognition/cardIndex';
 import { indexOfId } from '../session/recognition/indexedId';
 import { BUILT_IN_INDEXES, externalIndexOf } from '../session/recognition/externalIndex';
 import { convertAnalysis } from '../session/analysisIds';
+import { sanitizeAnalysis } from '../session/sanitizeAnalysis';
 import { getSettingAbcMeta } from '../session/recognition/indexStore';
 import { createFolder, placeSession, type PackageFolder } from '../session/sessionTree';
 import { SCHEMA_VERSION as STATE_SCHEMA_VERSION } from './schemaVersion';
 import { NewerVersionError } from './updateRequired';
+import { BadFileError } from './badFile';
 
 // ── Session sharing ────────────────────────────────────────────────────────────
 // Two ways in, two ways out — same choice the card package (.cdc) flow already
@@ -92,10 +94,40 @@ export interface PackageContent {
   analyses: Array<{ session: Analysis; folderId: string | null; audio: Blob | null }>;
 }
 
-/** What a package holds, each recording read only when asked for. */
+/** A recording of a package, read only when asked for. */
+interface PackageAudio {
+  read: () => Promise<Blob>;
+  /** Once read: whether its bytes are not the ones that were written. */
+  damaged: () => boolean;
+}
+
+/** What a package holds. */
 interface OpenedPackage {
   folders: PackageFolder[];
-  analyses: Array<{ session: Omit<Analysis, 'id'>; folderId: string | null; audio: (() => Promise<Blob>) | null }>;
+  /** `audio`: null when none was sent, 'missing' when one was announced and
+   *  is not in the file, or is empty. */
+  analyses: Array<{ session: Omit<Analysis, 'id'>; folderId: string | null; audio: PackageAudio | 'missing' | null }>;
+  /** The description itself is not what was written, and still reads. */
+  damaged: boolean;
+}
+
+/** What came in, and what the file lacked of it. */
+export interface ImportedPackage {
+  sessions: Analysis[];
+  /** The analyses whose recording was announced and is not there. */
+  soundless: string[];
+  /** Those whose recording came in with altered bytes. */
+  damagedSounds: string[];
+  damaged: boolean;
+}
+
+/** An entry as a recording. An empty one is no recording: kept, it would pass
+ *  for one everywhere. Said, never refused — nothing stops an empty recording
+ *  from being written into a package (setEntries), and its analysis is good. */
+function packageAudio(item: ZipBlobItem | undefined, mimeType: string): PackageAudio | 'missing' {
+  if (!item || item.size === 0) return 'missing';
+  // A copy, not a slice of the package: it goes into IndexedDB (zip.ts).
+  return { read: () => item.copy(mimeType), damaged: () => item.damaged };
 }
 
 function hasSession(data: unknown): data is { session: Omit<Analysis, 'id'> } {
@@ -104,7 +136,8 @@ function hasSession(data: unknown): data is { session: Omit<Analysis, 'id'> } {
 
 function isSetData(data: unknown): data is SetData {
   return typeof data === 'object' && data !== null
-    && Array.isArray((data as SetData).analyses) && Array.isArray((data as SetData).folders);
+    && Array.isArray((data as SetData).analyses) && Array.isArray((data as SetData).folders)
+    && (data as SetData).folders.every(f => typeof f?.id === 'string' && typeof f.name === 'string');
 }
 
 /** The archive's entries: the description, then the recordings. `audioMime`
@@ -162,40 +195,41 @@ async function openPackage(pkg: Blob): Promise<OpenedPackage> {
   const setItem = items.find(i => i.name === SET_ENTRY);
   if (setItem) {
     let data: unknown;
-    try { data = JSON.parse(await setItem.text()); } catch { throw new Error('Invalid session package'); }
+    try { data = JSON.parse(await setItem.text()); } catch { throw new BadFileError('unreadable', 'Invalid session package'); }
     refuseNewer(data as Partial<SetData>);
-    if (!isSetData(data) || !data.analyses.every(hasSession)) throw new Error('Not a valid session package');
+    if (!isSetData(data) || !data.analyses.every(hasSession)) throw new BadFileError('unreadable', 'Not a valid session package');
     const folderIds = new Set(data.folders.map(f => f.id));
     return {
       folders: data.folders,
+      damaged: setItem.damaged,
       analyses: data.analyses.map(a => {
-        const item = a.audio ? items.find(i => i.name === a.audio) : undefined;
         return {
           session: a.session,
           // A folder the package does not describe: at the top, rather than
           // lost.
           folderId: a.folderId !== null && folderIds.has(a.folderId) ? a.folderId : null,
-          // A copy, not a slice of the package: it goes into IndexedDB (zip.ts).
-          audio: item ? () => item.copy(a.audioMimeType ?? a.session.mimeType) : null,
+          audio: a.audio ? packageAudio(items.find(i => i.name === a.audio), a.audioMimeType ?? a.session.mimeType) : null,
         };
       }),
     };
   }
   // Schema 2: one analysis.
   const dataItem = items.find(i => i.name === DATA_ENTRY);
-  if (!dataItem) throw new Error('Not a valid session package');
+  if (!dataItem) throw new BadFileError('unreadable', 'Not a valid session package');
   let data: unknown;
-  try { data = JSON.parse(await dataItem.text()); } catch { throw new Error('Invalid session package'); }
+  try { data = JSON.parse(await dataItem.text()); } catch { throw new BadFileError('unreadable', 'Invalid session package'); }
   refuseNewer(data as Partial<PackageData>);
-  if (!hasSession(data)) throw new Error('Not a valid session package');
+  if (!hasSession(data)) throw new BadFileError('unreadable', 'Not a valid session package');
   const { session, audioMimeType } = data as PackageData;
   const audioItem = items.find(i => i.name.startsWith(AUDIO_PREFIX));
   return {
     folders: [],
+    damaged: dataItem.damaged,
     analyses: [{
       session,
       folderId: null,
-      audio: audioItem ? () => audioItem.copy(audioMimeType ?? session.mimeType) : null,
+      // Its type is written only with a recording: the one sign it had one.
+      audio: audioItem || audioMimeType ? packageAudio(audioItem, audioMimeType ?? session.mimeType) : null,
     }],
   };
 }
@@ -211,16 +245,17 @@ function refuseNewer(data: { schemaVersion?: unknown; stateSchemaVersion?: unkno
 /** LEGACY READ — kept with no deadline (a file kept for the long term). */
 function openLegacyPackage(text: string): OpenedPackage {
   let data: unknown;
-  try { data = JSON.parse(text); } catch { throw new Error('Invalid session package'); }
-  if (!hasSession(data)) throw new Error('Not a valid session package');
+  try { data = JSON.parse(text); } catch { throw new BadFileError('unreadable', 'Invalid session package'); }
+  if (!hasSession(data)) throw new BadFileError('unreadable', 'Not a valid session package');
   const pkg = data as LegacyPackage;
   const base64 = pkg.audioBase64;
   return {
     folders: [],
+    damaged: false,
     analyses: [{
       session: pkg.session,
       folderId: null,
-      audio: base64 ? async () => base64ToBlob(base64, pkg.audioMimeType ?? pkg.session.mimeType) : null,
+      audio: base64 ? { read: async () => base64ToBlob(base64, pkg.audioMimeType ?? pkg.session.mimeType), damaged: () => false } : null,
     }],
   };
 }
@@ -234,14 +269,18 @@ function openLegacyPackage(text: string): OpenedPackage {
  *  All or nothing (the user's rule for every bulk operation, 2026-11-06): the
  *  analyses and the folders go into the library in ONE write, then the
  *  recordings are kept one by one; one that cannot be read or kept takes the
- *  whole import back out, and the failure is thrown. */
-async function applyPackage(pkg: OpenedPackage, withAudio: boolean, into: string | null): Promise<Analysis[]> {
+ *  whole import back out, and the failure is thrown. One the file does not
+ *  hold is no failure of this device's: its analysis comes in, and the caller
+ *  is told. */
+async function applyPackage(pkg: OpenedPackage, withAudio: boolean, into: string | null): Promise<ImportedPackage> {
   // A package written before 2026-12-06: its ids get their index and its names
   // become titles, as the V10 → V11 step converts a state — at the border, with
   // no deadline: a .cds is a file kept for the long term.
-  for (const a of pkg.analyses) convertAnalysis(a.session);
+  // Made safe first, all of them before anything is written: one that is no
+  // analysis refuses the package.
   const sessions: Analysis[] = pkg.analyses.map(a => {
-    const { id: _id, ...rest } = a.session as Analysis;
+    const { id: _id, ...rest } = sanitizeAnalysis(a.session) as Analysis;
+    convertAnalysis(rest);
     return { ...rest, id: generateId() };
   });
   const folderIds = new Map(pkg.folders.map(f => [f.id, generateId()]));
@@ -264,31 +303,37 @@ async function applyPackage(pkg: OpenedPackage, withAudio: boolean, into: string
       placeSession(tree, sessions[i]!.id, a.folderId !== null ? folderIds.get(a.folderId) ?? into : into);
     });
   });
-  if (!withAudio) return sessions;
+  const done: ImportedPackage = { sessions, soundless: [], damagedSounds: [], damaged: pkg.damaged };
+  if (!withAudio) return done;
   try {
     for (const [i, a] of pkg.analyses.entries()) {
       if (!a.audio) continue;
-      await saveSessionAudio(sessions[i]!.id, await a.audio());
+      const session = sessions[i]!;
+      if (a.audio === 'missing') { done.soundless.push(session.name); continue; }
+      await saveSessionAudio(session.id, await a.audio.read());
+      if (a.audio.damaged()) done.damagedSounds.push(session.name);
     }
   } catch (e) {
-    await undoImportedAnalyses(sessions.map(s => s.id), [...folderIds.values()]);
+    // What is thrown is why the import failed, not what its undoing met.
+    await undoImportedAnalyses(sessions.map(s => s.id), [...folderIds.values()]).catch(() => {});
     throw e;
   }
-  return sessions;
+  return done;
 }
 
 /** An analysis from elsewhere — the standalone analyser (standaloneHandoff.ts)
  *  — saved into the open user's analyser as a new one, at the root of its
- *  list. `keepAudio` defaults to "Keep the recordings" on this device
- *  (keepRecordings.ts): off, the detections come in, the sound does not. */
-export async function importAnalysis(
-  from: Omit<Analysis, 'id'>, audio: Blob | null, keepAudio = keepRecordings.peek(),
-): Promise<Analysis> {
-  const { id: _id, ...rest } = from as Analysis;
-  const session: Analysis = { ...rest, id: generateId() };
-  await saveSessionMeta(session);
-  if (audio && keepAudio) await saveSessionAudio(session.id, audio);
-  return session;
+ *  list. `id`: the one it gets here. "Keep the recordings" on this device
+ *  (keepRecordings.ts) off, the detections come in, the sound does not.
+ *
+ *  The sound first (2026-12-29): refused — a full device — it leaves no
+ *  analysis behind, which the next try would double. Its copy to Drive waits
+ *  for the analysis, which the upload looks for. */
+export async function importAnalysis(from: Analysis, audio: Blob | null, id: string): Promise<void> {
+  const kept = audio !== null && keepRecordings.peek();
+  if (kept) await saveSessionAudio(id, audio, false);
+  await saveSessionMeta({ ...sanitizeAnalysis(from), id });
+  if (kept) void analyserAudio.queueUpload(id).catch(e => console.warn('[sessions] could not queue the copy to Drive', e));
 }
 
 // ── Out ───────────────────────────────────────────────────────────────────────
@@ -371,11 +416,17 @@ export function singleContent(session: Analysis, audio: Blob | null): PackageCon
 
 // ── In ────────────────────────────────────────────────────────────────────────
 
-export async function importSharedSession(key: string, withAudio: boolean, into: string | null): Promise<Analysis[]> {
-  return applyPackage(await openPackage(await downloadShareBlob(key)), withAudio, into);
+/** A package shared by key, downloaded and no more: what follows writes, and is
+ *  shown as an import from a file is (importSessionModal.tsx). */
+export async function downloadSharedPackage(key: string): Promise<Blob> {
+  return downloadShareBlob(key);
 }
 
-export async function importSessionFile(file: File, withAudio: boolean, into: string | null): Promise<Analysis[]> {
-  if (!file.name.endsWith('.cds')) throw new Error('Expected a .cds file');
+export async function importSharedPackage(pkg: Blob, withAudio: boolean, into: string | null): Promise<ImportedPackage> {
+  return applyPackage(await openPackage(pkg), withAudio, into);
+}
+
+export async function importSessionFile(file: File, withAudio: boolean, into: string | null): Promise<ImportedPackage> {
+  if (!file.name.toLowerCase().endsWith('.cds')) throw new BadFileError('kind', 'Expected a .cds file', '.cds');
   return applyPackage(await openPackage(file), withAudio, into);
 }

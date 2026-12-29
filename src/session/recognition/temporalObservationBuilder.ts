@@ -1,5 +1,5 @@
 import type { WindowResult } from '../model';
-import type { DetectionTemporalConfig } from './detectionTemporalConfig';
+import type { DetectionTemporalConfig, FlatWindowGroup } from './detectionTemporalConfig';
 
 // ── Temporal observation builder ────────────────────────────────────────────
 // RecognitionResult (WindowResult[]) -> TemporalTimeline. Pure, no DP here —
@@ -105,14 +105,29 @@ function pushRowEntry(row: SparseRow, t: number, score: number, rank: number): v
 // Called from viterbiSegmenter.ts::recompute() with
 // cfg.flatWindowTopN/cfg.flatWindowMarginThreshold — see
 // detectionTemporalConfig.ts for the A/B-tested values and why topN=3 (not
-// the initially-tried topN=2).
-export function filterFlatWindows(windows: WindowResult[], topN: number, marginThreshold: number): WindowResult[] {
+// the initially-tried topN=2). With `group`, a window led by the entries of one
+// tune is kept (leadsAsGroup).
+export function filterFlatWindows(windows: WindowResult[], topN: number, marginThreshold: number, group?: FlatWindowGroup): WindowResult[] {
   return windows.map(w => {
     if (w.candidates.length < topN) return w;
     const gap = w.candidates[0].score - w.candidates[topN - 1].score;
     if (gap >= marginThreshold) return w;
+    if (group && leadsAsGroup(w.candidates, topN, marginThreshold, group)) return w;
     return { ...w, candidates: [], empty: true };
   });
+}
+
+/** Whether a flat window is one tune the indexes hold three times or more (its
+ *  TheSession entry, a card with a copy of the ABC, a third-party index): the
+ *  scores then FALL right after the first few, where in noise they go down by
+ *  small steps. Read off the scores alone — which entries are twins is not
+ *  known here (twins.ts is never read by the recognition). Candidates sorted,
+ *  best first. See FlatWindowGroup for the values. */
+export function leadsAsGroup(candidates: readonly { score: number }[], topN: number, marginThreshold: number, group: FlatWindowGroup): boolean {
+  if (candidates.length <= topN) return false;
+  const top = candidates[0]!.score;
+  return top - candidates[topN - 1]!.score < marginThreshold
+    && top - candidates[Math.min(candidates.length, group.rank) - 1]!.score >= group.drop;
 }
 
 // ── Pre-Viterbi tempo-spread filter (2026-08-18, wired into production same day) ──
@@ -230,7 +245,7 @@ export class IncrementalTimelineBuilder {
    *  far — this class has no notion of out-of-order or repeated windows) and
    *  returns the up-to-date TemporalTimeline. */
   push(rawWindow: WindowResult): TemporalTimeline {
-    const [afterMargin] = filterFlatWindows([rawWindow], this.cfg.flatWindowTopN, this.cfg.flatWindowMarginThreshold);
+    const [afterMargin] = filterFlatWindows([rawWindow], this.cfg.flatWindowTopN, this.cfg.flatWindowMarginThreshold, this.cfg.flatWindowGroup);
     const [fw] = filterByTempoSpread([afterMargin!], this.cfg.tempoSpreadThreshold);
     const t = this.filteredWindows.length;
     this.filteredWindows.push(fw!);

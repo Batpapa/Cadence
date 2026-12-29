@@ -5,7 +5,7 @@ import { attachmentBlob, AttachmentNotHere } from '../../services/attachmentStor
 import { getAttachmentBlob } from '../../services/attachmentDb';
 import { fetchRemoteFile, remoteDisplayName, refusalMessage, RemoteFileError } from '../../services/remoteFile';
 import { followAudio, type FollowAudio, type FollowStatus } from '../scoreFollowClient';
-import { scoreContour, bareScore, meterOf } from '../../components/syncedScore';
+import { scoreContour, bareScore, meterOf } from '../drawnScore';
 import type { ScoreEditor } from '../../components/scoreEditor';
 import { showModal, closeModal, renderModalBody, alertModal } from '../../components/modal';
 import { showRemoteFailure } from '../../components/remoteFailure';

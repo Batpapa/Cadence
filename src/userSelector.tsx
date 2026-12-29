@@ -1,5 +1,5 @@
 import { render, type ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { ModalHost } from './components/modal';
 import { WelcomePrefs } from './components/welcomePrefs';
 import { GithubIcon, CloudDownIcon, UpdateIcon, InstallIcon, GooglePlayIcon, PlusIcon } from './components/icons';
@@ -90,7 +90,7 @@ function UserSelector({ users, onSelect, onCreate, onRecover }: {
   const [newName,  setNewName]  = useState('');
   // Set while the name being typed is for a user bound to an empty Drive.
   const [emptyDrive, setEmptyDrive] = useState<EmptyDrive | null>(null);
-  const [recoverError, setRecoverError] = useState<(() => string) | null>(null);
+  const [error, setError] = useState<(() => string) | null>(null);
   // t() is not reactive: a language picked on this screen redraws it.
   const [, redraw] = useState(0);
   // Both ways in, side by side under the sign-in (2026-11-08) — it used to be
@@ -101,20 +101,38 @@ function UserSelector({ users, onSelect, onCreate, onRecover }: {
   const installWebApp = webAppButtonAction();
   const showPlay = !isNative();
 
-  const select = async (id: string) => {
-    setLoading(id);
-    await onSelect(id);
+  /** One way in at a time, the buttons given back however it ends: a failure
+   *  is said, and a user no longer there leaves this screen in place. By a ref:
+   *  two presses of Enter within one render would both read the old `loading`,
+   *  and make two users. */
+  const busy = useRef(false);
+  const run = async (what: string, work: () => Promise<void>) => {
+    if (busy.current) return;
+    busy.current = true;
+    setError(null);
+    setLoading(what);
+    try {
+      await work();
+    } catch (e) {
+      console.error('Could not open a user:', e);
+      const message = e instanceof Error ? e.message : String(e);
+      // Wrapped: a function given to a state setter is called as an updater.
+      setError(() => () => t('recovery.failed', { message }));
+    } finally {
+      busy.current = false;
+      setLoading(null);
+    }
   };
+
+  const select = (id: string) => run(id, () => onSelect(id));
 
   const create = async () => {
     const name = newName.trim();
-    if (!name) return;
-    setLoading('new');
-    if (emptyDrive) await emptyDrive.finish(name);
-    else await onCreate(name);
+    if (name) await run('new', () => emptyDrive ? emptyDrive.finish(name) : onCreate(name));
   };
 
   const cancelCreate = () => {
+    if (busy.current) return;
     emptyDrive?.cancel();
     setEmptyDrive(null);
     setCreating(false);
@@ -123,17 +141,14 @@ function UserSelector({ users, onSelect, onCreate, onRecover }: {
 
   const recover = async () => {
     if (!onRecover) return;
-    setRecoverError(null);
-    setLoading('drive');
-    const outcome = await onRecover();
-    if (outcome.kind === 'opened') return;
-    setLoading(null);
-    // Wrapped: a function given to a state setter is called as an updater.
-    if (outcome.kind === 'failed') setRecoverError(() => outcome.message);
-    if (outcome.kind === 'empty') {
-      setEmptyDrive(outcome);
-      setCreating(true);
-    }
+    await run('drive', async () => {
+      const outcome = await onRecover();
+      if (outcome.kind === 'failed') setError(() => outcome.message);
+      if (outcome.kind === 'empty') {
+        setEmptyDrive(outcome);
+        setCreating(true);
+      }
+    });
   };
 
   // No way to REMOVE a user from here any more (2026-09-13). The ✕ it used to
@@ -205,6 +220,7 @@ function UserSelector({ users, onSelect, onCreate, onRecover }: {
                     autoFocus
                     type="text"
                     value={newName}
+                    disabled={!!loading}
                     placeholder={t('userSelector.namePlaceholder')}
                     class="input flex-1 text-sm"
                     onInput={(e) => setNewName((e.target as HTMLInputElement).value)}
@@ -263,9 +279,9 @@ function UserSelector({ users, onSelect, onCreate, onRecover }: {
           </div>
 
           {/* An error, said as one (UI charter, 2026-11-11): it was grey. */}
-          {recoverError && (
+          {error && (
             <InlineStatus tone="error" class="justify-center text-center leading-relaxed text-pretty mt-2.5">
-              {recoverError()}
+              {error()}
             </InlineStatus>
           )}
 

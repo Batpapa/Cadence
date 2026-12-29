@@ -10,6 +10,7 @@ import { applyTheme } from '../services/themeService';
 import { applyZoom } from '../services/zoomService';
 import { initPWA } from '../services/pwaService';
 import { ModalHost } from '../components/modal';
+import { closeTopOnEscape } from '../components/overlayStack';
 import { TrendingModule, type TrendingEnv, type TrendingRouteParams } from '../trending/ui/trendingModule';
 import { fetchPublishedHistory } from '../trending/publishedHistory';
 import type { GainMode } from '../services/trendingService';
@@ -85,4 +86,5 @@ function TrendingPage() {
 }
 
 setLanguage(welcomeLanguage());
+closeTopOnEscape();
 render(<TrendingPage />, document.getElementById('app')!);

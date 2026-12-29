@@ -87,7 +87,11 @@ export interface ReviewDiff {
 
 export interface FieldDiff { field: string; local: unknown; drive: unknown }
 
-export interface ModuleDiff { key: string; onlyLocal: number; onlyDrive: number; changed: number }
+export interface ModuleDiff {
+  key: string; onlyLocal: number; onlyDrive: number; changed: number;
+  /** It also differs outside the entries counted (its folders, its options). */
+  elsewhere: boolean;
+}
 
 export interface StateDiff {
   reviews: ReviewDiff;
@@ -163,6 +167,20 @@ const SETTING_FIELDS = [
   'excludeMastered', 'forgettingRate', 'currentProfileId', 'schemaVersion',
 ] as const;
 
+/** Everything the categories below look at. */
+const SUMMARISED_FIELDS = new Set<string>([
+  'cards', 'decks', 'folders', 'profiles', 'cardWorks', 'modules', 'rootFolderIds', 'rootDeckIds', ...SETTING_FIELDS,
+]);
+
+/** Whether the copies differ somewhere the categories do not look: a setting
+ *  added since, an extension turned on. They cannot tell on which side it is
+ *  newer, so no side can be said to have nothing of its own. */
+function differsElsewhere(local: AppState, drive: AppState): boolean {
+  const l = local as unknown as Record<string, unknown>, d = drive as unknown as Record<string, unknown>;
+  return [...new Set([...Object.keys(l), ...Object.keys(d)])]
+    .some(k => !SUMMARISED_FIELDS.has(k) && !IGNORED_TOP_LEVEL.has(k) && !deepEqual(l[k], d[k]));
+}
+
 function settingsDiff(local: AppState, drive: AppState): FieldDiff[] {
   const out: FieldDiff[] = [];
   for (const f of SETTING_FIELDS) {
@@ -196,8 +214,17 @@ function modulesDiff(local: AppState, drive: AppState): ModuleDiff[] {
         ? inner as Record<string, unknown>
         : v as Record<string, unknown>;
     };
+    /** The module without the entries just read. */
+    const rest = (v: unknown): unknown => {
+      if (!v || typeof v !== 'object') return undefined;
+      const [first, ...others] = Object.entries(v as Record<string, unknown>);
+      return first && first[1] === entries(v) ? Object.fromEntries(others) : {};
+    };
     const c = collectionDiff(entries(l), entries(d));
-    out.push({ key, onlyLocal: c.onlyLocal.length, onlyDrive: c.onlyDrive.length, changed: c.changed.length });
+    out.push({
+      key, onlyLocal: c.onlyLocal.length, onlyDrive: c.onlyDrive.length, changed: c.changed.length,
+      elsewhere: !!l && !!d && !deepEqual(rest(l), rest(d)),
+    });
   }
   return out;
 }
@@ -322,7 +349,8 @@ export function diffStates(local: AppState, drive: AppState): StateDiff {
     || modules.some(m => m.changed > 0);
 
   const summarised = !localOnly && !driveOnly && !bothTouched;
-  const oneSided = bothTouched || (localOnly && driveOnly) ? null
+  const oneSided = bothTouched || (localOnly && driveOnly)
+    || modules.some(m => m.elsewhere) || differsElsewhere(local, drive) ? null
     : localOnly ? 'local' : driveOnly ? 'drive' : null;
 
   return { reviews, cards, decks, folders, profiles, settings, modules, summarised, oneSided };

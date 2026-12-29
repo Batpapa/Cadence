@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { settingIndexInScore, findSettingInScore, applyTheSessionAbc, type TuneResult } from './theSessionService';
+import { settingIndexInScore, findSettingInScore, applyTheSessionAbc, starredScore, tuneResultToCard, type TuneResult } from './theSessionService';
 import { encodeAbc } from './abcService';
 import type { Card, FileEntry } from '../types';
 
@@ -119,13 +119,45 @@ describe('applyTheSessionAbc', () => {
   const old = (over: object = {}) => ({ type: 'file' as const, name: 'A Tune.abc', mimeType: 'text/plain', data: '', generatedBy: 'thesession' as const, ...over });
 
   it('replaces the old score in its own place, keeping the star', () => {
-    const c = card([pdf, mine, old({ preferredIndex: 1 })]);
+    const c = card([pdf, mine, old({ ...score(block(1, 7, 100), block(2, 7, 200)), preferredIndex: 1 })]);
     applyTheSessionAbc(c, tune);
     expect(c.content.attachments.map(a => (a.type === 'file' ? a.name : a.type))).toEqual(['notes.pdf', 'A Tune (1).abc', 'A Tune.abc']);
     const fresh = c.content.attachments[2]!;
     expect(fresh.type === 'file' && fresh.generatedBy).toBe('thesession');
     expect(fresh.type === 'file' && fresh.preferredIndex).toBe(1);
     expect(fresh.type === 'file' && settingIndexInScore(fresh, 200)).toBe(1);
+  });
+
+  // The settings come by popularity, which moves: the star names a version.
+  const setting = (id: number) => ({ ...tune.settings[0]!, id, url: `https://thesession.org/tunes/7#setting${id}` });
+  const starAfter = (c: Card, ids: number[], bytes?: FileEntry): number | undefined => {
+    applyTheSessionAbc(c, { ...tune, settings: ids.map(setting) }, bytes);
+    return (c.content.attachments[0] as { preferredIndex?: number }).preferredIndex;
+  };
+  const starred = (at: number) => card([old({ ...score(block(1, 7, 100), block(2, 7, 200), block(3, 7, 300)), preferredIndex: at })]);
+
+  it('moves the star with its version when the order changed', () => {
+    expect(starAfter(starred(1), [200, 100, 300])).toBe(0);
+    expect(starAfter(starred(0), [200, 300, 100])).toBe(2);
+  });
+
+  it('takes the star off a version TheSession no longer has', () => {
+    expect(starAfter(starred(1), [100, 300, 400])).toBeUndefined();
+  });
+
+  it('keeps the position when the starred block names no setting', () => {
+    const c = card([old({ ...score('X: 1\nK: D\nABc|', 'X: 2\nK: D\nABd|'), preferredIndex: 1 })]);
+    expect(starAfter(c, [200, 100])).toBe(1);
+  });
+
+  it('reads a score kept outside the state from its bytes, and drops the star without them', async () => {
+    const bytes = score(block(1, 7, 100), block(2, 7, 200));
+    const outside = () => card([old({ external: { id: 'x', bytes: 60000 }, preferredIndex: 1 })]);
+    expect(starAfter(outside(), [200, 100], bytes)).toBe(0);
+    expect(starAfter(outside(), [200, 100])).toBeUndefined();
+    // Nothing to read ahead for a score in the state, or without a star.
+    expect(await starredScore(starred(1))).toBeUndefined();
+    expect(await starredScore(tuneResultToCard(tune))).toBeUndefined();
   });
 
   it('appends when the card has no TheSession score', () => {

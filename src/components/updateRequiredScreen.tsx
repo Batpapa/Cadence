@@ -1,5 +1,5 @@
 import { render } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import { BootScreenBody } from './bootScreen';
 import { openPlayStore } from './installOffer';
@@ -7,8 +7,10 @@ import { tIn, lastShownLanguage, type Lang } from '../services/i18nService';
 import { welcomeLanguage } from '../services/userService';
 import { updateRequired, storeUpdateRequired, updateHeld, updateNotYetOut, updateScreenSuppressed } from '../services/updateRequired';
 import { updateReady, applyUpdate, checkForUpdateNow } from '../services/updateService';
-import { sessionRecordingSignal } from '../session/ui/sessionStore';
+import { sessionRecordingSignal } from '../session/sessionStore';
+import { settleLocalSaves } from '../store';
 import { guardedModalOpen } from './modal';
+import { holdInert } from './dialogLayer';
 
 // ── The screen of an update this code may not go without ─────────────────────
 // services/updateRequired.ts decides; this says it, above everything — the app,
@@ -23,6 +25,10 @@ import { guardedModalOpen } from './modal';
 // in a format the update reads. Nor over the recovery screen, whose data
 // download is the way out of a broken start. A walkthrough under way is ended:
 // its blocker would take every click and key from this screen.
+//
+// Changes the device refused to write would go with the reload too: they are
+// tried once more, and the screen says so if they still cannot be. It does not
+// wait for them, a device left full would never leave this screen.
 //
 // One button, « Update », live once the new version is on the device: before
 // that, the page reloaded offline would come back as it is. Tried again every
@@ -46,18 +52,17 @@ function language(): Lang {
 function inertAllBut(host: HTMLElement, on: boolean): void {
   if (!on) {
     // Only what this screen made inert: it is not this screen's to wake the rest.
-    for (const el of madeInert) el.removeAttribute('inert');
+    for (const release of madeInert.values()) release();
     madeInert.clear();
     return;
   }
   for (const el of Array.from(document.body.children)) {
-    if (el === host || !(el instanceof HTMLElement) || el.hasAttribute('inert')) continue;
-    el.setAttribute('inert', '');
-    madeInert.add(el);
+    if (el === host || madeInert.has(el)) continue;
+    madeInert.set(el, holdInert(el));
   }
 }
 
-const madeInert = new Set<HTMLElement>();
+const madeInert = new Map<Element, () => void>();
 
 function UpdateRequiredScreen({ host }: { host: HTMLElement }) {
   const shown = updateRequired.value && !sessionRecordingSignal.value && !updateHeld.value && !guardedModalOpen.value && !updateScreenSuppressed.value;
@@ -65,6 +70,9 @@ function UpdateRequiredScreen({ host }: { host: HTMLElement }) {
   const ready = !store && updateReady.value !== null;
   const notYet = !store && !ready && updateNotYetOut.value;
   const button = useRef<HTMLButtonElement>(null);
+  /** The last changes could not be saved: updating now loses them. */
+  const [unsaved, setUnsaved] = useState(false);
+  const update = async () => { if (await settleLocalSaves()) applyUpdate(); else setUnsaved(true); };
 
   useEffect(() => {
     const on = () => { online.value = navigator.onLine; };
@@ -110,7 +118,7 @@ function UpdateRequiredScreen({ host }: { host: HTMLElement }) {
   const tr = (key: string) => tIn(lang, key);
 
   const detail = store ? tr('updateRequired.store')
-    : ready ? tr('updateRequired.ready')
+    : ready ? tr(unsaved ? 'saveFailure.leave.message' : 'updateRequired.ready')
     : notYet ? tr('updateRequired.notYetOut')
     : !online.value ? tr('updateRequired.offline')
     : tr('updateRequired.downloading');
@@ -123,7 +131,10 @@ function UpdateRequiredScreen({ host }: { host: HTMLElement }) {
           <button ref={button} class="btn-primary text-sm mt-6" onClick={openPlayStore}>{tr('updateRequired.openStore')}</button>
         )}
         {ready && (
-          <button ref={button} class="btn-primary text-sm mt-6" onClick={applyUpdate}>{tr('update.button')}</button>
+          <button ref={button} class="btn-primary text-sm mt-6" onClick={() => { void update(); }}>{tr(unsaved ? 'saveFailure.retryNow' : 'update.button')}</button>
+        )}
+        {ready && unsaved && (
+          <button class="btn-ghost text-sm mt-2 text-danger" onClick={applyUpdate}>{tr('saveFailure.leave.update')}</button>
         )}
       </BootScreenBody>
     </div>

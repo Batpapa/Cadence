@@ -15,12 +15,16 @@ function escapeRegExp(s: string): string {
 // below, along with œ and ß for French and German names. The rest of what
 // that measure found is upside-down joke text (ǝ ʇ ᴉ ʍ), deliberately left.
 //
+// The apostrophe as phones type it: the iPhone keyboard puts a curly one,
+// where TheSession's names have the straight one. Every variant is brought to
+// the straight one, not dropped: the ranking below stands on word boundaries.
+//
 // Only ever used to COMPARE: the folded string can be longer than the original
 // (æ → ae), so no position found in it may be used to cut the original.
 const UNDECOMPOSABLE: Record<string, string> = { æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', ǥ: 'g', ı: 'i', ß: 'ss' };
 
 export function foldForSearch(s: string): string {
-  return s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[æœøłǥıß]/g, c => UNDECOMPOSABLE[c]!);
+  return s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[æœøłǥıß]/g, c => UNDECOMPOSABLE[c]!).replace(/[’‘ʼ`´]/g, "'");
 }
 
 /** Substring search that ignores case and accents — "tulai" finds "Ríl na
@@ -45,7 +49,7 @@ export function matchesSearch(text: string, query: string): boolean {
  *  without folding "Tulaí" held a word boundary in its middle. */
 /** scoreMatch's fallback return value — no callsite should hardcode this
  *  number to test "did it match at all" (`< NO_SCORE_MATCH`); a past bug
- *  (commandPalette.ts hardcoding the OLD fallback value of 4 as its
+ *  (commandPalette.tsx hardcoding the OLD fallback value of 4 as its
  *  match/no-match cutoff) silently started dropping real matches the moment
  *  scoreMatch grew two more ranked tiers below the old ones, without any
  *  type error to catch it — the threshold and the fallback value were never

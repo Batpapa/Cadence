@@ -13,11 +13,27 @@ import type { AppState, Card } from '../types';
 
 export const TAG_SEP = '::';
 
+/** A tag as typed in a field: no comma, no space around. The commas go first —
+ *  "reel ," must not leave "reel " behind, a tag that looks like "reel" and is
+ *  counted apart. */
+export function cleanTag(typed: string): string {
+  return typed.replace(/,/g, '').trim();
+}
+
 /** The path of a tag. A tag with an empty segment ("a::", "::b", "a::::b") is
  *  not read as a path at all — a typo is not a group — and stays one piece. */
 export function tagSegments(tag: string): string[] {
   const parts = tag.split(TAG_SEP);
   return parts.length > 1 && parts.every(p => p !== '') ? parts : [tag];
+}
+
+/** A card's tags as every reader takes them: texts. A package written by hand
+ *  or by an AI may say `2024` where it means "2024", and the library could not
+ *  be drawn any more (2026-12-29): a number becomes its text, anything else
+ *  goes. Same list when there is nothing to change. */
+export function settleTagTexts(card: { tags?: unknown }): void {
+  if (!Array.isArray(card.tags) || card.tags.every(t => typeof t === 'string')) return;
+  card.tags = [...new Set(card.tags.flatMap(t => (typeof t === 'string' ? [t] : typeof t === 'number' ? [String(t)] : [])))];
 }
 
 /** The groups above a tag, outermost first: "key::A::minor" → ["key", "key::A"]. */

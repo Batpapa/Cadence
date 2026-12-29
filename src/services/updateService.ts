@@ -48,6 +48,8 @@ let lastSuccess = 0;
 let inFlight = false;
 let pruned = false;
 
+type LazyPart = [string, ...number[]];
+
 interface Deployed extends BuildInfo {
   assets: string[];
   /** Set by a deploy whose Drive layout older code must not touch (see
@@ -60,12 +62,24 @@ interface Deployed extends BuildInfo {
   minBuiltAt?: number;
   /** Every file the build ships. Absent from version.json before 2026-10-01. */
   files?: string[];
+  /** What the app loads on demand: [module, ...indexes in `files`]
+   *  (scripts/lazy-parts.js). Absent from version.json before 2026-12-29. */
+  parts?: LazyPart[];
 }
 
 function isDeployed(x: unknown): x is Deployed {
   const d = x as Deployed;
   return !!d && typeof d.build === 'string' && typeof d.version === 'string'
     && typeof d.commit === 'string' && Array.isArray(d.assets);
+}
+
+/** Fetches a file through the service worker, whose cache-first branch keeps
+ *  it. Null when it is here already. */
+async function get(url: string): Promise<Response | null> {
+  if (await caches.match(url)) return null;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${res.status} ${url}`);
+  return res;
 }
 
 /** Fetches the new build's boot files through the service worker, whose
@@ -84,12 +98,6 @@ function isDeployed(x: unknown): x is Deployed {
  *  offline-stale, so there is nothing to warm. */
 async function warm(assets: string[]): Promise<void> {
   if (!navigator.serviceWorker?.controller) return;
-  const get = async (url: string): Promise<Response | null> => {
-    if (await caches.match(url)) return null;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`${res.status} ${url}`);
-    return res;
-  };
   for (const asset of assets) {
     const url = new URL(asset, location.href).href;
     const res = await get(url);
@@ -107,6 +115,65 @@ async function warm(assets: string[]): Promise<void> {
   }
 }
 
+/** The new build's page, held until the update is applied. Not stored before:
+ *  relaunched offline in between, the device must find the version it has
+ *  whole. */
+let nextShell: Response | null = null;
+
+async function readNextShell(assets: string[]): Promise<Response | null> {
+  if (!navigator.serviceWorker?.controller) return null;
+  try {
+    // sw.js leaves this one request alone.
+    const res = await fetch('./', { cache: 'reload' });
+    const copy = res.clone();
+    const html = await res.text();
+    // The page of that very build: its files are the ones that are here.
+    return res.ok && assets.every(a => html.includes(a)) ? copy : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Puts it where sw.js answers from when the network is slow, in place of the
+ *  page of the version being left. */
+async function storeNextShell(): Promise<void> {
+  if (!nextShell || typeof caches === 'undefined') return;
+  const here = [new URL('./', location.href).href, location.href.split('#')[0]!];
+  for (const name of await caches.keys()) {
+    const cache = await caches.open(name);
+    for (const url of new Set(here)) {
+      if (await cache.match(url)) await cache.put(url, nextShell.clone());
+    }
+  }
+}
+
+/** The files and parts of the last build this device ran, to know what it had. */
+const LS_PARTS = 'cadence.buildParts';
+interface BuildParts { files: string[]; parts: LazyPart[] }
+
+/** Brings over from the build before what this device used of it: each part it
+ *  had whole (a player, the recognition…), in this build's own files. Without
+ *  this, an update taken at home left them missing in the pub until opened
+ *  again online. What was never opened is not downloaded. A part that did not
+ *  change keeps its files' names: nothing to do for it.
+ *
+ *  Throws when the network fails, for the next check to go on from there. */
+async function carryParts({ files, parts }: Deployed): Promise<void> {
+  if (!files || !parts) return;
+  let last: BuildParts | null = null;
+  try { last = JSON.parse(localStorage.getItem(LS_PARTS) ?? 'null') as BuildParts | null; } catch { /* nothing known of it */ }
+  const abs = (f: string) => new URL(f, location.href).href;
+  const had = new Set<string>();
+  for (const [name, ...at] of last?.parts ?? []) {
+    const scripts = at.map(i => last!.files[i]!).filter(f => /\.m?js$/.test(f));
+    const here = await Promise.all(scripts.map(f => caches.match(abs(f))));
+    if (scripts.length && here.every(Boolean)) had.add(name);
+  }
+  const wanted = new Set(parts.filter(([name]) => had.has(name)).flatMap(([, ...at]) => at.map(i => files[i]!)));
+  for (const file of wanted) await (await get(abs(file)))?.arrayBuffer();
+  try { localStorage.setItem(LS_PARTS, JSON.stringify({ files, parts } satisfies BuildParts)); } catch { /* storage refused: the next update carries nothing */ }
+}
+
 /** Drops from the service worker's cache everything the deployed build does
  *  not ship. sw.js caches every same-origin file cache-first under one name
  *  that never changes, and its `activate` only deletes OTHER cache names — so
@@ -119,26 +186,54 @@ async function warm(assets: string[]): Promise<void> {
  *  are not in the new list, and the new build's are being warmed — so nothing
  *  is pruned then, and the next check after the reload does it.
  *
- *  Kept: the shell and any navigation cached under it (`./`, `./?mode=…`).
+ *  The pages (`./`, `./?mode=…`, `TuneAnalyser/`) are kept under their folder's
+ *  address, and only when every file they name is: sw.js shows its copy as soon
+ *  as the network is slow, and a page whose script is gone is a white screen.
+ *  `./` stays that of the build before when the new one was first opened at
+ *  another address: the new page is put there first, and nothing is deleted
+ *  until it could be.
+ *
  *  The cost, accepted: another tab still open on an old build loses the chunks
- *  it has not loaded yet — and that tab is being offered the update anyway. */
-async function pruneCache(deployed: Deployed): Promise<void> {
+ *  it has not loaded yet — and that tab is being offered the update anyway.
+ *
+ *  False when it has to be done again. */
+async function pruneCache(deployed: Deployed): Promise<boolean> {
   const files = deployed.files;
-  if (!files?.length || typeof caches === 'undefined') return;
+  if (!files?.length || typeof caches === 'undefined') return true;
   const abs = (f: string) => new URL(f, location.href).href;
   const keep = new Set(files.map(abs));
   // A list that does not even contain its own boot files is not one to delete by.
-  if (!deployed.assets.every(a => keep.has(abs(a)))) return;
-  keep.add(abs('./'));
+  if (!deployed.assets.every(a => keep.has(abs(a)))) return true;
+  const shell = abs('./');
+  const pages = new Set([shell, ...files.filter(f => f.endsWith('.html')).flatMap(f => [abs(f), abs(f.replace(/(^|\/)index\.html$/, '$1') || './')])]);
+  const whole = async (page: string, res: Response): Promise<boolean> =>
+    [...(await res.text()).matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)].every(m => keep.has(new URL(m[1]!, page).href));
   for (const name of await caches.keys()) {
     if (!name.startsWith('cadence-')) continue;
     const cache = await caches.open(name);
+    const kept = await cache.match(shell);
+    if (kept && !await whole(shell, kept)) {
+      const now = await readNextShell(deployed.assets);
+      if (!now) return false;
+      await cache.put(shell, now);
+    }
     for (const req of await cache.keys()) {
       const u = new URL(req.url);
-      if (u.origin !== location.origin || keep.has(u.origin + u.pathname)) continue;
-      await cache.delete(req);
+      if (u.origin !== location.origin) continue;
+      const page = u.origin + u.pathname;
+      if (keep.has(page) && !pages.has(page)) continue;
+      const res = pages.has(page) ? await cache.match(req) : undefined;
+      if (!res || !await whole(page, res)) await cache.delete(req);
     }
   }
+  return true;
+}
+
+/** Whether a deployed build was made of the very code that is running. Not for
+ *  a build with uncommitted changes, or made without git: its commit says
+ *  nothing of its code. */
+function sameCode(deployed: BuildInfo): boolean {
+  return deployed.commit === APP_BUILD.commit && deployed.commit !== 'unknown' && !deployed.dirty && !APP_BUILD.dirty;
 }
 
 async function checkForUpdate(): Promise<void> {
@@ -156,11 +251,21 @@ async function checkForUpdate(): Promise<void> {
     requireForDeployed(deployed);
     if (deployed.build === APP_BUILD.build) {
       // Once per page is plenty: the deployed list does not change under it.
-      if (!pruned) { pruned = true; await pruneCache(deployed); }
+      // Not on a page without its worker (a forced reload): nothing it
+      // fetches is kept, and what the build before had would be lost.
+      if (!pruned && navigator.serviceWorker?.controller) {
+        await carryParts(deployed);
+        pruned = await pruneCache(deployed);
+      }
       return;
     }
+    // The same code built again: every Monday, for TheSession's data alone
+    // (deploy.yml). Nothing to offer — and nothing to prune: its boot files
+    // have other names than this page's, which must stay for offline launches.
+    if (sameCode(deployed)) return;
     if (deployed.build === updateReady.value?.build) return;
     await warm(deployed.assets);
+    nextShell = await readNextShell(deployed.assets);
     updateReady.value = { version: deployed.version, commit: deployed.commit, dirty: !!deployed.dirty, build: deployed.build };
   } catch {
     // Offline, or the connection dropped while warming: retried on the next
@@ -172,8 +277,8 @@ async function checkForUpdate(): Promise<void> {
 
 /** A deployed version.json asking for a Drive format this code does not have:
  *  Drive stops here until the update (driveService's blockDriveForUpdate),
- *  which the header's pill already offers. Imported lazily: driveService reads
- *  localStorage at its evaluation. */
+ *  which the header's pill already offers. Imported lazily:
+ *  driveService reaches this module, through updateRequired. */
 export function requireDriveFormat(min: unknown): void {
   // Kept, or cleared once the deployed version no longer asks for more than
   // this one has (the update came, or the requirement was withdrawn).
@@ -219,13 +324,14 @@ export function checkForUpdateNow(): void {
   void checkForUpdate();
 }
 
-/** A plain reload: the navigation goes to the network first (sw.js), and the
- *  files it asks for are already cached. Should the network vanish in
- *  between, the worker serves the old shell, whose files are all still there. */
+/** A reload: the navigation goes to the network first (sw.js), and the files
+ *  it asks for are already cached. On a network too slow or gone, the worker
+ *  serves the page it keeps: the new one, put there now (nextShell) — without
+ *  it, the old one, whose files are all still there. */
 export function applyUpdate(): void {
   if (isNative()) {
     void import('../native/otaUpdate').then(m => m.applyNativeUpdate());
     return;
   }
-  location.reload();
+  void storeNextShell().catch(() => { /* the network then */ }).finally(() => location.reload());
 }

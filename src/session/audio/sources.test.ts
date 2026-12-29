@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { FileSource, MicSource, DeviceAudioSource, type RecognitionSink } from './sources';
 import { FILE_CHUNK_S } from '../sessionConfig';
 import { liveTap } from './liveTap';
+import { capturing } from '../../services/audioSession';
 
 // ── FileSource emission logic (decoding is browser-only, PCM is injected) ─────
 
@@ -620,6 +621,25 @@ describe('MicSource pause', () => {
     mic.withdraw();
     mic.stop();
     expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refusal that comes after the live was given up leaves the next capture alone', async () => {
+    onDevice(ANDROID, 5);
+    const nav = navigator as unknown as { mediaDevices: Record<string, unknown> };
+    const real = nav.mediaDevices.getUserMedia;
+    let refuse!: (e: Error) => void;
+    nav.mediaDevices.getUserMedia = () => new Promise((_, no) => { refuse = no; });
+    const first = new MicSource();
+    const opening = first.open();
+    first.stop();
+    nav.mediaDevices.getUserMedia = real;
+    const second = new MicSource();
+    await second.open();
+    refuse(new DOMException('dismissed', 'NotAllowedError'));
+    await expect(opening).rejects.toThrow('dismissed');
+    expect(capturing()).toBe(true);
+    second.stop();
+    expect(capturing()).toBe(false);
   });
 
   it('a live of the device\'s sound lends as one, for the Play-along to refuse', async () => {

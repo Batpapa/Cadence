@@ -36,12 +36,13 @@ export function showRecordForTranscription(kind: LiveSourceKind, folder: string 
   const dispose = () => { take.release(); cleanup(); };
   const next = async () => {
     const blob = await take.settle();
+    const duration = take.durationMs / 1000;   // read before it is released
     closeModal();
     dispose();
     if (!blob) return;
     const mimeType = blob.type.split(';')[0]!.trim() || 'audio/webm';
     const name = `${stampedName()}.${audioExtension(mimeType)}`;
-    void startSetup(new File([blob], name, { type: mimeType }), name, kind, folder);
+    void startSetup(new File([blob], name, { type: mimeType }), name, kind, folder, { duration });
   };
   showModal(t(kind === 'device' ? 'transcription.record.titleDevice' : 'transcription.record.title'), el, [
     {

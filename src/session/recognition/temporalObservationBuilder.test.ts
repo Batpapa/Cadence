@@ -143,6 +143,18 @@ describe('filterFlatWindows', () => {
     const out = filterFlatWindows(windows, 2, 0.05);
     expect(out[0]!.candidates).toHaveLength(3);
   });
+
+  it('keeps a window led by three entries of one tune, not one going down by small steps', () => {
+    const group = { rank: 6, drop: 0.15 };
+    const of = (...scores: number[]) => [win(0, scores.map((s, i) => cand(`T${i}`, s)))];
+    const kept = (...scores: number[]) => filterFlatWindows(of(...scores), 3, 0.05, group)[0]!.candidates.length > 0;
+    expect(kept(0.62, 0.62, 0.61, 0.45, 0.44, 0.43, 0.42)).toBe(true);
+    expect(kept(0.62, 0.62, 0.61, 0.60, 0.59, 0.46, 0.45)).toBe(true); // five entries
+    expect(kept(0.44, 0.43, 0.42, 0.41, 0.40, 0.39, 0.20)).toBe(false); // the fall comes too late
+    expect(kept(0.62, 0.62, 0.61)).toBe(false); // nothing after the three to tell
+    // without a group, emptied as before
+    expect(filterFlatWindows(of(0.62, 0.62, 0.61, 0.45, 0.44, 0.43), 3, 0.05)[0]!.candidates).toEqual([]);
+  });
 });
 
 describe('filterByTempoSpread', () => {

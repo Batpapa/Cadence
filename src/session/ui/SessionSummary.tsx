@@ -23,11 +23,10 @@ import { isDriveAuthFailure } from '../../services/driveAuthFailure';
 import type { Analysis, Detection, SyncedAudio } from '../model';
 import { analyserModuleOf } from '../model';
 import { tuneName } from './tuneNames';
-import { alternatePickFields, withManualAlternate, manualAlternateRemovalFields, insertionIndex } from '../model';
+import { alternatePickFields, withManualAlternate, manualAlternateRemovalFields } from '../model';
+import { addDetection, mergeDetections, setDetectionBounds, type Moved } from '../analysisEdits';
 import { samePlayedPitch } from '../recognition/pitchSplit';
-import { bucketOf } from '../recognition/viterbiSegmenter';
 import { certaintyOf } from '../recognition/certainty';
-import { DETECTION_TEMPORAL_CONFIG } from '../recognition/detectionTemporalConfig';
 import { DetectionCard, type DetectionCardOptions } from './DetectionCard';
 import { DetectionSeekBar } from './DetectionSeekBar';
 import { showDetectionTempo } from './LiveTempo';
@@ -42,9 +41,9 @@ import { repinReviewEntry, absorbReviewEntry, dropReviewEntry, repinSessionDate 
 import { clockOf } from '../reviewLink';
 import { AnalysisNav } from './AnalysisNav';
 import { AnalysisFolderPicker } from './AnalysisFolderPicker';
-import { showBoundEditor, type TwinEdit } from './BoundEditor';
+import { showBoundEditor } from './BoundEditor';
 import { showAddDetection } from './AddDetection';
-import { lastImportDump, lastLiveDump } from './sessionStore';
+import { lastImportDump, lastLiveDump } from '../sessionStore';
 import {
   analysisView, analysisStudy, showsDetails, showsEditing, showsFocus, showsNotes,
 } from './analysisView';
@@ -52,17 +51,19 @@ import { AnalysisViewBar } from './AnalysisViewBar';
 import { FocusView, type FocusSpot } from './FocusView';
 import { devMode } from '../../services/devMode';
 import { appState } from '../../store';
-import { headPosition, withChains, withGaps, chainsOf, shortGapsOf, type ListAnn, type ListChain, type ListGap, type ShortGap } from './timelineModel';
+import { headPosition, withChains, withGaps, chainsOf, shortGapsOf, type ListAnn, type ListChain, type ListGap, type ShortGap } from '../timelineModel';
 import { SetMarkButton, setRows, withCutMark, type SetOpens } from './setBreaks';
 import { setDetectionOn, sessionsOf, notesInAnalysis, cardOfTuneId } from '../detections';
 import { transcribeFromOffered } from '../../services/extensions';
 import { useMediaVolume } from '../../components/useMediaVolume';
 import { returningToOffset } from '../../components/scrollRestoration';
+import { anyOverlayOpen } from '../../components/overlayStack';
 import { generateId } from '../../utils';
 import { getContext, leaveDeletedPage, navEntry, recallPlace, rememberPlace } from '../../store';
 import { tunesetsOf, sameTunesets, chainSpan, setCardFor } from '../tunesets';
 import { TunesetDetectionCard, chainPlayId, type TunesetCardOptions } from './TunesetDetectionCard';
 import { repinSetReview, recutSetClip, setReviewId, type Span } from './tunesetShared';
+import { scrollMotion } from '../../components/motion';
 
 // ── Screen: summary ───────────────────────────────────────────────────────────
 // A finished session: audio player, clickable segment timeline, detection
@@ -127,10 +128,6 @@ function DriveFetchBody({ progress, bytes }: { progress: Signal<number>; bytes: 
     </div>
   );
 }
-
-/** A detection whose bounds an edit just moved — as committed — and where
- *  they were before: what re-pinning its rating and re-cutting its clip need. */
-type Moved = { ann: Detection; previous: { start: number; end: number | null } };
 
 /** A detection row's key, which its card link passes as navigate's `from`
  *  (navOrigin.ts): two detections of one tune open the same card, and the way
@@ -649,6 +646,8 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey) return;
+      // A window on top (a score, the bound editor) plays with its own Space.
+      if (e.defaultPrevented || anyOverlayOpen()) return;
       const active = document.activeElement as HTMLElement | null;
       const tag = active?.tagName.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button' || active?.isContentEditable) return;
@@ -786,7 +785,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
    *
    *  `null` marks and places without scrolling, for a back to a page whose
    *  own offset is being restored. */
-  const goToAnn = (ann: Detection, behavior: ScrollBehavior | null = 'smooth') => {
+  const goToAnn = (ann: Detection, behavior: ScrollBehavior | null = scrollMotion()) => {
     setTargetId(ann.id);
     // The Focus view shows the one pointed at, not its lit neighbour.
     focusIdRef.current = ann.id;
@@ -858,7 +857,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     const sel = lit.gapFrom !== null ? `[data-gap-from="${lit.gapFrom}"]`
       : lit.ids.length > 0 ? `[data-ann-id="${lit.ids[0]}"]`
       : null;
-    if (sel) wrap.querySelector(sel)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (sel) wrap.querySelector(sel)?.scrollIntoView({ behavior: scrollMotion(), block: 'center' });
   }, [lit]);
 
   // One gesture, read at pointerup: a drag scrubs, a plain click on a segment
@@ -915,29 +914,6 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     : lastLiveDump.value?.sessionId === session.id ? lastLiveDump.value
     : null;
 
-  /** Writes the neighbour bounds that travelled with an edited one — a join
-   *  two detections share moves on both sides at once (2026-09-21). Returns
-   *  what each one looked like before, which is what re-cutting its clip needs.
-   *
-   *  A no-op edit is skipped rather than recorded: linking is ON by default, so
-   *  every save on a joined detection reports twins, and most of those saves
-   *  never moved the join at all. */
-  const applyTwinEdits = (a: Analysis, twins: TwinEdit[]): Moved[] => {
-    const moved: Moved[] = [];
-    for (const twin of twins) {
-      const target = a.annotations.find(d => d.id === twin.id);
-      if (!target) continue;
-      const at = twin.edge === 'start' ? target.start : (target.end ?? a.duration);
-      if (Math.abs(at - twin.t) < 0.001) continue;
-      const previous = { start: target.start, end: target.end };
-      if (twin.edge === 'start') target.start = twin.t; else target.end = twin.t;
-      // Moved by hand as much as the one dragged (Detection.boundsByHand).
-      target.boundsByHand = true;
-      moved.push({ ann: target, previous });
-    }
-    return moved;
-  };
-
   /** Everything a moved bound drags behind it, for every detection that just
    *  moved — its review entry, then its attached clip. In the background: the
    *  bounds themselves are already saved, so there is nothing to wait for.
@@ -978,11 +954,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
       getAudio: () => loadSessionAudio(session.id),
       onAdd: (detection, twins) => {
         let moved: Moved[] = [];
-        void edit(a => {
-          // Its bounds were chosen by hand (Detection.boundsByHand).
-          a.annotations.splice(insertionIndex(a.annotations, detection.start), 0, { ...detection, boundsByHand: true });
-          moved = applyTwinEdits(a, twins);
-        }).then(() => settleMoved(moved));
+        void edit(a => { moved = addDetection(a, detection, twins); }).then(() => settleMoved(moved));
       },
     });
   };
@@ -1149,26 +1121,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
         pauses: session.pauses,
         onSave: (bounds) => {
           let moved: Moved[] = [];
-          void edit(a => {
-            const d = a.annotations.find(x => x.id === ann.id);
-            if (!d) return;
-            const previous = { start: d.start, end: d.end };
-            d.start = bounds.start;
-            d.end = bounds.end;
-            const stood = Math.abs(previous.start - d.start) < 0.001
-              && Math.abs((previous.end ?? -1) - (d.end ?? -1)) < 0.001;
-            // What a re-analysis keeps (Detection.boundsByHand).
-            if (!stood) d.boundsByHand = true;
-            // The edited detection travels with the neighbours a join carried
-            // along — a frontier that moved on one side only is exactly the
-            // hole or the overlap the link exists to prevent. All of them
-            // settle the same way afterwards (rating, then clip), so they go
-            // in one list.
-            moved = [
-              ...(stood ? [] : [{ ann: d, previous }]),
-              ...applyTwinEdits(a, bounds.twins),
-            ];
-          }).then(() => settleMoved(moved));
+          void edit(a => { moved = setDetectionBounds(a, ann.id, bounds); }).then(() => settleMoved(moved));
         },
       });
     },
@@ -1207,7 +1160,8 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
         // card, the nearest stop button, is about to go. Anywhere else, the
         // playing stands.
         if (audioRef.current && !audioRef.current.paused && headIn(ann.start, ann.end ?? session.duration)) audioRef.current.pause();
-        if (drivePlayer.playingId === ann.id) drivePlayer.stop();
+        // Or still on its way from Drive.
+        if (drivePlayer.playingId === ann.id || drivePlayer.loadingId === ann.id) drivePlayer.stop();
         // The rating goes with it (user's rule, 2026-09-23): it said this tune
         // was played here, and deleting the detection says it was not. Nothing
         // like deleting the whole analysis, where the playing stands.
@@ -1243,24 +1197,7 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
             void (async () => {
               // Set inside the edit, which TypeScript cannot follow.
               let merged = null as Moved | null;
-              await edit(a => {
-                const survivor = a.annotations.find(x => x.id === prev.id);
-                const gone = a.annotations.find(x => x.id === ann.id);
-                if (!survivor || !gone) return;
-                const previous = { start: survivor.start, end: survivor.end };
-                survivor.end = gone.end;
-                survivor.evidence = [...survivor.evidence, ...gone.evidence];
-                survivor.confidence = Math.max(survivor.confidence, gone.confidence);
-                // The recogniser's own thresholds: a copy written here on
-                // 2026-07-16 (0.7/0.5) never followed them when they moved.
-                // LEGACY until 2027-01-11 — Detection.bucket, not read since 2026-12-11 (display reads certaintyOf): stop writing it.
-                survivor.bucket = bucketOf(survivor.confidence, DETECTION_TEMPORAL_CONFIG);
-                // The note of the one merged away is the user's writing: kept,
-                // under the survivor's, rather than lost with the detection.
-                if (gone.notes) survivor.notes = survivor.notes ? `${survivor.notes}\n\n${gone.notes}` : gone.notes;
-                a.annotations = a.annotations.filter(x => x.id !== gone.id);
-                merged = { ann: survivor, previous };
-              });
+              await edit(a => { merged = mergeDetections(a, prev.id, ann.id); });
               if (!merged) return;
               await settleMoved([merged]);
               await absorbReviewEntry(ctx, current(), ann, ann.end, merged.ann);
@@ -1739,7 +1676,9 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
               </span>
               <IconButton
                 label={t('audioPlayer.stop')}
-                onClick={() => { const a = audioRef.current; if (!a) return; a.pause(); a.currentTime = 0; }}
+                // seekTo, for the floor it lays: the one of the last seek, still
+                // standing, kept the head where that seek had put it.
+                onClick={() => { const a = audioRef.current; if (!a) return; a.pause(); seekTo(0); }}
               >
                 <StopIcon size={12} />
               </IconButton>

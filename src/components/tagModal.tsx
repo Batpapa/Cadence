@@ -6,7 +6,7 @@ import { focusIfDesktop } from '../services/device';
 import { matchesSearch } from '../services/nameSearch';
 import { t } from '../services/i18nService';
 import { removeTagEverywhere } from '../services/cardService';
-import { dissolveTagNode, isUnderTag, renameTagNode, tagDisplay, tagNodeExists, tagNodeHasChildren } from '../services/tagGroups';
+import { cleanTag, dissolveTagNode, isUnderTag, renameTagNode, tagDisplay, tagNodeExists, tagNodeHasChildren } from '../services/tagGroups';
 import { iconElement, TrashIcon } from './icons';
 
 /** Every tag the library has ever been given, sorted — the suggestion pool
@@ -44,7 +44,7 @@ export function TagPicker({ value, onChange, exclude, readout, note, onSubmit }:
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (inputRef.current) focusIfDesktop(inputRef.current); }, []);
 
-  const clean = value.trim().replace(/,/g, '');
+  const clean = cleanTag(value);
   const known = exclude ? knownTags().filter(tg => !exclude.includes(tg)) : knownTags();
   // A plain substring match, always applied.
   //
@@ -119,7 +119,7 @@ function CardTagBody({ cardId, renaming, draft, noop, onSubmit }: {
 }) {
   const tags = appState.value.cards[cardId]?.tags ?? [];
   const [value, setValue] = useState(renaming ?? '');
-  const clean = value.trim().replace(/,/g, '');
+  const clean = cleanTag(value);
 
   // Already on this card — and not the tag being renamed, which is merely
   // unchanged rather than a collision.
@@ -135,7 +135,7 @@ function CardTagBody({ cardId, renaming, draft, noop, onSubmit }: {
    *  silently did nothing. */
   const set = (v: string) => {
     setValue(v);
-    const c = v.trim().replace(/,/g, '');
+    const c = cleanTag(v);
     draft.tag = (!c || c === renaming || tags.includes(c)) ? '' : c;
   };
 
@@ -227,7 +227,7 @@ function LibraryTagBody({ tag, draft, noop, onSubmit }: {
   onSubmit: () => void;
 }) {
   const [value, setValue] = useState(tag);
-  const clean = value.trim().replace(/,/g, '');
+  const clean = cleanTag(value);
   const cards = Object.values(appState.value.cards);
   // The cards' OWN tags, which are all the rename touches — not the library
   // filter's view, where a set also answers to its tunes' tags. A group counts
@@ -241,7 +241,7 @@ function LibraryTagBody({ tag, draft, noop, onSubmit }: {
   // From the input event, not an effect — see CardTagBody's `set`.
   const set = (v: string) => {
     setValue(v);
-    const c = v.trim().replace(/,/g, '');
+    const c = cleanTag(v);
     draft.tag = c === tag ? '' : c;
   };
 

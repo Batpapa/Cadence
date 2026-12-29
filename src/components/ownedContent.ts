@@ -32,6 +32,7 @@ export function ownedContentOptions(kind: 'deck' | 'folder', id: string, attachm
 
   return {
     attachments,
+    owner,
     editable: true,
     cardRefs: false,
     // The upload follows the state, as on a card. A fresh id for what is

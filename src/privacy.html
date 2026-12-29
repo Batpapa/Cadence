@@ -16,7 +16,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: November 2026</p>
+  <p class="updated">Last updated: December 2026</p>
 
   <p>Cadence is a personal flashcard application. This policy explains what happens to your data — and, just as
   important, what doesn't. The short version: <strong>no server stores your data.</strong> Some features do talk to a
@@ -57,21 +57,26 @@
 
   <h2>Sharing by Key (Ephemeral Relay)</h2>
   <p>Cadence lets you share a card pack or a tune analysis (optionally including its audio) with someone else via
-  a short one-time key, instead of sending a file. This goes through a small relay server the author operates. It
-  works more like a self-destructing drop-off than a server "storing" anything:</p>
+  a short key, instead of sending a file. This goes through a small relay server the author operates, which holds
+  what you share just long enough for it to be picked up:</p>
   <ul>
-    <li>Whatever you share is held only in the server's memory (RAM) — it is <strong>never written to disk</strong>.</li>
+    <li>Whatever you share is written to a <strong>temporary file on the server's disk</strong>. It is not encrypted
+    there.</li>
     <li>It is automatically deleted after <strong>10 minutes</strong>, whether or not anyone downloaded it.</li>
     <li>It's retrieved with a random 6-character key (letters and digits, ~2.18 billion combinations) — there's no
-    listing or browsing of what's currently shared.</li>
-    <li>Uploads are capped at 100 MB.</li>
+    listing or browsing of what's currently shared. During those 10 minutes, the key works as many times as it is
+    used: anyone you give it to can download what you shared.</li>
+    <li>There is no fixed size limit. When the server has no room left for what you share, your upload waits for its
+    turn, and the server is told only its size meanwhile.</li>
+    <li>To keep one client from blocking the others, the server counts recent requests per IP address, in its memory
+    only.</li>
     <li>The content itself is never logged by the application. (The hosting infrastructure does log ordinary request
     metadata — timestamp, IP, path — the way any web server does; see "Hosting &amp; Network" below.)</li>
     <li>If a shared analysis includes its audio, that audio travels through this same relay, under the same rules,
     for the same 10 minutes.</li>
   </ul>
-  <p>If the server restarts for any reason (deploys, crashes), anything still held in memory at that moment is lost
-  — which, again, is the point: nothing here is meant to persist.</p>
+  <p>If the server restarts for any reason (deploys, crashes), anything still shared at that moment is deleted:
+  nothing here is meant to persist.</p>
 
   <h2>TheSession.org</h2>
   <p>Searching for a tune or a set on <a href="https://thesession.org" target="_blank" rel="noopener">TheSession.org</a>,
@@ -90,12 +95,17 @@
   <p>Some features need public data, which Cadence downloads without sending anything about you or your library —
   only the standard request metadata any request carries (IP address, etc.):</p>
   <ul>
-    <li><strong>Trending</strong> — tune popularity, first from a precomputed file on the site itself
-    (<code>batpapa.github.io</code>), then updated from GitHub (<code>api.github.com</code> and
-    <code>raw.githubusercontent.com</code>, reading the open <code>adactio/TheSession-data</code> repository).</li>
-    <li><strong>Tune name search</strong> — the list of TheSession tune names, from the same GitHub repository.</li>
-    <li><strong>Tune recognition</strong> — FolkFriend's tune index, from GitHub
-    (<code>raw.githubusercontent.com</code>, the <code>TomWyllie/folkfriend-app-data</code> repository).</li>
+    <li><strong>Tune names, tune recognition, and importing from TheSession.org when it cannot be reached</strong> — a
+    copy of TheSession.org's public data, published with the site itself (<code>batpapa.github.io</code>). The
+    recognition index is built from it on your device.</li>
+    <li><strong>Trending</strong> — tune popularity, from a precomputed file on the site itself; when that file is
+    missing recent weeks, they are read from GitHub (<code>api.github.com</code>,
+    <code>raw.githubusercontent.com</code> and <code>media.githubusercontent.com</code>, the open
+    <code>adactio/TheSession-data</code> repository).</li>
+    <li><strong>Playing a score</strong> — the recorded notes of the instrument that plays it, from the site of the
+    score player's author (<code>paulrosen.github.io</code>). They are kept on your device once downloaded.</li>
+    <li><strong>Recognition indexes you add by link</strong> — from the address you gave, when the index is first
+    used, then from time to time to keep it up to date.</li>
   </ul>
 
   <h2>Links, Embedded Players &amp; Outside Tools</h2>
@@ -106,8 +116,15 @@
     you are signed in to it). Nothing is loaded from it until you open the link. When you add such a link, Cadence
     asks that service for the title and the player's address (its public oEmbed endpoint), sending it the link.</li>
     <li><strong>Links to files</strong> — when a link to an audio, video or PDF file opens in the app, Cadence
-    downloads the file from the server you gave, which sees the request like any download. Nothing is kept: the file
-    is read again from there next time.</li>
+    downloads the file from the server you gave, which sees the request like any download. It is also contacted when
+    you add the link, to check that the file can be read. Nothing is kept: the file is read again from there next
+    time. A recording you analyse from a link is downloaded the same way, then treated like a file you import.</li>
+    <li><strong>Links to public Google Drive files</strong> — a link to a file shared on Google Drive "with anyone who
+    has the link" (a card's file or a recognition index) is read through Google's Drive service
+    (<code>www.googleapis.com</code>), with a key that identifies Cadence, not you. This needs no Google sign-in and
+    works whether or not you use the Drive sync below.</li>
+    <li><strong>Images in notes</strong> — when a card's notes show an image by its web address, the image is loaded
+    from that address each time the notes are displayed, including on a card someone shared with you.</li>
     <li><strong>Opening a score elsewhere</strong> — "Open in ABC Transcription Tools" opens the tune on Michael
     Eskin's site, with the ABC text in the link.</li>
     <li><strong>Smart edit</strong> — Cadence never sends your data to an AI service. Smart edit gives you a
@@ -123,7 +140,8 @@
     Drive's own account information, which this scope allows), to recognise that account later — so it doesn't sync
     one person's data into another's Drive, and can find your data again on a new device. They are kept on your
     device only.</li>
-    <li>Cadence does not access any other files in your Drive.</li>
+    <li>Cadence does not access any other files in your Drive, except a public file whose link you put in Cadence
+    yourself (see "Links to public Google Drive files" above).</li>
     <li>Your data is never sent to any third-party server — it travels directly between your device and Google Drive.</li>
     <li>The Google sign-in script itself is only loaded once you turn this feature on (or ask to find your data on
     Drive from the welcome screen) — not on every visit.</li>
@@ -205,12 +223,18 @@
     <li><strong>Google Identity</strong> (sign-in) — only loaded once you enable Drive sync.</li>
     <li><strong>thesession.org</strong> — when you search, import or refresh from TheSession, or build the sample library.</li>
     <li><strong>The author's relay/scraper</strong> (Render) — when you share by key, or use irishtune.info.</li>
-    <li><strong>GitHub</strong> (<code>api.github.com</code>, <code>raw.githubusercontent.com</code>) — read-only, for
-    trending data, tune name search and the recognition index.</li>
-    <li><strong>GitHub Pages</strong> (<code>batpapa.github.io</code>) — the site itself; the Android app also checks
-    it for its own updates.</li>
+    <li><strong>GitHub Pages</strong> (<code>batpapa.github.io</code>) — the site itself, tune names, recognition and
+    trending data; the Android app also checks it for its own updates.</li>
+    <li><strong>GitHub</strong> (<code>api.github.com</code>, <code>raw.githubusercontent.com</code>,
+    <code>media.githubusercontent.com</code>) — read-only, for the latest trending data.</li>
+    <li><strong>Paul Rosen's site</strong> (<code>paulrosen.github.io</code>) — the sounds of the score player, when you
+    play a score.</li>
     <li><strong>YouTube, Spotify, Deezer, SoundCloud</strong> — when you add such a link, and when you open it in the built-in player.</li>
-    <li><strong>The server behind a file link</strong> — only when you open that link in the app.</li>
+    <li><strong>The server behind a file link</strong> — when you add that link, and when you open it in the app.</li>
+    <li><strong>The server behind a recognition index you added</strong> — to download it and keep it up to date.</li>
+    <li><strong>The server behind an image in notes</strong> — when the notes are displayed.</li>
+    <li><strong>Google Drive's public file service</strong> (<code>www.googleapis.com</code>) — when such a file or index
+    is a public Google Drive link.</li>
     <li><strong>Michael Eskin's ABC Tools</strong> — only when you open a score there.</li>
     <li><strong>Google Play services</strong> — Android app only, for Google sign-in when you enable Drive sync.</li>
   </ul>

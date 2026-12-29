@@ -1,6 +1,7 @@
 ﻿import { useState, useEffect, useRef, useLayoutEffect } from 'preact/hooks';
 import type { ComponentType } from 'preact';
 import { appState, navigate, mutate, getContext, replaceRoute, routeSignal } from '../store';
+import { mutateWithRule } from '../services/attachmentStore';
 import { fromAttrs, originOf } from '../components/navOrigin';
 import { pct, availabilityColor, timeAgo, formatBytes } from '../utils';
 import { scoreWithAliases, NO_SCORE_MATCH, type AliasMatch } from '../services/nameSearch';
@@ -17,6 +18,7 @@ import { tagsWithTunes, setsMatchTuneTags } from '../services/cardRefService';
 import { CardMap } from '../components/cardMap';
 import { exportCards, exportCardsCSV, exportCardsTXT, cardsTextReport, cardListText, cardPackageBlob, packageKindOf, type ExportedDeck, type PackageKind, type PackageDeck, type PackageCardFolder } from '../services/importExport';
 import { uploadShare, isAbortError, ShareTooLargeError, shareFailure } from '../services/shareService';
+import { openDialogLayer } from '../components/dialogLayer';
 import { confirmModal, closeAllModals, bindBackdropClose, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from '../components/modal';
 import { modalMaxW, modalMaxH } from '../services/zoomService';
 import { askIncompleteExport } from '../components/incompleteExportModal';
@@ -24,7 +26,7 @@ import { showDuplicateCardsModal } from '../components/duplicateCardModal';
 import { removeCards } from '../services/cardService';
 import { localDayRange, hasReviewInRange } from '../services/reviewRange';
 import { showDeckPickerModal, showAddTagModal, showRemoveTagModal, showImportanceModal, showCardTypeModal, showRefreshModal } from '../components/batchEdit';
-import { fetchLiveTuneById, applyTheSessionName, applyTheSessionAliases, applyTheSessionAbc, applyTheSessionImportance, applyTheSessionMigration, fetchSet, buildSetCards, parseSetExternalId, findByExternalId } from '../services/theSessionService';
+import { fetchLiveTuneById, applyTheSessionName, applyTheSessionAliases, applyTheSessionAbc, starredScore, applyTheSessionImportance, applyTheSessionMigration, fetchSet, buildSetCards, parseSetExternalId, findByExternalId } from '../services/theSessionService';
 import { ensureItiMapping } from '../services/itiMappingService';
 import { defaultTuneRepeat, addTunesetAbcOnConvert, tunesetAbcPlaceholder } from '../services/abcService';
 import type { ItiMappingDb, ItiMappingEntry } from '../services/itiMappingDb';
@@ -37,15 +39,17 @@ import { knownChips } from '../components/filterChips';
 import { coveredByTagGroups, dropTagNodeChips, renameTagNodeChips, tagChipValues, tagDisplay, tagLabel, tagNodeExists, tagTree } from '../services/tagGroups';
 import { deckChipKnown, deckChipSection } from '../components/deckChips';
 import { showRenameTagEverywhereModal } from '../components/tagModal';
-import { availabilityOfState, replayFSRS } from '../services/knowledgeService';
+import { availabilityOfState, reviewStatesOf } from '../services/knowledgeService';
 import { t } from '../services/i18nService';
 import type { AppState, Card, LibrarySort } from '../types';
-import { IconButton, EmptyState } from '../components/ui';
+import { IconButton, EmptyState, RowCheckbox } from '../components/ui';
 import { FilterSection, FiltersButton, ReviewedRangeSection, cycleFilter, useFiltersPanel, type FilterMap } from '../components/filterSection';
 import { SearchField } from '../components/searchField';
 import { FitText } from '../components/fitText';
 import { createLongPressHandlers } from '../components/longPress';
 import { registerOverlay } from '../components/overlayStack';
+import { usePagedRows } from '../components/pagedRows';
+import { PRESSABLE } from '../components/pressable';
 
 /** The one figure a row shows on its right: whatever the current sort is
  *  sorting by.
@@ -133,6 +137,10 @@ export function showExportModal(
   backBtn.title = t('modal.back');
   const titleEl = document.createElement('h2');
   titleEl.className = MODAL_TITLE_CLASS;
+  titleEl.id = 'export-title';
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-labelledby', titleEl.id);
+  dialog.tabIndex = -1;
   headerLeft.append(backBtn, titleEl);
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
@@ -153,7 +161,8 @@ export function showExportModal(
   // A share waiting its turn on the server, or uploading, stops with the
   // window: a key nobody will see is not worth the room it takes.
   const shareAbort = new AbortController();
-  const close = () => { shareAbort.abort(); unregister(); overlay.remove(); };
+  let endLayer = () => {};
+  const close = () => { shareAbort.abort(); unregister(); endLayer(); overlay.remove(); };
   unregister = registerOverlay(close);
   closeBtn.onclick = close;
   bindBackdropClose(overlay, close);
@@ -313,8 +322,9 @@ export function showExportModal(
       });
       body.innerHTML = '';
       const keyEl = document.createElement('div');
-      keyEl.className = 'text-center font-mono text-3xl font-bold tracking-[0.3em] text-primary py-2';
+      keyEl.className = 'outline-none text-center font-mono text-3xl font-bold tracking-[0.3em] text-primary py-2';
       keyEl.textContent = key;
+      keyEl.tabIndex = -1;
       const copyBtn = document.createElement('button');
       copyBtn.className = 'btn-primary w-full text-sm';
       copyBtn.textContent = t('library.share.copy');
@@ -329,6 +339,8 @@ export function showExportModal(
       validity.className = 'text-xs text-muted text-center';
       validity.textContent = t('library.share.validity', { minutes: Math.floor(secondsRemaining / 60) });
       body.append(keyEl, copyBtn, validity);
+      // What a screen reader reads: the key, come in place of the progress line.
+      keyEl.focus({ preventScroll: true });
     } catch (e) {
       if (isAbortError(e)) return;   // the window closed: nothing left to show
       status.textContent = e instanceof ShareTooLargeError
@@ -342,6 +354,7 @@ export function showExportModal(
 
   document.body.appendChild(overlay);
   if (withFormats) renderRoot(); else renderCdc();
+  endLayer = openDialogLayer(overlay, dialog);
 }
 
 /** The "no type" chip. A sentinel rather than the empty string so it can never
@@ -398,7 +411,11 @@ export function LibraryView() {
   const user     = appState.value;
   const allCards = Object.values(user.cards) as Card[];
 
-  const savedRoute = routeSignal.value.view === 'library' ? routeSignal.value : null;
+  // Read once, when the view mounts, and not subscribed to: the effect below
+  // writes every letter typed into the route, which drew the whole list a
+  // second time for nothing. Another entry of the history mounts it afresh
+  // (ContentSwitch, appRoot.tsx).
+  const [savedRoute] = useState(() => { const r = routeSignal.peek(); return r.view === 'library' ? r : null; });
   const [searchQuery, setSearchQuery] = useState(savedRoute?.search ?? '');
   const [activeTags,  setActiveTags]  = useState<FilterMap>(() => new Map(savedRoute?.tags ?? []));
   const [activeDecks, setActiveDecks] = useState<FilterMap>(() => new Map(savedRoute?.decks ?? []));
@@ -435,12 +452,25 @@ export function LibraryView() {
       if (!sortRef.current?.contains(e.target as Node)) setSortOpen(false);
     };
     document.addEventListener('pointerdown', onOutside);
-    return () => document.removeEventListener('pointerdown', onOutside);
+    // Escape and the back gesture close it, like every other menu.
+    const unregister = registerOverlay(() => setSortOpen(false));
+    return () => { document.removeEventListener('pointerdown', onOutside); unregister(); };
   }, [sortOpen]);
 
+  /** Everything that decides which cards are listed, as the route carries it,
+   *  and one key for the whole. The route and the selection both follow that
+   *  key: the selection had a list of its own, which the type, source and date
+   *  filters were added without joining, so cards they hid stayed selected and
+   *  a delete took them too (2026-12-28). A new filter goes in here. */
+  const filterRoute = {
+    search: searchQuery, tags: [...activeTags], decks: [...activeDecks], types: [...activeTypes], sources: [...activeSources],
+    tagOr: tagFilterOr, deckOr: deckFilterOr, reviewedFrom: revFrom, reviewedTo: revTo, cards: onlyCards ?? undefined,
+  };
+  const filterKey = JSON.stringify(filterRoute);
+
   useEffect(() => {
-    replaceRoute({ view: 'library', search: searchQuery, tags: [...activeTags], decks: [...activeDecks], types: [...activeTypes], sources: [...activeSources], sort: sortMode, sortAsc, tagOr: tagFilterOr, deckOr: deckFilterOr, reviewedFrom: revFrom, reviewedTo: revTo, cards: onlyCards ?? undefined });
-  }, [searchQuery, activeTags, activeDecks, activeTypes, activeSources, sortMode, sortAsc, tagFilterOr, deckFilterOr, revFrom, revTo, onlyCards]);
+    replaceRoute({ view: 'library', ...filterRoute, sort: sortMode, sortAsc });
+  }, [filterKey, sortMode, sortAsc]);
 
   // No autofocus on the search field (2026-09-08). Every other focusIfDesktop
   // call in the app is in something the user just opened IN ORDER to type — a
@@ -616,19 +646,12 @@ export function LibraryView() {
 
     return matchText && matchTags && matchDecks && matchTypes && matchSources && matchReviewed;
   });
-  // Each card's FSRS state, replayed from its whole history at most once per
-  // render — the sorts and every row's two dots read it, which used to replay
-  // it two or three times per card. Kept for this render only: a review
-  // arriving by sync is read on the next one.
-  const fsrsOfCard = new Map<string, ReturnType<typeof replayFSRS>>();
+  // Each card's FSRS state, replayed from its whole history at most once — the
+  // sorts and every row's two dots read it, which used to replay it two or
+  // three times per card.
+  const stateOf = reviewStatesOf(user);
   const workOf = (c: Card) => user.cardWorks[`${user.currentProfileId}:${c.id}`];
-  const fsrsOf = (c: Card): ReturnType<typeof replayFSRS> => {
-    if (fsrsOfCard.has(c.id)) return fsrsOfCard.get(c.id);
-    const work = workOf(c);
-    const fsrs = work ? replayFSRS(work.history) : undefined;
-    fsrsOfCard.set(c.id, fsrs);
-    return fsrs;
-  };
+  const fsrsOf = (c: Card) => stateOf(workOf(c));
   let filtered: Card[];
   // Ties resolve alphabetically. The tie-break lives inside the comparator, so
   // the global sortAsc reverse below flips it together with the primary key.
@@ -648,9 +671,10 @@ export function LibraryView() {
     const kOf = new Map(filteredUnsorted.map(c => [c.id, availabilityOfState(user, fsrsOf(c))]));
     filtered = [...filteredUnsorted].sort((a, b) => numCmp(kOf.get(a.id)!, kOf.get(b.id)!) || byName(a, b));
   } else if (sortMode === 'difficulty') {
-    // FSRS difficulty D (1–10) ascending; never-reviewed = −∞, so they lead.
-    const dOf = new Map(filteredUnsorted.map(c => [c.id, fsrsOf(c)?.difficulty ?? Number.NEGATIVE_INFINITY]));
-    filtered = [...filteredUnsorted].sort((a, b) => numCmp(dOf.get(a.id)!, dOf.get(b.id)!) || byName(a, b));
+    // Least ease first — the opposite of FSRS's difficulty, whose name the sort
+    // keeps in the data; never-reviewed = −∞, so they lead.
+    const easeOf = new Map(filteredUnsorted.map(c => [c.id, -(fsrsOf(c)?.difficulty ?? Number.POSITIVE_INFINITY)]));
+    filtered = [...filteredUnsorted].sort((a, b) => numCmp(easeOf.get(a.id)!, easeOf.get(b.id)!) || byName(a, b));
   } else {
     // Relevance as rankByRelevance orders it: best tier, then a name match
     // before an alias match, then alphabetical.
@@ -661,6 +685,8 @@ export function LibraryView() {
       : [...filteredUnsorted].sort((a, b) => a.name.localeCompare(b.name));
   }
   if (sortAsc) filtered = filtered.slice().reverse();
+
+  const paged = usePagedRows(filtered.length, [filterKey, sortMode, sortAsc]);
 
   // ── Available chips (derived from filtered) ───────────────────────────────────
   const availTags  = new Set(filtered.flatMap(filterTagsOf));
@@ -691,7 +717,6 @@ export function LibraryView() {
   const hasSelection  = selected.size > 0;
   const masterRef     = useRef<HTMLInputElement>(null);
   const lastClickRef  = useRef<{ cardId: string; wasSelected: boolean } | null>(null);
-  const shiftActiveRef = useRef(false);
   // Shared long-press state (one row touched at a time) — created once here,
   // not per-row, since createLongPressHandlers is a plain function (not a
   // hook) precisely so it can be called per-row inside the .map() below
@@ -708,7 +733,7 @@ export function LibraryView() {
     const visible = new Set(filtered.map(c => c.id));
     const next = new Set([...selected].filter(id => visible.has(id)));
     if (next.size !== selected.size) setSelected(next);
-  }, [q, activeTags, activeDecks, onlyCards]);
+  }, [filterKey]);
 
   // A selected card can vanish without the selection being told: the toolbar's
   // delete clears it by hand, but the duplicate cleanup at the end of a
@@ -857,15 +882,18 @@ export function LibraryView() {
         cardIds: theSessionIds,
         title: t('library.batch.refresh.title', { n: theSessionIds.length }),
         confirmKey: 'library.batch.refresh.confirm',
-        fetch: (card) => fetchLiveTuneById(sourceIdOf(card, 'thesession:')),
+        fetch: async (card) => ({
+          tune: await fetchLiveTuneById(sourceIdOf(card, 'thesession:')),
+          starred: await starredScore(card),
+        }),
         // Ticked together, written from a single fetch per card — the whole
         // reason this is one entry rather than several. Applied in this order:
         // aliases after the name, which they read (applyTheSessionAliases).
         fields: [
-          { key: 'name',       labelKey: 'card.contextMenu.refreshName',       apply: applyTheSessionName },
-          { key: 'aliases',    labelKey: 'card.contextMenu.refreshAliases',    apply: applyTheSessionAliases },
-          { key: 'abc',        labelKey: 'card.contextMenu.refreshAbc',        apply: applyTheSessionAbc },
-          { key: 'importance', labelKey: 'card.contextMenu.refreshImportance', apply: applyTheSessionImportance },
+          { key: 'name',       labelKey: 'card.contextMenu.refreshName',       apply: (card, { tune }) => applyTheSessionName(card, tune) },
+          { key: 'aliases',    labelKey: 'card.contextMenu.refreshAliases',    apply: (card, { tune }) => applyTheSessionAliases(card, tune) },
+          { key: 'abc',        labelKey: 'card.contextMenu.refreshAbc',        apply: (card, { tune, starred }) => applyTheSessionAbc(card, tune, starred) },
+          { key: 'importance', labelKey: 'card.contextMenu.refreshImportance', apply: (card, { tune }) => applyTheSessionImportance(card, tune) },
         ],
       }) },
     ] : []),
@@ -1202,7 +1230,7 @@ export function LibraryView() {
             <IconButton
               label={t('library.batch.more')}
               data-tour="library-bulk"
-              onClick={(e) => bulkMenu.open(e.clientX, e.clientY)}
+              onClick={bulkMenu.openFrom}
             >
               <MoreHorizontalIcon size={14} />
             </IconButton>
@@ -1227,7 +1255,8 @@ export function LibraryView() {
                 t('common.delete'),
                 () => {
                   setSelected(new Set());
-                  mutate(s => removeCards(s, selectedArr));
+                  // With the rule: their files go from Drive too (folder.tsx).
+                  void mutateWithRule(s => removeCards(s, selectedArr));
                 },
               )}
             >
@@ -1242,10 +1271,11 @@ export function LibraryView() {
       <div class="px-6 pb-6">
         {filtered.length === 0 ? (
           <EmptyState>
-            {(q || liveTags.size > 0 || liveDecks.size > 0) ? t('library.noMatch') : t('library.empty')}
+            {t(Object.keys(user.cards).length > 0 ? 'library.noMatch' : 'library.empty')}
           </EmptyState>
         ) : (
-          <div class="lib-list space-y-1">
+          <>
+          <div class="lib-list space-y-1" ref={paged.list}>
             {(() => {
               // Shared by the row's click handler (treatAsShift = e.shiftKey)
               // and its long-press handler (treatAsShift = always true, long-press
@@ -1275,7 +1305,7 @@ export function LibraryView() {
                 setSelected(next);
                 lastClickRef.current = { cardId: card.id, wasSelected: nowSelected };
               };
-              return filtered.map(card => {
+              return filtered.slice(0, paged.drawn).map(card => {
               const work     = workOf(card);
               const fsrs     = fsrsOf(card);
               const k        = availabilityOfState(user, fsrs);
@@ -1303,39 +1333,7 @@ export function LibraryView() {
                     () => selectRange(card, true),
                   )}
                 >
-                  <input
-                    type="checkbox"
-                    checked={isSel}
-                    class={`card-checkbox shrink-0 transition-opacity ${isSel ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'}`}
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      shiftActiveRef.current = e.shiftKey;
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => {
-                      const checked = (e.target as HTMLInputElement).checked;
-                      const next = new Set(selected);
-                      if (shiftActiveRef.current && lastClickRef.current) {
-                        shiftActiveRef.current = false;
-                        const { cardId: lastId, wasSelected } = lastClickRef.current;
-                        const lastIdx = filtered.findIndex(c => c.id === lastId);
-                        const currIdx = filtered.findIndex(c => c.id === card.id);
-                        if (lastIdx !== -1 && currIdx !== -1) {
-                          const from = Math.min(lastIdx, currIdx);
-                          const to   = Math.max(lastIdx, currIdx);
-                          for (let i = from; i <= to; i++) {
-                            wasSelected ? next.add(filtered[i]!.id) : next.delete(filtered[i]!.id);
-                          }
-                          setSelected(next);
-                          return;
-                        }
-                      }
-                      shiftActiveRef.current = false;
-                      checked ? next.add(card.id) : next.delete(card.id);
-                      setSelected(next);
-                      lastClickRef.current = { cardId: card.id, wasSelected: checked };
-                    }}
-                  />
+                  <RowCheckbox checked={isSel} label={card.name} onToggle={(shift) => selectRange(card, shift)} />
 
                   <span class="flex gap-0.5 items-center shrink-0">
                     <span class={`w-2 h-2 rounded-full ${availabilityColor(k, cardEase === undefined)}`} title={cardEase === undefined ? t('card.neverReviewed') : t('card.dot.recall', { pct: pct(k) })} />
@@ -1346,7 +1344,7 @@ export function LibraryView() {
                   </span>
 
                   <span class="flex-1 min-w-0">
-                    <span class={`text-sm text-primary block name-wrap ${selected.size === 0 ? 'hover:text-accent transition-colors' : ''}`}>
+                    <span class={`text-sm text-primary block name-wrap ${selected.size === 0 ? 'hover:text-accent transition-colors' : ''}`} {...PRESSABLE}>
                       {card.name}
                     </span>
                     {/* Why a row whose name does not contain the search is here. */}
@@ -1373,6 +1371,8 @@ export function LibraryView() {
               });
             })()}
           </div>
+          {paged.drawn < filtered.length && <div ref={paged.sentinel} class="h-4" aria-hidden="true" />}
+          </>
         )}
       </div>
     </div>

@@ -1,10 +1,11 @@
-import type { Card, FileEntry, Attachment } from '../types';
+import type { Card, FileEntry, FileAttachment, Attachment } from '../types';
 import { generateId } from '../utils';
 import { TuneUnavailableError, withTuneIdentity, skippableTune, type SkippedTune } from './tuneFetchError';
-import { HttpError, fetchWithin, readJson, isNetworkError } from './networkRequest';
+import { HttpError, fetchWithin, readJson, isNetworkError, throwIfStopped } from './networkRequest';
 import { readOfflineTune } from './theSessionOffline';
 import { CARD_TYPE_TUNE, CARD_TYPE_TUNESET } from './cardTypeService';
-import { tunesetAbcPlaceholder, isAbcFile, decodeAbc, splitAbcTunes } from './abcService';
+import { tunesetAbcPlaceholder, isAbcFile, decodeAbc, encodeAbc, splitAbcTunes } from './abcService';
+import { hydratedEntry } from './attachmentStore';
 import { sourceAliases, refreshedAliases, setCardAliases } from './aliasService';
 import { keyTag, typeTag } from './tagGroups';
 
@@ -197,7 +198,8 @@ export async function fetchMemberInfo(memberId: number): Promise<{ name: string;
 export async function fetchMemberTunes(
   memberId: number,
   onProgress: (loaded: number, total: number, phase: 'pages' | 'tunes') => void,
-  skipId?: (id: number) => boolean
+  skipId?: (id: number) => boolean,
+  stop?: AbortSignal,
 ): Promise<{ tunes: TuneResult[]; skippedIds: number[]; blocked: SkippedTune[] }> {
   // Phase 1 — collect unique tune IDs by paginating tunebook
   const first = await fetchWithin(`${BASE}/members/${memberId}/tunebook?format=json`, THESESSION_TIMEOUT_MS);
@@ -211,12 +213,14 @@ export async function fetchMemberTunes(
     for (const t of d.tunes ?? []) if (!seen.has(t.id)) seen.set(t.id, t.name);
   };
   addIds(firstData);
+  throwIfStopped(stop);
   onProgress(1, pages, 'pages');
 
   for (let page = 2; page <= pages; page++) {
     const res = await fetchWithin(`${BASE}/members/${memberId}/tunebook?format=json&page=${page}`, THESESSION_TIMEOUT_MS);
     if (!res.ok) throw new HttpError(res.status, `TheSession page ${page} failed: ${res.status}`);
     addIds((await readJson(res)) as MemberTunesResponse);
+    throwIfStopped(stop);
     onProgress(page, pages, 'pages');
   }
 
@@ -235,6 +239,7 @@ export async function fetchMemberTunes(
       if (!skipped) throw e;
       blocked.push(skipped);
     }
+    throwIfStopped(stop);
     onProgress(i + 1, ids.length, 'tunes');
   }
   return { tunes, skippedIds, blocked };
@@ -249,6 +254,7 @@ export async function fetchTunesByIds(
   /** Names the caller already knows (an IrishTuneInfo→TheSession mapping), so
    *  a failure here can be reported by name rather than by bare id. */
   names?: Map<number, string>,
+  stop?: AbortSignal,
 ): Promise<{ tunes: TuneResult[]; skippedIds: number[]; blocked: SkippedTune[] }> {
   const unique = [...new Set(ids)];
   const toFetch = skipId ? unique.filter(id => !skipId(id)) : unique;
@@ -264,6 +270,7 @@ export async function fetchTunesByIds(
       if (!skipped) throw e;
       blocked.push(skipped);
     }
+    throwIfStopped(stop);
     onProgress(i + 1, toFetch.length);
   }
   return { tunes, skippedIds, blocked };
@@ -313,10 +320,6 @@ function settingToAbcBlock(setting: TuneSetting, tune: TuneResult, index: number
   ].join('\n');
 }
 
-function toBase64(text: string): string {
-  return btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-}
-
 /** The `S:` line settingToAbcBlock writes, read back: which block of this
  *  score is the given setting, or null if it is not in there at all.
  *
@@ -342,7 +345,7 @@ function settingToAbcFile(setting: TuneSetting, tune: TuneResult): FileEntry {
   return {
     name: `${tune.name} - Setting ${setting.id} (${key}).abc`,
     mimeType: 'text/plain',
-    data: toBase64(settingToAbcBlock(setting, tune, setting.id)),
+    data: encodeAbc(settingToAbcBlock(setting, tune, setting.id)),
   };
 }
 
@@ -351,7 +354,7 @@ export function settingsToMergedAbcFile(settings: TuneSetting[], tune: TuneResul
   return {
     name: `${tune.name}.abc`,
     mimeType: 'text/plain',
-    data: toBase64(abc),
+    data: encodeAbc(abc),
   };
 }
 
@@ -374,7 +377,7 @@ export function tuneResultToCard(tune: TuneResult): Card {
   if (tune.topKey) tags.push(keyTag(tune.topKey));
   const settings = tune.settings;
   // Always merged (2026-08-24) — was previously a togglable option, but the
-  // only place that ever turned it off was theSessionImport.ts's checkbox;
+  // only place that ever turned it off was theSessionImport.tsx's checkbox;
   // every other import path (trending, IrishTuneInfo, card refresh, session
   // analyzer "add to library") always called this with merge on already.
   // Merging is now unconditional, everywhere a TheSession tune becomes a
@@ -437,6 +440,38 @@ export function applyTheSessionImportance(card: Card, tune: TuneResult): void {
   card.defaultImportance = theSessionImportance(tune);
 }
 
+/** The TheSession score a refresh is about to replace, with its bytes, when it
+ *  is starred and kept outside the state (attachmentStore.ts): which version
+ *  the star is on is only written in the file. Undefined when there is nothing
+ *  to read ahead, or when it cannot be read — the star then goes
+ *  (carriedStar). */
+export async function starredScore(card: Card): Promise<FileEntry | undefined> {
+  const score = card.content.attachments.find(a => a.type === 'file' && a.generatedBy === 'thesession');
+  if (score?.type !== 'file' || !score.external || score.preferredIndex === undefined) return undefined;
+  try { return await hydratedEntry(score); } catch { return undefined; }
+}
+
+/** Where the star of `old` goes in the freshly fetched score: on the same
+ *  VERSION, found by its `S:` line, never on the same position (2026-12-28).
+ *  The settings come by popularity, an order that moves — and that only
+ *  applies since 2026-08-24 (fetchLiveTuneById), so a card starred before then
+ *  had its star slide on the first refresh. A version TheSession no longer
+ *  has, or a score that cannot be read, leaves no star rather than one on a
+ *  version nobody chose. Only a readable block without its `S:` line keeps its
+ *  position: nothing better is known of it. */
+function carriedStar(old: FileAttachment, tune: TuneResult, bytes: FileEntry = old): number | undefined {
+  if (old.preferredIndex === undefined) return undefined;
+  let blocks: string[];
+  try { blocks = splitAbcTunes(decodeAbc(bytes)); } catch { return undefined; }
+  // Past the end, the readers show the last block (abcService's blockForTune).
+  const block = blocks[Math.min(old.preferredIndex, blocks.length - 1)];
+  if (block === undefined) return undefined;
+  const settingId = /#setting(\d+)/.exec(block)?.[1];
+  if (settingId === undefined) return old.preferredIndex < tune.settings.length ? old.preferredIndex : undefined;
+  const index = tune.settings.findIndex(s => s.id === Number(settingId));
+  return index === -1 ? undefined : index;
+}
+
 /** Replaces only the ABC attachment(s) this card got from a previous
  *  TheSession fetch (found via `generatedBy`), IN THE PLACE the first of them
  *  held. It used to go to the end of the list, which quietly changed which
@@ -445,18 +480,16 @@ export function applyTheSessionImportance(card: Card, tune: TuneResult): void {
  *
  *  If none are tagged (a card imported before that field existed, or whose ABC
  *  was removed manually), the fresh one is appended instead — never blocked on
- *  finding an original. */
-export function applyTheSessionAbc(card: Card, tune: TuneResult): void {
+ *  finding an original.
+ *
+ *  `starred`: the old score's bytes when they live outside the state
+ *  (starredScore), read before the write since a write cannot wait. */
+export function applyTheSessionAbc(card: Card, tune: TuneResult, starred?: FileEntry): void {
   const fresh = settingsToMergedAbcFile(tune.settings, tune);
   const attachments = card.content.attachments;
   const at = attachments.findIndex(a => a.type === 'file' && a.generatedBy === 'thesession');
   const old = attachments[at];
-  const oldPreferredIndex = old?.type === 'file' ? old.preferredIndex : undefined;
-  // Only carried over if it's still a valid tune index in the freshly fetched
-  // ABC (settingsToMergedAbcFile emits one tune per setting) — a setting
-  // removed on TheSession since shouldn't leave the card pointing at a version
-  // that no longer exists.
-  const preferredIndex = oldPreferredIndex !== undefined && oldPreferredIndex < tune.settings.length ? oldPreferredIndex : undefined;
+  const preferredIndex = old?.type === 'file' ? carriedStar(old, tune, starred) : undefined;
   // Its identity carried over (attachmentIds.ts): the same score, refreshed.
   const replacement: Attachment = {
     type: 'file', ...fresh, generatedBy: 'thesession',
@@ -569,12 +602,14 @@ function toSetResult(raw: RawSet, memberId: number): SetResult {
 export async function fetchMemberSets(
   memberId: number,
   onProgress?: (loaded: number, total: number) => void,
+  stop?: AbortSignal,
 ): Promise<SetResult[]> {
   const first = await fetchWithin(`${BASE}/members/${memberId}/sets?format=json`, THESESSION_TIMEOUT_MS);
   if (!first.ok) throw new HttpError(first.status, `TheSession sets fetch failed: ${first.status}`);
   const firstData = (await readJson(first)) as RawMemberSetsResponse;
   const pages = firstData.pages ?? 1;
   const out = (firstData.sets ?? []).map(s => toSetResult(s, memberId));
+  throwIfStopped(stop);
   onProgress?.(1, pages);
 
   for (let page = 2; page <= pages; page++) {
@@ -582,6 +617,7 @@ export async function fetchMemberSets(
     if (!res.ok) throw new HttpError(res.status, `TheSession sets page ${page} failed: ${res.status}`);
     const data = (await readJson(res)) as RawMemberSetsResponse;
     out.push(...(data.sets ?? []).map(s => toSetResult(s, memberId)));
+    throwIfStopped(stop);
     onProgress?.(page, pages);
   }
   return out;
@@ -684,6 +720,7 @@ export async function buildSetCards(
   existing: Record<string, Card>,
   defaultRepeat: number,
   onProgress?: (loaded: number, total: number) => void,
+  stop?: AbortSignal,
 ): Promise<{ setCard: Card; newTunes: Card[] }> {
   const newTunes: Card[] = [];
   const byTuneId = new Map<number, Card>();
@@ -695,6 +732,7 @@ export async function buildSetCards(
     if (byTuneId.has(setting.tuneId)) continue;
     const already = findByExternalId(`thesession:${setting.tuneId}`, existing);
     if (already) { byTuneId.set(setting.tuneId, already); continue; }
+    throwIfStopped(stop);
     const tune = await fetchTuneForBatch(setting.tuneId, setting.name);
     const card = tuneResultToCard(tune);
     applyPreferredSetting(card, tune, setting.id);
@@ -848,6 +886,7 @@ export async function fetchMemberBookmarkCount(memberId: number): Promise<number
 export async function fetchMemberBookmarks(
   memberId: number,
   onProgress?: (loaded: number, total: number) => void,
+  stop?: AbortSignal,
 ): Promise<BookmarkedSetting[]> {
   const out: BookmarkedSetting[] = [];
   const seen = new Set<number>();
@@ -867,6 +906,7 @@ export async function fetchMemberBookmarks(
       seen.add(bookmark.tuneId);
       out.push(bookmark);
     }
+    throwIfStopped(stop);
     onProgress?.(read, Math.max(read, data.total ?? read));
     if (items.length < BOOKMARKS_PER_PAGE) break;
   }

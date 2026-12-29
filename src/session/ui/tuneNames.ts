@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'preact/hooks';
-import { cardOfTuneId } from '../detections';
+import { shownCardOf } from './shownCards';
 import type { Card } from '../../types';
 import { primeCachedTuneNames, cachedTuneName, ensureTuneNameIndex } from '../../services/tuneNameIndexService';
 import { shownIndexName } from '../../services/tuneDisplayName';
-import { getContext } from '../../store';
 import { theSessionNumberOf } from '../recognition/indexedId';
 import { unnamedTuneLabel } from '../unnamedTune';
 import { theSessionOffered } from '../../services/extensions';
@@ -64,10 +63,9 @@ export function useTuneNames(): void {
  *  TheSession's index — false while it is still the re-cased guess, which is
  *  worth knowing for anything that would otherwise treat it as authoritative.
  *
- *  `cardOf` (see cardsByExternalTuneId): for a caller naming thousands of tunes
- *  in one render, which would otherwise search every card for each of them. */
-export function tuneName(d: { tuneId: string; title?: string }, cardOf?: (tuneId: string) => Card | undefined): { text: string; exact: boolean } {
-  const card = cardOf ? cardOf(d.tuneId) : cardOfTuneId(d.tuneId, getContext().user.cards);
+ *  `cardOf`: the cards to look in, the library on screen otherwise. */
+export function tuneName(d: { tuneId: string; title?: string }, cardOf: (tuneId: string) => Card | undefined = shownCardOf): { text: string; exact: boolean } {
+  const card = cardOf(d.tuneId);
   if (card) return { text: card.name, exact: true };
 
   const number = theSessionNumberOf(d.tuneId);

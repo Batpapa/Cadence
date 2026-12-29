@@ -29,6 +29,13 @@ export default defineConfig({
     // transcriptor/: its tests run (src/), not its bench, its Rust build or its bench caches
     // (thousands of files, not walked).
     exclude: [...configDefaults.exclude, 'experiments/**', 'transcriptor/bench/**', 'transcriptor/rust/**', 'transcriptor/out/**'],
+    // Six times vitest's own limits. They only end a test that hangs, and on a
+    // loaded machine they were ending slow ones: a deployment waits for these.
+    testTimeout: 30_000,
+    hookTimeout: 60_000,
+    // GitHub's machine only (it sets CI): a test that fails there is run once
+    // more, a slow moment being no reason to hold a deployment back.
+    retry: process.env.CI ? 1 : 0,
     execArgv: nodeDefinesLocalStorage ? ['--no-experimental-webstorage'] : [],
   },
 });

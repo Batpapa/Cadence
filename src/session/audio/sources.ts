@@ -69,7 +69,7 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
  *  Each asking is bounded too: WebKit holds resume() unanswered for as long
  *  as the context is 'interrupted' (AudioContext::resumeRendering), and a
  *  start used to wait on it for ever. */
-async function startContext(ctx: AudioContext): Promise<void> {
+export async function startContext(ctx: AudioContext): Promise<void> {
   for (let i = 0; i < START_ATTEMPTS; i++) {
     const state = ctx.state as string;
     if (state === 'running' || state === 'closed') return;
@@ -178,10 +178,11 @@ export abstract class LiveStreamSource implements PcmSource {
     try {
       this._stream = await this.openStream();
     } catch (err) {
-      this.capturing = false;
-      endCaptureSession();
+      // Unless stop(), pressed while the question was up, has handed it back.
+      if (this.capturing) { this.capturing = false; endCaptureSession(); }
       throw err;
     }
+    this.endIfStopped();
     this.audioContext = new AudioContext();
     // The context runs at the output device's rate, and FolkFriend refuses a
     // rate outside its range — silently: it went on assuming its default, and
@@ -198,6 +199,7 @@ export abstract class LiveStreamSource implements PcmSource {
     // Some browsers create suspended contexts outside a user gesture chain,
     // and an iPhone sometimes refuses to start one at all (startContext).
     await startContext(this.audioContext);
+    this.endIfStopped();
     // Watched from here to the end: one that did not start, or stops later, is
     // said at once — see `stalled`.
     this.audioContext.addEventListener('statechange', this.checkStall);
@@ -241,10 +243,20 @@ export abstract class LiveStreamSource implements PcmSource {
     this.trackLatency = latencyOf(track);
   }
 
+  /** stop() came while open() waited — for the permission, or for the context
+   *  to start: what has come since has nobody left to end it (2026-12-29: a
+   *  live dropped at the permission prompt, then allowed, recorded with no
+   *  screen to show it). */
+  private endIfStopped(): void {
+    if (!this.stopping) return;
+    this.stop();
+    throw new DOMException('Stopped while opening', 'AbortError');
+  }
+
   /** Lends this source's sound (liveTap.ts) until withdraw() or stop():
    *  whoever borrows it meanwhile hears it instead of asking for a second
    *  microphone — the Play-along, for now (2026-12-27). The analyser's live
-   *  alone lends (LiveSession.ts), once opened: the other recordings made of
+   *  alone lends (liveSession.ts), once opened: the other recordings made of
    *  this class — a card's, the transcription's, the widget's — lend nothing,
    *  and are refused while a capture runs. Nothing after a stop: a source
    *  stopped while it was opening would otherwise lend a graph nobody will
@@ -332,6 +344,7 @@ export abstract class LiveStreamSource implements PcmSource {
         if (this.stopping) { stream.getTracks().forEach(trk => trk.stop()); return; }
         const ctx = this.audioContext!;
         await startContext(ctx);   // not running: said by checkStall
+        if (this.stopping) { stream.getTracks().forEach(trk => trk.stop()); return; }
         this.plugIn(ctx, stream);
         if (DEBUG_LIVE_AUDIO) console.log('[live] micro repris');
         this.onMicLost?.(false);
@@ -346,7 +359,9 @@ export abstract class LiveStreamSource implements PcmSource {
   /** A stream into the graph in place of the one gone: the meter, the
    *  recording and the recognition all read it from here on. */
   private plugIn(ctx: AudioContext, stream: MediaStream): void {
+    const old = this._stream;
     this._stream = stream;
+    old?.getTracks().forEach(trk => trk.stop());
     this.watchTrack(stream.getAudioTracks()[0]);
     this.recordInput = ctx.createMediaStreamSource(stream);
     if (this.analyser) this.recordInput.connect(this.analyser);
@@ -469,12 +484,16 @@ export abstract class LiveStreamSource implements PcmSource {
     try {
       stream = await this.openStream();
     } catch (err) {
-      this.capturing = false;
-      endCaptureSession();
+      if (this.capturing) { this.capturing = false; endCaptureSession(); }
       throw err;
     }
     // Not running yet is not a failure: resume() below sees it as stalled.
-    await startContext(ctx);
+    if (!this.stopping) await startContext(ctx);
+    // Stopped meanwhile (the capture session is handed back already).
+    if (this.stopping) {
+      stream.getTracks().forEach(trk => trk.stop());
+      throw new DOMException('Stopped while resuming', 'AbortError');
+    }
     this.plugIn(ctx, stream);
     this.released = false;
   }

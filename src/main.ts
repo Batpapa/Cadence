@@ -3,7 +3,7 @@ import { initDb, loadUser, saveUser, getAllUserIds, loadAllUsers, getLastUserId,
 import { markBootSettled } from './bootSettled';
 import { emptyState } from './services/migration';
 import { isTouchPrimaryDevice, isAppleTouchDevice } from './services/device';
-import { appState, commitState, applyFromDrive, routeSignal, loadSavedRoute, initRoutePersistence } from './store';
+import { appState, commitState, saveOpenedUser, applyFromDrive, routeSignal, loadSavedRoute, initRoutePersistence } from './store';
 import { ensureCurrentUser, ensureCurrentProfile, welcomeLanguage } from './services/userService';
 import { newUserExtensions, theSessionOffered } from './services/extensions';
 import { registerCommandPalette } from './components/commandPalette';
@@ -11,15 +11,15 @@ import { setLanguage, lastShownLanguage, t } from './services/i18nService';
 import { connectFailureMessage } from './components/driveFailure';
 import { initPWA } from './services/pwaService';
 import { initUpdateCheck } from './services/updateService';
-import { initUpdateRequired, requireForData, NewerVersionError } from './services/updateRequired';
+import { initUpdateRequired, requireForData, NewerVersionError, updateHeld } from './services/updateRequired';
 import { mountUpdateRequiredScreen } from './components/updateRequiredScreen';
-import { swallowReportedSaveRejections } from './services/saveHealth';
+import { swallowReportedSaveRejections, librarySaveFailing } from './services/saveHealth';
 import { ensurePersistentStorage } from './services/storageService';
 import { initDriveClient, isDriveConnected, readDriveFile, reconcileDriveData, initDriveVisibilitySync, initDriveTokenRenewal, initDriveForUser, resumePendingSync, setReconcileHook, markReconcileFailed, connectDrive, clearDriveStateForUser, getDriveAccountEmail, isDriveFeatureEnabled, markSyncedAfterApply, syncToCloud, manualSync, refreshFromDrive, checkDriveLayout, setRenameHook, connectedIdentity, createDriveIdentity, type ConnectResult } from './services/driveService';
-import { forgetUserKeys, moveUserKeys } from './userLocalKeys';
+import { forgetUserKeys, moveUserKeys, userKey } from './userLocalKeys';
 import { chooseDriveData } from './components/driveChoice';
 import { isTextField } from './services/softKeyboard';
-import { sessionRecordingSignal } from './session/ui/sessionStore';
+import { sessionRecordingSignal } from './session/sessionStore';
 import { initSessionDbForUser, initAudioUploadRetry } from './session/db';
 import { initAudioDownloads } from './session/audioDownloads';
 import { installCardRecognition } from './session/recognition/cardIndexSource';
@@ -33,11 +33,12 @@ import { initAttachmentSync } from './services/attachmentStore';
 import { applyDriveState, showDriveConflictModal } from './components/driveConflictModal';
 import { migrateState, applyExternalData } from './services/migration';
 import { applyZoom } from './services/zoomService';
+import { watchSound } from './services/audioSession';
 import { applyTheme } from './services/themeService';
 import { mountApp } from './appRoot';
 import { mountUserSelector, type DriveRecovery } from './userSelector';
 import { getContext } from './store';
-import { anyOverlayOpen, closeTopOverlay } from './components/overlayStack';
+import { anyOverlayOpen, closeTopOnEscape, onOverlaysChanged } from './components/overlayStack';
 import { isNative } from './native/platform';
 import { importStagedAnalyses, hasStagedAnalyses } from './services/standaloneHandoff';
 import { importStagedTranscriptions, hasStagedTranscriptions } from './services/transcriptionHandoff';
@@ -45,6 +46,9 @@ import { showUsageChoiceModal } from './components/usageChoice';
 import { showRecoveryScreen } from './recoveryScreen';
 import { runIdentityRenameAtBoot } from './components/identityRenameScreen';
 import { holdUserLock, requestRename, renameInProgress } from './services/identityRename';
+import { claimUserWindow, setWindowHandover } from './services/userWindow';
+import { waitForUserWindow } from './components/otherWindowScreen';
+import { guardedModalOpen } from './components/modal';
 import type { User } from './types';
 
 // index.html's bootstrap found a browser too old to run Cadence and is putting
@@ -75,6 +79,9 @@ swallowReportedSaveRejections();
 // screen, never reaches finishBoot() at all. See pwaService's own comment.
 initPWA();
 
+// One player at a time, whichever: heard for the whole page (audioSession.ts).
+watchSound();
+
 // Top-level and deliberately not awaited: nothing downstream depends on the
 // answer, and boot must not wait on a permission heuristic.
 //
@@ -92,6 +99,21 @@ void ensurePersistentStorage();
 // opened in the background, a reload while hidden. Uncaught here, that ended
 // the whole module before boot — a blank page, not even the recovery screen.
 try { screen.orientation?.unlock?.(); } catch { /* nothing was locked */ }
+
+// Another window asks for the user open here (services/userWindow.ts). Refused
+// over what a required update's reload waits for as well
+// (updateRequiredScreen.tsx): a recording, an import, a take, an editor.
+setWindowHandover({
+  busy: () => sessionRecordingSignal.value || updateHeld.value || guardedModalOpen.value,
+  save: async (id) => {
+    // Until what is on the device is what is on the screen. Another id: this
+    // window is still opening the user, and has changed nothing of it.
+    for (let saved: User | null = null; appState.value.id === id && saved !== appState.value;) {
+      saved = appState.value;
+      await saveUser(saved);
+    }
+  },
+});
 
 function blankUser(): User {
   const user = emptyState();
@@ -124,7 +146,9 @@ async function openUserStores(userId: string): Promise<void> {
   // window, if there is one.
   // The lock, taken here, is held for the life of the page: a rename of this
   // user waits for every window that has it open.
-  if (renameInProgress()?.from === userId || !(await holdUserLock(userId))) {
+  // A user made a moment ago is taken for this window here (openUser has done
+  // it for the others): a window opened later finds it so.
+  if (renameInProgress()?.from === userId || !(await claimUserWindow(userId)) || !(await holdUserLock(userId))) {
     location.reload();
     await new Promise<never>(() => { /* the page is going */ });
   }
@@ -302,6 +326,16 @@ async function showUserSelector(root: HTMLElement): Promise<void> {
 }
 
 export async function openUser(id: string, root: HTMLElement): Promise<void> {
+  // One window per user (services/userWindow.ts): open in another, it is not
+  // opened here until that one is closed or asked to stop. Before the lock
+  // below, which a window showing the notice must not hold: it would keep a
+  // rename of this user waiting.
+  if (!(await claimUserWindow(id))) {
+    const others = (await getAllUserIds()).length > 1;
+    await waitForUserWindow(root, id, others ? () => { void showUserSelector(root); } : null);
+    // Removed from this device in the other window meanwhile.
+    if (!(await getAllUserIds()).includes(id)) { location.reload(); return; }
+  }
   // Before anything reads or writes this user (saveUser below would bring
   // back a record a rename has just moved): a rename of its id under way, or
   // another window holding it for one, sends this page back to the start,
@@ -313,7 +347,8 @@ export async function openUser(id: string, root: HTMLElement): Promise<void> {
   initDriveForUser(id);
 
   const saved = await loadUser(id);
-  if (!saved) return;
+  // Removed in another window since the list was drawn: the list again.
+  if (!saved) { await showUserSelector(root); return; }
   try {
     migrateState(saved);
   } catch (e) {
@@ -332,7 +367,7 @@ export async function openUser(id: string, root: HTMLElement): Promise<void> {
   ensureCurrentProfile(saved);
   setLanguage(saved.language);
   commitState(saved);
-  await saveUser(saved);
+  saveOpenedUser();
   setLastUserId(id);
   touchUserOrder(id);
   await openUserStores(id);
@@ -411,6 +446,20 @@ function markNativeBundleReady(): void {
   if (isNative()) void import('./native/otaUpdate').then(m => m.markAppReady());
 }
 
+/** Whether a copy from Drive nobody asked for may take the page's place now
+ *  (initForegroundDriveRefresh says why). The start asks too: its read of
+ *  Drive ends on a page already in use, and a score opened meanwhile would be
+ *  saved as it was read, over the correction the copy just brought to it. So
+ *  does the flush of a timer. Not the end of a live recording, which takes
+ *  Drive's copy in on purpose before it saves; nor Connect, or a click on the
+ *  cloud. */
+function canRedrawPage(): boolean {
+  return !sessionRecordingSignal.value && !anyOverlayOpen() && !isTextField(document.activeElement);
+}
+
+/** One was found, and had to wait: Drive is read again once the page is free. */
+let refreshOwed = false;
+
 /**
  * Read Drive and settle it against local: fast-forwards apply silently, real
  * divergences raise the explicit conflict modal. Runs at boot — the point being
@@ -420,18 +469,27 @@ function markNativeBundleReady(): void {
  * saw it"; the interactive flag is on because both callers are moments where a
  * consent window is allowed (page load, or a click).
  */
-async function reconcileWithDrive(interactive = true): Promise<boolean> {
+async function reconcileWithDrive(interactive = true, careful = false): Promise<boolean> {
+  // While the library cannot be written to this device, Drive neither
+  // replaces it nor is replaced by it, and no question is asked that could end
+  // in either (librarySaveFailing). The write that goes through at last picks
+  // this up again (store.ts's retrySave).
+  if (librarySaveFailing()) return false;
   // initDriveClient() rejects if Google's script never arrives, so it belongs
   // inside the caller's try: on a flaky connection it is the step that fails.
   await initDriveClient();
   // Throws when the file can't be read — treating a failed read as an empty
   // Drive is how local silently becomes the winner over unread data.
   const file = await readDriveFile(interactive);
+  if (librarySaveFailing()) return false;   // …since the read began
   const result = reconcileDriveData(file);
   if (result.action === 'apply') {
+    // Asked again here, not only before the read: seconds may have gone by.
+    if (careful && !canRedrawPage()) { refreshOwed = true; return false; }
     // Also discards any buffered upload and settles the status (green) —
-    // see markSyncedAfterApply.
-    await applyDriveState(result.state, result.driveTs, result.version);
+    // see markSyncedAfterApply. Refused if the library changed meanwhile: that
+    // change is counted now, and this decides again with it.
+    if (!(await applyDriveState(result.state, result.driveTs, result.version))) return reconcileWithDrive(interactive, careful);
     void checkDriveLayout(false);
     return false;
   }
@@ -468,14 +526,23 @@ const FOREGROUND_REFRESH_AFTER_MS = 30_000;
  * views, and what is being typed or edited there would be lost.
  */
 function initForegroundDriveRefresh(): void {
-  let hiddenAt = 0;
+  // On the next turn: the field losing the focus may be giving it to another.
+  const pay = () => setTimeout(() => {
+    if (!refreshOwed || !canRedrawPage()) return;
+    refreshOwed = false;
+    void refreshFromDrive(true);
+  }, 0);
+  document.addEventListener('focusout', pay);
+  onOverlaysChanged(pay);
+  // Opened behind another window or tab: out of sight from the start.
+  let hiddenAt = document.visibilityState === 'hidden' ? Date.now() : 0;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
     const away = hiddenAt ? Date.now() - hiddenAt : 0;
     hiddenAt = 0;
     if (away < FOREGROUND_REFRESH_AFTER_MS) return;
-    if (sessionRecordingSignal.value || anyOverlayOpen() || isTextField(document.activeElement)) return;
-    void refreshFromDrive();
+    if (!canRedrawPage()) return;
+    void refreshFromDrive(true);
   });
 }
 
@@ -509,7 +576,7 @@ function finishBoot(root: HTMLElement): void {
         // edits are safe. Nothing is stale-by-surprise here — the user knows
         // they are offline — so this is not the failure case below.
         if (!navigator.onLine) { resumePendingSync(appState.value); return; }
-        await reconcileWithDrive();
+        await reconcileWithDrive(true, true);
       } catch {
         // Reading Drive failed while online — a blocked consent window, a
         // flaky connection. Local data is kept, but it may be behind another
@@ -538,7 +605,16 @@ function finishBoot(root: HTMLElement): void {
   // …and the indexes the user added from a link (externalIndex.ts), for the
   // same reason: their links, names and scores are read as the page draws.
   installUserIndexes(() => appState.value);
-  mountApp(root);
+  try {
+    mountApp(root);
+  } catch (e) {
+    // The page reopened is the likeliest thing not to be drawn (an analysis or
+    // a card no page can read): forgotten, so that the recovery screen's
+    // « Try again » opens the library, where it can be deleted, rather than
+    // the same page for ever (2026-12-29).
+    localStorage.removeItem(userKey('lastRoute', appState.value.id));
+    throw e;
+  }
   // TheSession's recognition index brought up to date in the background, once
   // the page is drawn and idle: weekly, ready before the next analysis
   // (theSessionRebuild.ts).
@@ -559,7 +635,7 @@ function finishBoot(root: HTMLElement): void {
   transcriptionDownloads.init();
   // Analyses carried over from the standalone analyser, if its "sign in to
   // keep them" was used (standaloneHandoff.ts): into this user's analyser.
-  void importStagedAnalyses(getContext());
+  void importStagedAnalyses(getContext()).catch(e => console.warn('[sessions] could not take in the analyses of the standalone page', e));
   // …and the standalone transcriber's, into its module (transcriptionHandoff.ts).
   void importStagedTranscriptions(getContext()).catch(e => console.warn('[transcription] could not take in the transcriptions of the standalone page', e));
 
@@ -574,15 +650,7 @@ function finishBoot(root: HTMLElement): void {
   // ran its own document-level listener, so each could only reason about its
   // own kind: a modal knew about modals and nothing about the lightbox opened
   // over it. Two of them firing on one keypress closed two things.
-  //
-  // Bubble phase, not capture: an Escape inside an overlay that means
-  // something narrower — cancelling an inline rename, closing a dropdown —
-  // has to be able to stop it before it gets here, and a capturing listener
-  // would beat every one of those to it.
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || e.defaultPrevented) return;
-    if (closeTopOverlay()) e.preventDefault();
-  });
+  closeTopOnEscape();
 
   // A tap anywhere on a date field opens its picker. Chrome Android 155 draws
   // these fields as the desktop ones (145 did not; measured 2026-10-12): a tap

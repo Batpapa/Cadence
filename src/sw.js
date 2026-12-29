@@ -1,5 +1,9 @@
 const CACHE = 'cadence-v2';
 
+// The score synth's samples (services/soundSamples.ts): the page fills and
+// reads it itself. Named here only so that `activate` leaves it alone.
+const SOUND_CACHE = 'cadence-sounds';
+
 // The SPA shell. Resolved against the SW scope, so it is the same URL the
 // manifest's start_url ("./") points at. Deliberately NOT a list of bundle
 // filenames: those are contenthashed at build time and unknowable here — the
@@ -10,6 +14,11 @@ const SHELL = new URL('./', self.location).href;
 // (services/updateService.ts). Never cached, never answered from a cache: a
 // stale copy would say "you are up to date" forever.
 const VERSION_FILE = new URL('./version.json', self.location).href;
+
+// How long a page is waited for before the copy of it kept here is shown: one
+// bar of signal in a pub left the screen white until the browser gave up, with
+// the whole app on the device.
+const SLOW_MS = 3000;
 
 self.addEventListener('install', e => {
   // Precache the shell and the assets it boots from, rather than waiting for a
@@ -58,7 +67,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(Promise.all([
     caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))
+      Promise.all(keys.filter(k => k !== CACHE && k !== SOUND_CACHE).map(k => caches.delete(k)))
     ),
     // The worker before this one knew nothing of version.json and filed it
     // under cache-first. Nothing here reads that copy, but it is a lie to
@@ -83,6 +92,15 @@ self.addEventListener('fetch', e => {
   // again as it is — not to be kept a second time in this cache.
   if (url.pathname.includes('/data/thesession/')) return;
 
+  // The app's own page, read by the app: the update check, which puts it here
+  // itself when the update is applied (services/updateService.ts).
+  if (url.href === SHELL && e.request.mode !== 'navigate') return;
+
+  if (e.request.mode === 'navigate') {
+    e.respondWith(openPage(e.request));
+    return;
+  }
+
   // Network-first for HTML and the manifest so updates are picked up immediately,
   // but keep a copy so there is something to boot from when the network is gone.
   // data/ too (2026-10-26): the popularity history is rebuilt every week under
@@ -98,19 +116,7 @@ self.addEventListener('fetch', e => {
           }
           return response;
         })
-        .catch(async () => {
-          // Exact match first (covers privacy.html / terms.html / manifest.json),
-          // then the shell for any in-app URL — the router lives in the client,
-          // so every SPA route resolves to the same document. ignoreSearch keeps
-          // deep links like ?mode=recovery working offline.
-          const exact = await caches.match(e.request, { ignoreVary: true });
-          if (exact) return exact;
-          if (e.request.mode === 'navigate') {
-            const shell = await caches.match(SHELL, { ignoreSearch: true, ignoreVary: true });
-            if (shell) return shell;
-          }
-          return Response.error();
-        })
+        .catch(async () => (await caches.match(e.request, { ignoreVary: true })) ?? Response.error())
     );
     return;
   }
@@ -129,3 +135,30 @@ self.addEventListener('fetch', e => {
     })
   );
 });
+
+/** A page: from the network, so that a new version is picked up at once; the
+ *  copy kept here when the network fails, is too slow, or when the host answers
+ *  with an error page of its own. */
+async function openPage(request) {
+  // Its own copy, whatever follows the "?" (?mode=recovery, a shared trending
+  // link): the router lives in the client. Never the app's shell in place of
+  // another page (privacy.html, TuneAnalyser/): its scripts are named from the
+  // app's folder and would not be found from another one — a blank page.
+  const kept = await caches.match(request, { ignoreVary: true })
+    ?? await caches.match(request, { ignoreSearch: true, ignoreVary: true });
+  const network = fetch(request).catch(() => null);
+  let timer;
+  const slow = new Promise(resolve => { timer = setTimeout(() => resolve(null), SLOW_MS); });
+  // Nothing kept: the network is waited for, however slow.
+  const response = await (kept ? Promise.race([network, slow]) : network);
+  clearTimeout(timer);
+  // An answer that comes too late is dropped, not stored: a new page whose
+  // files are not here would be a white screen at the next offline launch.
+  if (!response) return kept ?? Response.error();
+  if (kept && (response.status >= 500 || response.status === 404)) return kept;
+  if (response.ok) {
+    const clone = response.clone();
+    caches.open(CACHE).then(cache => cache.put(request, clone));
+  }
+  return response;
+}

@@ -77,6 +77,21 @@ export function overlayCount(): number {
   return stack.length;
 }
 
+/** Escape closes the topmost layer — ONE listener per page, called by main.ts
+ *  and by each standalone page. An Escape some field has already used to
+ *  cancel its own edit (`defaultPrevented`) is left alone.
+ *
+ *  Bubble phase, not capture: an Escape inside an overlay that means
+ *  something narrower — cancelling an inline rename, closing a dropdown —
+ *  has to be able to stop it before it gets here, and a capturing listener
+ *  would beat every one of those to it. */
+export function closeTopOnEscape(): void {
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (closeTopOverlay()) e.preventDefault();
+  });
+}
+
 /** Closes the topmost overlay and says whether the gesture WAS CONSUMED — not
  *  whether anything closed. A refusal (see `Closer`) consumes it and leaves
  *  the overlay standing, which is the point: the caller must not go on to

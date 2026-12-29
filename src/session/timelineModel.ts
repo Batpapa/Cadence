@@ -1,4 +1,4 @@
-import type { Detection } from '../model';
+import type { Detection } from './model';
 
 // ── What the summary's timeline and list agree on ────────────────────────────
 // Pure, and deliberately in its own file: the two rules below are the subtle

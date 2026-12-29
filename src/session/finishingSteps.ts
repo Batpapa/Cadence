@@ -97,3 +97,12 @@ export class FinishingSteps {
     }));
   }
 }
+
+/** The bounds' work at the end of an analysis: the tune in hand, its rank
+ *  among the tunes of this end and how many those are in all (done, in hand
+ *  and waiting), how far its work is (0 to 1). */
+export interface FinishingTune { index: number; total: number; ratio: number }
+
+/** What the end of an analysis is doing: its steps, and the bounds' work
+ *  during the recognition's end (its step's progress). */
+export interface FinishingState { steps: FinishingStep[]; aligning: FinishingTune | null }

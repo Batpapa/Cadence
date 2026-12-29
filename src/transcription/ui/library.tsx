@@ -16,6 +16,7 @@ import { fmtDate } from '../../services/dateFormat';
 import type { Route } from '../../types';
 import { currentAbc, editTranscriptionTree, transcriptionTreeOf, transcriptionsOf, type TranscriptionRecord } from '../model';
 import { deleteTranscriptions } from '../actions';
+import { clearDeleted } from './clearDeleted';
 import { showRecordForTranscription } from './record';
 import { startSetup } from './state';
 import { SOURCE_ICON, sourceName } from './setup';
@@ -83,7 +84,11 @@ export function TranscriptionLibrary({ initialSearch, folder }: { initialSearch?
   const source: FolderSource = {
     tree: transcriptionTreeOf(appState.value),
     edit: (fn) => { void mutate(s => editTranscriptionTree(s, fn)); },
-    deleteItems: (ids) => deleteTranscriptions(ids),
+    deleteItems: async (ids) => {
+      const names = new Map(ids.map(id => [id, byId.get(id)?.name ?? '']));
+      const leftovers = await deleteTranscriptions(ids);
+      return () => clearDeleted(leftovers, names);
+    },
     icon: (id) => { const Icon = SOURCE_ICON[byId.get(id)!.source]; return <Icon size={12} />; },
     iconTitle: (id) => sourceName(byId.get(id)!.source),
     detail: (id) => detailOf(byId.get(id)!),

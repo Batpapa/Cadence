@@ -1,12 +1,8 @@
-// abccontour — the order the notes are played in, read the way abcjs reads repeats (abcjs 6.7.0 src/synth/repeats.js
-// with Cadence's patch, patches/abcjs+6.7.0.patch: implicit starts of parts that left their |: out). abcjs: Copyright
+// abccontour — the order the notes are played in, read the way abcjs reads repeats (its src/synth/repeats.js
+// with Cadence's patch, patches/: implicit starts of parts that left their |: out). abcjs: Copyright
 // (c) Paul Rosen and Gregory Dyke, MIT licence. abc2midi's own repeats (its fixreps, and the repeat signs of its
 // writetrack) are not used: every voice is laid out in this order before it is played (genmidi.rs writetrack).
-//
-// Two departures from abcjs, both where abcjs drops written music:
-//  - after the last repeat sign, abcjs adds a last section only when TWO elements or more follow it (`index+1 <
-//    lastElement`): one note written after the last :| is never played. Here: any note after it is played.
-//  - abcjs takes an index 0 as "unset" (`!common.end`); here an index is an index.
+// What it does and why, case by case: docs/abc-reading.md, A3.
 
 use crate::abc::*;
 

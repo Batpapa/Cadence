@@ -17,10 +17,9 @@ import { NEW_NOTE_NAME, noteFile } from './notes';
 // Nothing marks a card as an example: they are ordinary cards from the moment
 // they are written, and are deleted like any other.
 //
-// The Irish examples' tunes are NOT shipped with the app: TheSession's data
-// would bring its own licence along (the ODbL), which the author does not want
-// to carry (2026-10-30). They are fetched in the user's browser at creation,
-// through the same call as the TheSession import.
+// The Irish examples' tunes are NOT shipped with the app (2026-10-30): they are
+// fetched in the user's browser at creation, through the same call as the
+// TheSession import.
 
 interface SampleCard { name: string; notes: string }
 interface SampleDeck { name: string; cards: SampleCard[] }

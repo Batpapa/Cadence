@@ -257,6 +257,21 @@ export async function detectGaps(blob: Blob, reached?: Reached): Promise<GapRepo
   }
 }
 
+/** Where the recording ends on its own timeline, in ms: the end of its last
+ *  packet, read without decoding. Null when the file cannot be read. For a
+ *  recording put back together after a crash, whose header has no duration. */
+export async function recordedMs(blob: Blob): Promise<number | null> {
+  const { input } = await openAudioInput(blob);
+  try {
+    const endS = await (await input.getPrimaryAudioTrack())?.computeDuration();
+    return endS && Number.isFinite(endS) ? endS * 1000 : null;
+  } catch {
+    return null;
+  } finally {
+    input.dispose();
+  }
+}
+
 /** A hole the repair filled: where it begins on the repaired file's timeline
  *  — the packets' own timestamps — and how long the lost frames put there
  *  last, in seconds. An overlap is not reported: the repair resolves it as a

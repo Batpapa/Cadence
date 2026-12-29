@@ -20,7 +20,7 @@ import type { ClipSessionRef } from './clips';
 import { SetClipControls, TunesetDeckButton, setReviewId } from './tunesetShared';
 import { reviewEntryTs, type SessionClock } from '../reviewLink';
 import { TUNESET_NAME_SEPARATOR } from '../../services/stateNormalise';
-import { withChains, type ListAnn, type ListChain, type ListGap } from './timelineModel';
+import { withChains, type ListAnn, type ListChain, type ListGap } from '../timelineModel';
 import { FeedSilence, setRows, withCutMark, type SetOpens } from './setBreaks';
 // ── A set heard in an analysis (2026-10-19) ──────────────────────────────────
 // Shaped like a detection and holding its detections, shown as they are —

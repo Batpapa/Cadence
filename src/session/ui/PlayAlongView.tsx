@@ -1,7 +1,8 @@
 import { signal, type Signal } from '@preact/signals';
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { SyncedScore, scoreContour, bareScore, meterOf, type LiveClock } from '../../components/syncedScore';
+import { SyncedScore, type LiveClock } from '../../components/syncedScore';
+import { scoreContour, bareScore, meterOf } from '../drawnScore';
 import { startPlayAlong, borrowPlayAlong, playAlongOffset, setPlayAlongOffset, type PlayAlong, type PlayAlongStatus } from '../playAlongClient';
 import { beatOfDance, type Beat } from '../liveFollow';
 import { capturing } from '../../services/audioSession';
@@ -15,7 +16,7 @@ import type { Attachment, ScoreFace } from '../../types';
 import { askRecordingName, recordingAttachment, stampedName, RecorderRow } from '../../components/recordMicModal';
 import { askUnsavedChanges } from '../../components/modal';
 import { NodeSlot } from '../../components/nodeSlot';
-import type { MemoryRecorder } from '../../thesessionEmbed/memoryRecorder';
+import type { MemoryRecorder } from '../audio/memoryRecorder';
 import { t } from '../../services/i18nService';
 import { holdUpdateWhile } from '../../services/updateRequired';
 import { downloadBlob } from '../../services/fileTransfer';
@@ -78,14 +79,14 @@ const TEMPO_TEXT: Record<Beat['unit'], 'fileViewer.abc.playAlong.tempo.minim' | 
  *  (liveTap.ts). Refused while anything else captures, never taken from
  *  under it: a live of the device's sound (the microphone would be a second
  *  stream, for a need not clear — the user), a card's recording. */
-function open(into: Signal<Source>, onEnded: () => void): void {
+function open(into: Signal<Source>, onEnded: () => void, closed: AbortSignal): void {
   const tap = liveTap();
   if (tap ? tap.kind !== 'mic' : capturing()) {
     into.value = { kind: 'failed', message: t('fileViewer.abc.playAlong.error.busy') };
     return;
   }
   into.value = { kind: 'opening' };
-  (tap ? borrowPlayAlong(tap, onEnded) : startPlayAlong(onEnded)).then(
+  (tap ? borrowPlayAlong(tap, onEnded) : startPlayAlong(onEnded, closed)).then(
     (client) => {
       // Closed while it was opening.
       if (into.value.kind !== 'opening') { client.stop(); return; }
@@ -590,12 +591,13 @@ export function mountPlayAlong(host: HTMLElement, opts: {
   const face = signal(opts.face);
   const transpose = signal(opts.transpose);
   const source = signal<Source>({ kind: 'opening' });
+  const closed = new AbortController();
   open(source, () => {
     // Stopped at once, still on the sound: a live stopping tells us before
     // its context closes (liveTap.ts).
     void take?.stop();
     source.value = { kind: 'failed', message: t('fileViewer.abc.playAlong.error.ended') };
-  });
+  }, closed.signal);
   render(
     <PlayAlongPane
       version={version} index={index} versions={opts.versions} suggest={opts.suggest} onShowVersion={opts.onShowVersion}
@@ -613,9 +615,11 @@ export function mountPlayAlong(host: HTMLElement, opts: {
     settleTake: (proceed) => take?.settle(proceed) ?? false,
     unmount: () => {
       take?.drop();
-      // Opening still: it stops itself when it lands (`open`).
+      // Opening still: it gives the microphone back now, or stops itself when
+      // it lands (`open`).
       const s = source.value;
       source.value = { kind: 'failed', message: '' };
+      closed.abort();
       if (s.kind === 'open') s.client.stop();
       render(null, host);
     },

@@ -7,6 +7,7 @@ import { ShareAppBody } from './shareAppModal';
 import { APP_BUILD, commitUrl } from '../services/updateService';
 import { isNative } from '../native/platform';
 import { devMode, toggleDevMode } from '../services/devMode';
+import { workUnderWay } from '../session/sessionStore';
 import { CONTACT_EMAIL } from '../config';
 
 // ── "About Cadence" ──────────────────────────────────────────────────────────
@@ -27,7 +28,8 @@ function AboutLine({ textKey, href, params }: { textKey: string; href?: string; 
 function offerRecoveryScreen(): void {
   const body = document.createElement('p');
   body.className = 'text-sm text-muted leading-relaxed';
-  body.textContent = t('native.recovery.message');
+  const work = workUnderWay();
+  body.textContent = [t('native.recovery.message'), work && t(`settings.leave.${work}`)].filter(Boolean).join(' ');
   showModal(t('native.recovery.title'), body, [
     { label: t('common.cancel'), onClick: closeModal },
     { label: t('native.recovery.open'), primary: true, onClick: () => { location.href = './?mode=recovery'; } },
@@ -113,6 +115,23 @@ function AboutBody() {
         <p class="text-xs text-muted">
           {t('settings.aboutFolkFriend')}{' '}
           <a href="https://github.com/TomWyllie/folkfriend" target="_blank" rel="noopener" class="text-accent hover:underline">github.com/TomWyllie/folkfriend (GPLv3)</a>
+        </p>
+        {/* TheSession's data, republished with the site since 2026-12-18: its
+            licence asks that whoever receives it, or what is made from it, be
+            told the source and the licence. */}
+        <p class="text-xs text-muted">
+          {t('settings.aboutTuneData')}{' '}
+          <a href="https://github.com/adactio/TheSession-data" target="_blank" rel="noopener" class="text-accent hover:underline">github.com/adactio/TheSession-data</a>
+        </p>
+        {/* Shipped as WASM modules, which carry no notice of their own: HEIC
+            photos, recordings read piece by piece, ABC read for recognition. */}
+        <p class="text-xs text-muted">
+          {t('settings.aboutComponents')}{' '}
+          <a href="https://github.com/catdad-experiments/libheif-js" target="_blank" rel="noopener" class="text-accent hover:underline">libheif (LGPL-3.0)</a>
+          {' · '}
+          <a href="https://github.com/ForeverSc/web-demuxer" target="_blank" rel="noopener" class="text-accent hover:underline">web-demuxer / FFmpeg (LGPL)</a>
+          {' · '}
+          <a href="https://github.com/sshlien/abcmidi" target="_blank" rel="noopener" class="text-accent hover:underline">abcMIDI (GPL-2.0-or-later)</a>
         </p>
         {/* Their only place once a user is open: the static footer of
             index.html shows on the user selector and recovery screens alone. */}

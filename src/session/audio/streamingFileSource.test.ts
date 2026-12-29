@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { monoFromS24Bytes, wavHeader } from './streamingFileSource';
+import { describe, it, expect, vi } from 'vitest';
+import { StreamingFileSource, monoFromS24Bytes, wavHeader } from './streamingFileSource';
 
 // 24-bit PCM is the one width the browser's own decoder cannot be handed (it
 // crashes the tab — see the comment above monoFromS24Bytes), so this
@@ -88,4 +88,27 @@ describe('the WAV header', () => {
     expect(h.blockAlign).toBe(6);
     expect(h.byteRate).toBe(288000);
   });
+});
+
+const file = vi.hoisted(() => ({ samples: [] as unknown[] }));
+vi.mock('mediabunny', async o => ({
+  ...await o<object>(),
+  AudioSampleSink: class { async *samples() { yield* file.samples; } },
+}));
+
+// A file whose clock starts hours in (2026-12-29): the silence before its
+// first sample was one array, gigabytes for three hours.
+it('a long silence is given in pieces, all of it, before what follows', async () => {
+  const rate = 100;
+  file.samples = [{
+    sampleRate: rate, timestamp: 3600, numberOfFrames: 1, numberOfChannels: 1,
+    copyTo: (to: Float32Array) => to.fill(1), close: () => {},
+  }];
+  const source = new (StreamingFileSource as unknown as new (...a: unknown[]) => StreamingFileSource)({ dispose() {} }, {}, rate, 3601);
+  (source as { sampleRate: number }).sampleRate = rate;
+  const got: Float32Array[] = [];
+  await source.start({ feedPcmWithAck: async (pcm: Float32Array) => { got.push(pcm); } } as never);
+  expect(Math.max(...got.map(p => p.length))).toBeLessThanOrEqual(6 * rate);
+  expect(got.reduce((n, p) => n + p.length, 0)).toBe(3600 * rate + 1);
+  expect(got.at(-1)!.at(-1)).toBe(1);
 });

@@ -1,5 +1,5 @@
 import { signal, computed, type Signal } from '@preact/signals';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { render, Fragment } from 'preact';
 import type { ComponentChildren, JSX } from 'preact';
 import type { AppContext, IncipitDisplay } from '../types';
@@ -13,16 +13,20 @@ import { transcriptionAudio } from '../transcription/audioSync';
 import { TrashIcon, ResetIcon, ExpandIcon, CollapseIcon, CrossIcon, PlusIcon, MinusIcon, UploadIcon, ImportTrayIcon, studyIconSvg } from './icons';
 import { IconButton, Switch, ExplainButton, ExplainText } from './ui';
 import { initialsOf } from './initials';
-import { confirmModal, closeModal, closeModalOf, closeAllModals, showModal, renderModalBody, alertModal, useBackdropClose, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
+import { workUnderWay } from '../session/sessionStore';
+import { capturing } from '../services/audioSession';
+import { confirmModal, closeModal, closeModalOf, closeAllModals, showModal, renderModalBody, alertModal, useBackdropClose, useDialogFrame, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
 import { getZoom, zoomIn, zoomOut, canZoomIn, canZoomOut, modalMaxH, modalMaxW, zoomWorks } from '../services/zoomService';
 import { playbackVolumePercent, setPlaybackVolumePercent, DEFAULT_VOLUME_PERCENT } from '../services/playbackVolume';
 import { getTheme, setTheme, type Theme } from '../services/themeService';
 import { updateUser, ensureCurrentUser, ensureCurrentProfile, navLabels } from '../services/userService';
-import { applyExternalData } from '../services/migration';
+import { replaceState } from '../services/migration';
 import { exportBackup, exportSnapshotBackup } from '../services/importExport';
-import { exportFullBackup, fullBackupSize, parseBackup, refuseNewerBackup, restoreFullBackupAudio, BackupTooLarge, MAX_FULL_BACKUP_BYTES } from '../services/fullBackup';
+import { exportFullBackup, fullBackupSize, checkBackup, BackupTooLarge, MAX_FULL_BACKUP_BYTES } from '../services/fullBackup';
+import { importBackup } from './restoreBackup';
+import { orphanRecordings, downloadOrphans, deleteOrphans, type OrphanRecording } from '../services/orphanRecordings';
 import {
-  restoreExternalAttachments, uploadPendingAttachments, externalAttachmentBytes, attachmentBacklog, refreshAttachmentBacklog,
+  uploadPendingAttachments, externalAttachmentBytes, attachmentBacklog, refreshAttachmentBacklog,
   conversionPlan, applyConversion, freeableAttachments, freeUploadedAttachments, sweepLocalAttachments,
   purgeCondemnedFiles, DEFAULT_THRESHOLD_KB, type ConversionPlan,
 } from '../services/attachmentStore';
@@ -30,7 +34,7 @@ import { askIncompleteExport } from './incompleteExportModal';
 import { findDriveOrphans, trashDriveOrphans, driveStorageUsage, OrphanScanUnavailable, type DriveOrphan } from '../services/driveOrphans';
 import { listSnapshots, getSnapshotState, deleteSnapshot, type SnapshotMeta } from '../services/snapshotService';
 import { t, setLanguage } from '../services/i18nService';
-import { NewerVersionError } from '../services/updateRequired';
+import { NewerVersionError, updateHeld } from '../services/updateRequired';
 import { initDriveClient, isDriveFeatureEnabled, isDriveConnected, getDriveStatus, onStatusChange, connectDrive, disconnectDrive, clearDriveOwner, syncToCloud, manualSync, isLikelyInAppBrowser, hasUnpushedChanges, isConflictPending, lastDriveSyncError, driveLayoutNotice, type DriveStatus } from '../services/driveService';
 import { chooseDriveData } from './driveChoice';
 import { CONTACT_EMAIL } from '../config';
@@ -40,7 +44,8 @@ import { connectFailureMessage } from './driveFailure';
 import { syncFromClick } from './syncFromClick';
 import { describeFailure, isOffline, networkCause, NetworkFailure } from '../services/networkRequest';
 import type { Lang } from '../services/i18nService';
-import { appState, getContext } from '../store';
+import { appState, getContext, settleLocalSaves } from '../store';
+import { confirmLosingChanges } from './leaveSafely';
 import { CustomSelect } from './customSelect';
 import { clearLastUserId } from '../db';
 import { removeUserData } from '../services/userRemoval';
@@ -51,6 +56,7 @@ import { refreshStorageEstimate, storageUsage } from '../services/storageService
 import { formatBytes } from '../utils';
 import { registerOverlay } from './overlayStack';
 import { fmtDateTime, dateFormatOf, DATE_FORMATS, type DateFormat } from '../services/dateFormat';
+import { PRESSABLE } from './pressable';
 
 // ── Profiles ──────────────────────────────────────────────────────────────────
 
@@ -82,6 +88,7 @@ function ProfileRow({ ctx, pid, name, canDelete }: { ctx: AppContext; pid: strin
           ref={inputRef}
           type="text"
           value={draft}
+          aria-label={t('settings.profiles.nameLabel')}
           class="text-sm bg-transparent border-b border-accent outline-none flex-1 min-w-0"
           onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
           onBlur={commit}
@@ -91,6 +98,7 @@ function ProfileRow({ ctx, pid, name, canDelete }: { ctx: AppContext; pid: strin
         <span
           class="text-sm flex-1 truncate cursor-text text-primary"
           title={t('common.clickToRename')}
+          {...PRESSABLE}
           onClick={() => { setDraft(name); setEditing(true); }}
         >
           {name}
@@ -226,7 +234,9 @@ function Row({ label, hint, stacked, children }: {
 }) {
   const [hintOpen, setHintOpen] = useState(false);
   return (
-    <div class="py-2">
+    // A group named by its label: said before whatever control it holds, a
+    // switch or a select, which has no name of its own.
+    <div class="py-2" role="group" aria-label={label}>
       <div class="flex items-center justify-between gap-4">
         <div class="flex items-center gap-1.5 min-w-0">
           <span class="text-sm text-primary">{label}</span>
@@ -257,6 +267,9 @@ const NUMBER_INPUT = 'input px-2 py-1 text-right font-mono text-sm';
 
 // ── Study section ─────────────────────────────────────────────────────────────
 
+/** How long the forgetting-rate slider stays still before its value is saved. */
+const LAMBDA_REST_MS = 400;
+
 function StudySection({ ctx }: { ctx: AppContext }) {
   const user = appState.value;
   const saveField = (patch: Parameters<typeof updateUser>[1]) => ctx.mutate(s => updateUser(s, patch));
@@ -265,6 +278,8 @@ function StudySection({ ctx }: { ctx: AppContext }) {
   useEffect(() => { setThreshDraft(String(Math.round(user.availabilityThreshold * 100))); }, [user.availabilityThreshold]);
 
   const commitThresh = () => {
+    // Left as it was: nothing to write, and no rounding of a finer value.
+    if (threshDraft === String(Math.round(user.availabilityThreshold * 100))) return;
     const pct = parseFloat(threshDraft);
     if (!isNaN(pct) && pct >= 0 && pct <= 100) void saveField({ availabilityThreshold: pct / 100 });
     else setThreshDraft(String(Math.round(user.availabilityThreshold * 100)));
@@ -274,10 +289,24 @@ function StudySection({ ctx }: { ctx: AppContext }) {
   const [lambdaDraft, setLambdaDraft] = useState(currentLambda);
   useEffect(() => { setLambdaDraft(currentLambda); }, [currentLambda]);
 
-  const setLambda = (v: number, save = true) => {
-    const rounded = Math.round(v * 100) / 100;
-    setLambdaDraft(rounded);
-    if (save) void ctx.mutate(s => { s.forgettingRate = rounded; });
+  // Written once the slider rests, not at each step it goes through: a write
+  // is the whole library saved, then sent to Drive. Leaving the section writes
+  // what is still waiting.
+  const waiting = useRef<{ rate: number; timer: number } | null>(null);
+  const writeLambda = () => {
+    const w = waiting.current;
+    if (!w) return;
+    clearTimeout(w.timer);
+    waiting.current = null;
+    if (w.rate !== (appState.value.forgettingRate ?? 1)) void ctx.mutate(s => { s.forgettingRate = w.rate; });
+  };
+  useEffect(() => writeLambda, []);
+
+  const setLambda = (v: number) => {
+    const rate = Math.round(v * 100) / 100;
+    setLambdaDraft(rate);
+    if (waiting.current) clearTimeout(waiting.current.timer);
+    waiting.current = { rate, timer: window.setTimeout(writeLambda, LAMBDA_REST_MS) };
   };
 
   return (
@@ -287,6 +316,7 @@ function StudySection({ ctx }: { ctx: AppContext }) {
         <input
           type="number" min="0" max="100" step="1"
           class={`${NUMBER_INPUT} w-12`}
+          aria-label={t('settings.availabilityThreshold')}
           value={threshDraft}
           onInput={(e) => setThreshDraft((e.target as HTMLInputElement).value)}
           onBlur={commitThresh}
@@ -303,6 +333,7 @@ function StudySection({ ctx }: { ctx: AppContext }) {
           <input
             type="range" min="0.3" max="3" step="0.05"
             class="flex-1 accent-accent cursor-pointer"
+            aria-label={t('settings.forgettingRate')}
             value={lambdaDraft}
             onInput={(e) => setLambda(parseFloat((e.target as HTMLInputElement).value))}
           />
@@ -347,7 +378,9 @@ function DriveRow() {
     try {
       const result = await connectDrive(chosen);
       if (result.action === 'apply') {
-        await applyDriveState(result.state, result.driveTs, result.version);
+        if (!(await applyDriveState(result.state, result.driveTs, result.version))) {
+          showDriveConflictModal(result.state, result.driveTs, result.version, result.driveDeviceId);
+        }
       } else if (result.action === 'conflict') {
         showDriveConflictModal(result.state, result.driveTs, result.version, result.driveDeviceId);
       } else if (result.action === 'none') {
@@ -552,50 +585,20 @@ function SnapshotsRow({ userId }: { userId: string }) {
   );
 }
 
-/** Applies a backup, of either kind.
- *
- *  Module-level rather than a closure inside the section, because the buttons
- *  moved to the Storage section while the logic did not change: keeping it here
- *  makes that a move rather than a rewrite.
- *
- *  Order matters. The state goes in first, then the recordings: the audio is
- *  written under session ids the restored state has to already know about, and
- *  a failure between the two leaves recordings that the next import can still
- *  place, rather than metadata pointing at nothing. */
+/** Applies a backup, of either kind (restoreBackup.tsx). */
 async function runImport(file: File, setBusy: (b: boolean) => void): Promise<void> {
   setBusy(true);
-  try {
-    // A .cdb or a .cdbf: one archive format since 2026-11-15, the .cdb only
-    // leaving the recordings out (fullBackup.ts). A .cdb in JSON is still read.
-    const parsed = await parseBackup(file);
-    closeAllModals(); closeSettingsModal?.();
-    const ctx = getContext();
-    await ctx.mutate(s => { Object.assign(s, applyExternalData(parsed.raw, s.id)); });
-    if (parsed.audio.size > 0) await restoreFullBackupAudio(parsed.audio);
-    if (parsed.attachments.size > 0) {
-      await restoreExternalAttachments(parsed.attachments);
-      // The archive's attachments arrive with no `driveFileId` (see
-      // buildBackup), which IS the upload backlog — but nothing would
-      // look at it again until the next launch, and a restore is exactly the
-      // moment someone wants their library whole on their own Drive.
-      void uploadPendingAttachments();   // counts the backlog shown on the cloud as it goes
-    }
-    // An import replaces the whole library, so everything in it has just
-    // arrived from outside — which makes this the one moment the rule applies
-    // to all of it at once, and not the retroactive conversion that was
-    // refused. It runs in both directions, which is what closes the two holes
-    // this had: a JSON .cdb carries its attachments inline whatever their size,
-    // and an archive restored on a device with no Drive would otherwise leave
-    // them outside the blob with nothing backing them up.
-    await applyConversion().catch(e => console.warn('[import] the rule could not be applied', e));
-    ctx.navigate({ view: 'folder', folderId: null });
-  } catch (e) {
-    // A backup from a newer Cadence (updateRequired.ts): its reason, in words.
-    const message = e instanceof NewerVersionError ? t('updateRequired.newerFile') : e instanceof Error ? e.message : String(e);
-    alertModal(t('settings.import.failed.title'), message);
-  } finally {
-    setBusy(false);
-  }
+  try { await importBackup(file, () => { closeAllModals(); closeSettingsModal?.(); }); }
+  finally { setBusy(false); }
+}
+
+/** Whether everything here may go now. Not under a recording or an analysis
+ *  running: it would go on into the emptied database — a recording without its
+ *  head, an analysis back in a library just cleared (2026-12-29). */
+function refusedWhileWorking(title: string): boolean {
+  if (!workUnderWay() && !capturing() && !updateHeld.value) return false;
+  alertModal(title, t('settings.busy'));
+  return true;
 }
 
 async function runReset(): Promise<void> {
@@ -620,14 +623,8 @@ async function runReset(): Promise<void> {
     // Nor which walkthroughs were done: the person learnt the app, not the data.
     if (s.walkthroughs) fresh.walkthroughs = { ...s.walkthroughs };
     ensureCurrentUser(fresh); ensureCurrentProfile(fresh);
-    // EMPTIED first, not just overwritten. `Object.assign` only touches the
-    // keys `emptyState()` happens to name, so every optional field added since
-    // simply survived a "reset that deletes everything" — six of them by
-    // 2026-09-06, including the whole `modules` blob and with it every recorded
-    // session. Clearing first makes the rule "what emptyState does not name is
-    // gone", which stays true for fields nobody has thought of yet.
-    for (const key of Object.keys(s)) delete (s as unknown as Record<string, unknown>)[key];
-    Object.assign(s, fresh);
+    // What emptyState does not name is gone (replaceState).
+    replaceState(s, fresh);
   });
   // The recordings themselves live outside the user blob, in a local-only
   // database — see deleteLocalSessionData for why leaving it would resurrect a
@@ -694,15 +691,17 @@ function BackupButtons({ dataBytes, audioBytes }: { dataBytes: number; audioByte
   const doImport = async (file: File) => {
     // A backup from a newer Cadence is refused before anyone is asked to
     // replace their library with it (updateRequired.ts).
-    try { await refuseNewerBackup(file); } catch (e) {
+    let damaged = false;
+    try { damaged = (await checkBackup(file)).damaged; } catch (e) {
       if (e instanceof NewerVersionError) { alertModal(t('settings.import.failed.title'), t('updateRequired.newerFile')); return; }
     }
+    if (refusedWhileWorking(t('settings.import.title'))) return;
     // The confirmation differs by extension: only a .cdb leaves the
     // recordings behind, so only a .cdb has to say so.
     const full = file.name.toLowerCase().endsWith('.cdbf');
     confirmModal(
       t('settings.import.title'),
-      t(full ? 'settings.import.messageFull' : 'settings.import.message'),
+      (damaged ? t('settings.import.dataDamaged') + ' ' : '') + t(full ? 'settings.import.messageFull' : 'settings.import.message'),
       t('settings.import.confirm'),
       () => { void runImport(file, setBusy); },
     );
@@ -744,7 +743,7 @@ function BackupButtons({ dataBytes, audioBytes }: { dataBytes: number; audioByte
         variant="danger"
         disabled={busy || audioBytes === null}
         label={t('settings.reset')}
-        onClick={() => confirmModal(
+        onClick={() => refusedWhileWorking(t('settings.reset.title')) || confirmModal(
           t('settings.reset.title'),
           t('settings.reset.message', { size: formatBytes(dataBytes + attachmentBytes + (audioBytes ?? 0)) }),
           t('settings.reset.confirm'),
@@ -877,7 +876,32 @@ function StorageSection({ userId }: { userId: string }) {
   // figures are derived from — so nothing would tell them to look again. This
   // does.
   const [tick, setTick] = useState(0);
+  // Counts the sweeps done: the attachments are weighed after one, never before.
+  const [swept, setSwept] = useState(0);
   const driveOn = isDriveConnected();
+
+  // What reads the snapshots — each a whole copy of the library — on opening
+  // and after an action here, NOT on every mutation like the figures below: no
+  // change of state on this screen writes one.
+  useEffect(() => {
+    // Swept before being counted. Deleting an attachment deliberately leaves
+    // its bytes here — a snapshot taken before the deletion still needs them,
+    // and the sweep is the only thing that knows — but until now that sweep
+    // only ran at launch, so the panel showed a deleted file's weight with no
+    // way to understand it. Looking at the figures is exactly the moment to
+    // make them true. Snapshot-protected bytes legitimately survive it.
+    void sweepLocalAttachments().catch(() => 0).then(() => setSwept(n => n + 1));
+    // The one line the device total used to hide entirely: up to five whole
+    // copies of the library. Unknown if any single one could not be measured.
+    void listSnapshots(userId).then(snaps => setSnapBytes(
+      snaps.reduce<number | null>((acc, s) => (acc === null || s.bytes === null ? null : acc + s.bytes), 0),
+    ));
+  }, [userId, tick]);
+
+  useEffect(() => {
+    if (swept === 0) return;
+    void localAttachmentBytes().then(r => setAttachLocal(r.bytes)).catch(() => setAttachLocal(null));
+  }, [userId, appState.value, swept]);
 
   useEffect(() => {
     // localSessionAudioStats, not fullBackupSize: this panel now answers
@@ -889,22 +913,6 @@ function StorageSection({ userId }: { userId: string }) {
     // bytes, which a reset deletes along.
     void Promise.all([localSessionAudioStats(userId), localTranscriptionAudioStats(userId)])
       .then(([s, tr]) => setAudioBytes((s?.bytes ?? 0) + (tr?.bytes ?? 0)));
-    // Swept before being counted. Deleting an attachment deliberately leaves
-    // its bytes here — a snapshot taken before the deletion still needs them,
-    // and the sweep is the only thing that knows — but until now that sweep
-    // only ran at launch, so the panel showed a deleted file's weight with no
-    // way to understand it. Looking at the figures is exactly the moment to
-    // make them true. Snapshot-protected bytes legitimately survive it.
-    void sweepLocalAttachments()
-      .catch(() => 0)
-      .then(() => localAttachmentBytes())
-      .then(r => setAttachLocal(r.bytes))
-      .catch(() => setAttachLocal(null));
-    // The one line the device total used to hide entirely: up to five whole
-    // copies of the library. Unknown if any single one could not be measured.
-    void listSnapshots(userId).then(snaps => setSnapBytes(
-      snaps.reduce<number | null>((acc, s) => (acc === null || s.bytes === null ? null : acc + s.bytes), 0),
-    ));
     void refreshStorageEstimate().then(() => setTotal(storageUsage.value));
     // appState.value, not just userId: a fresh object on every mutation, so
     // the figures follow an import, a reset, or a Drive state landing while
@@ -922,7 +930,8 @@ function StorageSection({ userId }: { userId: string }) {
 
   // Structured clone is not JSON, so this is an approximation — stated as one
   // rather than dressed up with a precision it does not have.
-  const dataBytes = new Blob([JSON.stringify(appState.value)]).size;
+  const user = appState.value;
+  const dataBytes = useMemo(() => new Blob([JSON.stringify(user)]).size, [user]);
   const unknown = t('storage.unknown');
   // The local column adds up to what this device holds for this user, and the
   // Drive one to what the account holds up there. The data line carries the
@@ -962,10 +971,11 @@ function StorageSection({ userId }: { userId: string }) {
       </Row>
 
       <FreeSpaceRow tick={tick} onFreed={() => setTick(n => n + 1)} />
+      <OrphanRecordingsRow tick={tick} onDeleted={() => setTick(n => n + 1)} />
       <DriveOrphansRow />
 
       <Sep />
-      <AttachmentRules />
+      <AttachmentRules onConverted={() => setTick(n => n + 1)} />
     </>
   );
 }
@@ -978,7 +988,7 @@ function StorageSection({ userId }: { userId: string }) {
  *  and uploaded them, would be a very expensive way to answer a question
  *  nobody asked. The line below simply says what the rule WOULD change, and
  *  the button is the answer. */
-function AttachmentRules() {
+function AttachmentRules({ onConverted }: { onConverted: () => void }) {
   const user = appState.value;
   const current = user.attachmentThresholdKb ?? DEFAULT_THRESHOLD_KB;
   const [text, setText] = useState(String(current));
@@ -1010,7 +1020,8 @@ function AttachmentRules() {
             t(r.full ? 'settings.attachments.convert.partial.full' : 'settings.attachments.convert.partial.message', { count: r.failed }));
         }
       })
-      .finally(() => setBusy(false));
+      // What came back into the library left its bytes to the sweep.
+      .finally(() => { setBusy(false); onConverted(); });
   };
 
   const lines: string[] = [];
@@ -1030,6 +1041,7 @@ function AttachmentRules() {
           <input
             type="number"
             min="0"
+            aria-label={t('settings.attachments.threshold')}
             class={`${NUMBER_INPUT} w-20`}
             value={text}
             onInput={(e) => setText(e.currentTarget.value)}
@@ -1076,11 +1088,11 @@ function FreeSpaceRow({ tick, onFreed }: { tick: number; onFreed: () => void }) 
   const free = () => {
     setBusy(true);
     void Promise.all([freeUploadedAttachments(appState.value), freeSyncedSessionAudio(), transcriptionAudio.freeSynced()])
-      .then(([, s, tr]) => {
-        // Recordings whose copy Drive did not confirm just now stay here
-        // (companionAudio's verifyCopies): said, or the space announced
-        // would read as freed.
-        const kept = s.kept + tr.kept;
+      .then(([a, s, tr]) => {
+        // Files whose copy Drive did not confirm just now stay here
+        // (companionAudio's verifyCopies, attachmentStore's copiesOnDrive):
+        // said, or the space announced would read as freed.
+        const kept = a.kept + s.kept + tr.kept;
         if (kept > 0) alertModal(t('settings.free.title'), t(kept === 1 ? 'settings.free.keptOne' : 'settings.free.kept', { n: kept }));
       })
       .finally(() => { setBusy(false); onFreed(); });
@@ -1100,6 +1112,44 @@ function FreeSpaceRow({ tick, onFreed }: { tick: number; onFreed: () => void }) 
       >
         {t('settings.free.action', { size: formatBytes(bytes) })}
       </button>
+    </Row>
+  );
+}
+
+/** Recordings on this device that no analysis names any more
+ *  (services/orphanRecordings.ts). Shown when there are some, never deleted
+ *  but from here. */
+function OrphanRecordingsRow({ tick, onDeleted }: { tick: number; onDeleted: () => void }) {
+  const [list, setList] = useState<OrphanRecording[]>([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { void orphanRecordings().then(setList).catch(() => setList([])); }, [appState.value, tick]);
+  if (list.length === 0) return null;
+
+  const label = t(list.length === 1 ? 'settings.orphanAudio.labelOne' : 'settings.orphanAudio.label', { n: list.length });
+  const size = formatBytes(list.reduce((n, o) => n + o.blob.size, 0));
+  const run = (work: Promise<void>) => {
+    setBusy(true);
+    void work.catch(e => alertModal(label, e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+  };
+  return (
+    <Row label={label} hint={t('settings.orphanAudio.hint')}>
+      <span class="text-sm text-muted tabular-nums">{size}</span>
+      <IconButton label={t('settings.orphanAudio.download')} disabled={busy} onClick={() => run(downloadOrphans(list))}>
+        <UploadIcon size={14} />
+      </IconButton>
+      <IconButton
+        class="hover:text-danger"
+        label={t('settings.orphanAudio.delete')}
+        disabled={busy}
+        onClick={() => confirmModal(
+          label,
+          t(list.length === 1 ? 'settings.orphanAudio.confirmOne' : 'settings.orphanAudio.confirm', { size }),
+          t('common.delete'),
+          () => run(deleteOrphans(list).finally(onDeleted)),
+        )}
+      >
+        <TrashIcon size={14} />
+      </IconButton>
     </Row>
   );
 }
@@ -1271,7 +1321,11 @@ function UserSection({ ctx }: { ctx: AppContext }) {
   //                 this device even with Drive on. Unknown (null — Safari, or
   //                 an unreadable database) says nothing rather than guessing;
   //                 see localSessionAudioStats.
+  // Not while something records or analyses: what it writes during the removal
+  // would bring back a database of the user just removed. Asked again at the
+  // answer.
   const confirmRemoval = async () => {
+    if (refusedWhileWorking(t('settings.removeUser'))) return;
     const onDrive = isDriveFeatureEnabled() && isDriveConnected();
     const parts = [t('settings.removeUser.question', { name: user.name ?? '' })];
     if (!onDrive) parts.push(t('settings.removeUser.notSynced'));
@@ -1282,7 +1336,7 @@ function UserSection({ ctx }: { ctx: AppContext }) {
     }
     confirmModal(
       t('settings.removeUser'), parts.join(' '), t('settings.removeUser.confirm'),
-      () => { void removeUserFromDevice(user.id); },
+      () => { if (!refusedWhileWorking(t('settings.removeUser'))) void removeUserFromDevice(user.id); },
     );
   };
 
@@ -1292,6 +1346,7 @@ function UserSection({ ctx }: { ctx: AppContext }) {
         <input
           type="text"
           class="input text-sm w-36 px-2 py-1"
+          aria-label={t('settings.username')}
           value={nameDraft}
           onInput={(e) => setNameDraft((e.target as HTMLInputElement).value)}
           onBlur={commitName}
@@ -1512,8 +1567,8 @@ function MiscSection({ ctx }: { ctx: AppContext }) {
   // and quietly mean something else.
   const commit = () => {
     const n = parseInt(draft, 10);
-    if (!isNaN(n) && n >= 1 && n <= MAX_REPEAT) void ctx.mutate(s => updateUser(s, { defaultTuneRepeat: n }));
-    else setDraft(String(current));
+    if (isNaN(n) || n < 1 || n > MAX_REPEAT || n === current) setDraft(String(current));
+    else void ctx.mutate(s => updateUser(s, { defaultTuneRepeat: n }));
   };
 
   return (
@@ -1521,6 +1576,7 @@ function MiscSection({ ctx }: { ctx: AppContext }) {
       <Row label={t('settings.defaultTuneRepeat')} hint={t('settings.defaultTuneRepeatHint')}>
         <input
           type="number" min="1" max={MAX_REPEAT} step="1"
+          aria-label={t('settings.defaultTuneRepeat')}
           class={`${NUMBER_INPUT} w-12`}
           value={draft}
           onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
@@ -1584,6 +1640,7 @@ function MiscSection({ ctx }: { ctx: AppContext }) {
           <input
             type="range" min="0" max="100" step="5"
             class="flex-1 accent-accent cursor-pointer"
+            aria-label={t('settings.playbackVolume')}
             value={playbackVolumePercent.value}
             onInput={(e) => setPlaybackVolumePercent(parseInt((e.target as HTMLInputElement).value, 10))}
           />
@@ -1616,6 +1673,8 @@ function SettingsModal({ ctx, initialSection, onClose }: { ctx: AppContext; init
   const [expanded, setExpanded] = useState(false);
 
   const dialogRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const frame = useDialogFrame(overlayRef, dialogRef, t('settings.title'));
   const [compactNav, setCompactNav] = useState(false);
   useEffect(() => {
     const el = dialogRef.current;
@@ -1643,11 +1702,13 @@ function SettingsModal({ ctx, initialSection, onClose }: { ctx: AppContext; init
 
   return (
     <div
+      ref={overlayRef}
       class={`fixed inset-0 z-50 flex items-center justify-center ${MODAL_BACKDROP}`}
       {...backdrop}
     >
       <div
         ref={dialogRef}
+        {...frame}
         class={`bg-elevated shadow-2xl flex flex-col overflow-hidden ${
           expanded ? 'w-full h-full safe-area-pad' : 'border border-border rounded-xl'
         }`}
@@ -1717,11 +1778,12 @@ function SettingsModal({ ctx, initialSection, onClose }: { ctx: AppContext; init
  *  header's ⋮ menu; it used to sit at the foot of this modal's sections. */
 export function confirmLogout(): void {
   // Not red (UI charter, 2026-11-11): nothing is lost, the user is there to
-  // open again.
-  confirmModal(t('settings.logout'), t('settings.logout.message'), t('settings.logout.confirm'), () => {
+  // open again — unless work under way is cut by it, which is then said.
+  const work = workUnderWay();
+  confirmModal(t('settings.logout'), t(work ? `settings.leave.${work}` : 'settings.logout.message'), t(work ? 'settings.logout.anyway' : 'settings.logout.confirm'), () => {
     closeModal(); closeSettingsModal?.();
     void logoutOnceSent();
-  }, { destructive: false });
+  }, { destructive: work !== null });
 }
 
 /** Sends what is not on Drive yet, then leaves — or says it could not
@@ -1732,6 +1794,8 @@ export function confirmLogout(): void {
  *  anyway loses nothing — but the user must know it, and choose. */
 async function logoutOnceSent(): Promise<void> {
   const leave = () => { clearLastUserId(); location.reload(); };
+  // Not even on this device: « not deleted » would be false of those.
+  if (!(await settleLocalSaves())) { confirmLosingChanges(t('settings.logout.anyway'), leave); return; }
   if (!hasUnpushedChanges()) { leave(); return; }
   let cause: unknown = new NetworkFailure('offline');
   if (!isOffline()) {

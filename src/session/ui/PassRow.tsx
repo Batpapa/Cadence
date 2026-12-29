@@ -10,7 +10,7 @@ import { appState } from '../../store';
 import { fromAttrs } from '../../components/navOrigin';
 import { COMPANION_GONE, readCompanionRange } from '../../services/driveService';
 import { isDriveAuthFailure } from '../../services/driveAuthFailure';
-import { failureCause } from '../../services/networkRequest';
+import { failureCause, DeviceFullError } from '../../services/networkRequest';
 import { loadSessionAudio, fetchSyncedAudio, audioDownloadProgress, audioArrivals } from '../db';
 import { audioDownloadMode } from '../audioDownloads';
 import { fetchRemotePassage } from '../audio/remotePassage';
@@ -130,6 +130,8 @@ async function fetchForPlayback(sessionId: string): Promise<Blob | null> {
     if (!blob) alertModal(t('sessions.syncAudio.gone.title'), t('sessions.syncAudio.gone.message'));
     return blob;
   } catch (e) {
+    // No room to keep it: it is here all the same, for this time.
+    if (e instanceof DeviceFullError) return e.blob;
     alertFailed(e);
     return null;
   }
@@ -159,14 +161,21 @@ export function useSlicePlayer(): SlicePlayer {
   /** The latest play asked for: a passage that arrives after another one was
    *  asked for must not start playing. */
   const requestRef = useRef(0);
+  /** The screen left: nothing more to play, to keep, or to say. */
+  const goneRef = useRef(false);
   const unlockedRef = useRef(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [hasAudio, setHasAudio] = useState<Record<string, boolean>>({});
 
   // The object URLs point at recordings and passages; leaving the screen is
-  // the last chance to let them go.
+  // the last chance to let them go. And the sound goes with its buttons: an
+  // element out of the page plays all the same, now — or once a passage still
+  // on its way from Drive has come.
   useEffect(() => () => {
+    goneRef.current = true;
+    requestRef.current++;
+    audioRef.current?.pause();
     if (loadedRef.current?.whole) URL.revokeObjectURL(loadedRef.current.url);
     for (const url of passagesRef.current.values()) URL.revokeObjectURL(url);
   }, []);
@@ -202,6 +211,8 @@ export function useSlicePlayer(): SlicePlayer {
         entry.fileId,
       );
       if (!clip) return null;
+      // The screen left meanwhile: nobody to let go of an address made now.
+      if (goneRef.current) return undefined;
       const url = URL.createObjectURL(clip.blob);
       passagesRef.current.set(key, url);
       while (passagesRef.current.size > PASSAGES_KEPT) {
@@ -211,7 +222,8 @@ export function useSlicePlayer(): SlicePlayer {
       }
       return url;
     } catch (e) {
-      alertFailed(e);
+      // Not over another screen, for a passage no longer waited for.
+      if (!goneRef.current) alertFailed(e);
       return undefined;
     }
   };
@@ -241,6 +253,7 @@ export function useSlicePlayer(): SlicePlayer {
     let end = detection.end ?? Infinity;
     const wholeKey = `whole:${sessionId}`;
     const local = loadedRef.current?.key === wholeKey ? null : await loadSessionAudio(sessionId);
+    if (request !== requestRef.current) return;
     if (local) {
       load(a, wholeKey, URL.createObjectURL(local), true);
     } else if (loadedRef.current?.key !== wholeKey) {

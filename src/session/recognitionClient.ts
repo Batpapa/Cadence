@@ -132,13 +132,23 @@ function workerFailure(message: string, network: WorkerNetworkFailure | undefine
   return new Error(message);
 }
 
+/** Seconds without a word from the worker, once asked to stop, before it is
+ *  taken for dead. It reports as it goes — a window read, a tempo — even far
+ *  behind; and it may answer after an error, so an error alone is not it. */
+const STOP_SILENCE_S = 30;
+
 export class RecognitionClient implements RecognitionSink {
   private worker: Worker;
   private cb: RecognitionCallbacks;
   /** Resolves with the index search's version once WASM + index are loaded. */
   readonly ready: Promise<string>;
   private ackQueue: (() => void)[] = [];
-  private stopDone: ((r: { events: DetectionEvent[]; tFinal: number }) => void) | null = null;
+  private stopWait: {
+    resolve: (r: { events: DetectionEvent[]; tFinal: number }) => void;
+    reject: (e: Error) => void;
+    clock: ReturnType<typeof setInterval>;
+    silentS: number;
+  } | null = null;
   /** The worker's step, null while it only waits for the cards. */
   private workerStep: IndexProgress | null = { phase: 'engine' };
   /** The page's reading of the cards, null before it starts or once it is
@@ -188,6 +198,7 @@ export class RecognitionClient implements RecognitionSink {
 
     this.worker.onmessage = (e: MessageEvent<FFWorkerResponse>) => {
       const msg = e.data;
+      if (this.stopWait) this.stopWait.silentS = 0;
       switch (msg.type) {
         case 'init-progress':
           this.workerStep = msg.progress;
@@ -208,7 +219,7 @@ export class RecognitionClient implements RecognitionSink {
         case 'annotations':   this.cb.onDetections?.(msg.events); break;
         case 'look':          this.cb.onLook?.(msg.look); break;
         case 'pcm-ack':       this.ackQueue.shift()?.(); break;
-        case 'stopped':       this.stopDone?.({ events: msg.events, tFinal: msg.tFinal }); this.stopDone = null; break;
+        case 'stopped':       this.endStopWait()?.resolve({ events: msg.events, tFinal: msg.tFinal }); break;
         case 'live-gap':      if (DEBUG_LIVE_AUDIO) console.log(`[live] gap comble par le worker : ${msg.seconds.toFixed(1)}s de silence`);
           this.cb.onLiveGap?.(msg.seconds); break;
         case 'tempo':         this.cb.onTempo?.(msg.reading); break;
@@ -295,7 +306,7 @@ export class RecognitionClient implements RecognitionSink {
   /** Tells the worker a manual pause just ended, so its wall-clock drift
    *  correction (#16) doesn't mistake the pause itself for lost audio. */
   notifyLiveResume(): void {
-    this.send({ type: 'live-resume' });
+    this.send({ type: 'live-resume', at: Date.now() });
   }
 
   /** Feed a PCM chunk; resolves once the worker has absorbed it (backpressure). */
@@ -307,12 +318,27 @@ export class RecognitionClient implements RecognitionSink {
     });
   }
 
-  /** End the stream: flushes the aggregator, returns closing events. */
+  /** End the stream: flushes the aggregator, returns closing events. Rejects
+   *  when the worker says nothing any more (STOP_SILENCE_S), or once disposed
+   *  of: a dead worker left the stop waiting for good (2026-12-29). */
   stop(): Promise<{ events: DetectionEvent[]; tFinal: number }> {
-    return new Promise(resolve => {
-      this.stopDone = resolve;
+    return new Promise((resolve, reject) => {
+      // Counted, not one timer: a page frozen in the background comes back
+      // with it overdue, the worker frozen all the same.
+      const clock = setInterval(() => {
+        const wait = this.stopWait;
+        if (wait && ++wait.silentS >= STOP_SILENCE_S) this.endStopWait()?.reject(new Error('Recognition worker error: no answer'));
+      }, 1000);
+      this.stopWait = { resolve, reject, clock, silentS: 0 };
       this.send({ type: 'stop' });
     });
+  }
+
+  private endStopWait() {
+    const wait = this.stopWait;
+    this.stopWait = null;
+    if (wait) clearInterval(wait.clock);
+    return wait;
   }
 
   /** Ready to be asked: the index loaded. */
@@ -337,6 +363,7 @@ export class RecognitionClient implements RecognitionSink {
   dispose(): void {
     this.worker.terminate();
     this.dropTwins('disposed');
+    this.endStopWait()?.reject(new Error('Recognition worker error: disposed'));
     if (running.delete(this)) runningChanged();
     if (this.freshAfter) void freshTheSessionIndex(this.freshAfter);
     this.freshAfter = null;

@@ -14,6 +14,7 @@ import {
 } from '../db';
 import { afterDriveCheck, confirmForgetHere, type DriveCopies } from './sessionUiShared';
 import { wouldFillStorage } from '../audioDownloads';
+import { DeviceFullError } from '../../services/networkErrors';
 import { showBatchProgress, showBlockingProgress, type BatchStep, type BatchWords } from './batchRunner';
 
 // ── What a selection's recordings can be put through (2026-12-18) ───────────
@@ -148,7 +149,13 @@ function keepHere(list: SelectedAnalysis[], facts: SelectionAudio, onDone: () =>
         full = true;
         return { status: 'skipped', reason: t('sessions.bulkAudio.space') };
       }
-      const blob = await fetchSyncedAudio(a.id, asks());
+      let blob: Blob | null;
+      try { blob = await fetchSyncedAudio(a.id, asks()); }
+      catch (e) {
+        if (!(e instanceof DeviceFullError)) throw e;
+        full = true;
+        return { status: 'skipped', reason: t('sessions.bulkAudio.space') };
+      }
       return blob ? { status: 'done' } : { status: 'skipped', reason: t('sessions.bulkAudio.gone') };
     },
   }));

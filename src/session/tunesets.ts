@@ -3,7 +3,7 @@ import { resolveCardRef } from '../services/cardRefService';
 import { isTuneset } from '../services/cardTypeService';
 import { detectionTuneId, indexTuneId } from './detections';
 import { cardTuneId } from './recognition/cardIndex';
-import { chainsOf } from './ui/timelineModel';
+import { chainsOf } from './timelineModel';
 import type { Analysis, Detection, TunesetRecord } from './model';
 
 // ── Sets heard in an analysis (2026-10-19) ───────────────────────────────────

@@ -90,7 +90,8 @@ export function cardVersionHashOf(settingId: string): string | null {
 
 /** A version's name: 53 bits of cyrb53 over its ABC, base 36 — collisions are
  *  out of reach for a few thousand versions, and the same text always gives
- *  the same id on every device. */
+ *  the same id on every device. Kept in the synced data too, as a transcribed
+ *  version's fingerprint (transcription/cardLinks.ts): never to change. */
 export function abcVersionHash(abc: string): string {
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
   for (let i = 0; i < abc.length; i++) {

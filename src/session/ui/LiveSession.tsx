@@ -2,6 +2,8 @@ import type { ComponentChild } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { describeFailure } from '../../services/networkRequest';
+import { routeSignal } from '../../store';
+import { listDraftSessions } from '../db';
 import type { AppContext } from '../../types';
 import { isTouchPrimaryDevice, isAppleTouchDevice } from '../../services/device';
 import { isNative } from '../../native/platform';
@@ -26,7 +28,7 @@ import { AnalysisFolderPicker } from './AnalysisFolderPicker';
 import { LiveBackupIndicator } from './LiveBackupIndicator';
 import { showDetectionTempo } from './LiveTempo';
 import { generatedSessionName } from '../sessionNaming';
-import { setActiveLive, lastLiveDump } from './sessionStore';
+import { setActiveLive, lastLiveDump } from '../sessionStore';
 import { fmtDateTime } from '../../services/dateFormat';
 import { runLevelMeter } from '../../components/levelMeter';
 import { PulseDot } from '../../components/pulseDot';
@@ -45,6 +47,10 @@ import { TuneEffects, playingEffect } from './tuneEffects/tuneEffects';
 //
 // live.setCallbacks({...}) is a single-registration API (each call REPLACES
 // the previous callbacks) — this component is the ONE place that calls it.
+
+/** A hole in the sound shorter than this is not worth a word. */
+const GAP_SAID_FROM_S = 2;
+const GAP_SHOWN_MS = 8000;
 
 interface LiveSessionScreenProps {
   live: LiveSessionEngine;
@@ -68,7 +74,8 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
   const [annotations, setDetections] = useState<Detection[]>(() => live.getDetections());
   const [stateZoneText, setStateZoneText] = useState('');
   const [abcTickerText, setAbcTickerText] = useState('');
-  const [bgWarningText, setBgWarningText] = useState<string | null>(null);
+  /** The seconds of sound last found missing (onLiveGap), while said. */
+  const [gapS, setGapS] = useState<number | null>(null);
   const [stopping, setStopping] = useState(false);
   const [autoPaused, setAutoPaused] = useState(() => live.autoPaused);
   const [micLost, setMicLost] = useState(() => live.micLost);
@@ -88,9 +95,29 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
       setActiveLive(null);
       ctx.navigate({ view: 'sessions', sessionId: session.id });
     } catch (err) {
+      // Read before the library is on screen: its recovery pass takes the draft.
+      const recoverable = await listDraftSessions().then(all => all.some(d => d.id === live.sessionId), () => false);
       setActiveLive(null);
-      setInitStatus(describeFailure(err, words => words), true);
+      // To the library, whose recovery pass takes over at once — and says
+      // what is wrong when it fails too (RecoveryFailureModal.tsx): nothing
+      // said here, a second dialog over that one. Unless nothing is left for
+      // it to recover.
+      const route = routeSignal.value;
+      if (route.view !== 'sessions' || route.sessionId) ctx.navigate({ view: 'sessions' });
+      if (!recoverable) alertModal(t('sessions.stopFailed.title'), t('sessions.stopFailed.message', { reason: describeFailure(err, words => words) }));
     }
+  };
+
+  /** The bin. A delete that fails leaves the draft, which the library's
+   *  recovery pass brings back: said, rather than a screen stuck. */
+  const onDelete = async () => {
+    setStopping(true);
+    try {
+      await live.cancel();
+    } catch (err) {
+      alertModal(t('sessions.cancelFailed.title'), t('sessions.cancelFailed.message', { reason: describeFailure(err, words => words) }));
+    }
+    setActiveLive(null);
   };
 
   useEffect(() => {
@@ -128,6 +155,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
       onStopRequested: () => { void onStopClick(); },
       onAutoPause: setAutoPaused,
       onMicLost: setMicLost,
+      onLiveGap: seconds => { if (seconds >= GAP_SAID_FROM_S) setGapS(seconds); },
     });
     setAutoPaused(live.autoPaused);
     setMicLost(live.micLost);
@@ -159,33 +187,25 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
     return () => { clearInterval(chronoId); stopMeter(); };
   }, [phase]);
 
-  // #17: background warning, touch-primary devices only — see the original's
-  // own doc (still true here) on why this is unfixable code-side and only a
-  // reminder past a real threshold.
+  // #17: a hole in the recording, as the recognition measured it — until
+  // 2026-12-29 a guess, any stay in the background of more than 2 s. Said for
+  // a few seconds from when the page is in view.
+  useEffect(() => {
+    if (gapS === null) return;
+    let timeoutId = 0;
+    const onVisibility = () => {
+      clearTimeout(timeoutId);
+      if (!document.hidden) timeoutId = window.setTimeout(() => setGapS(null), GAP_SHOWN_MS);
+    };
+    onVisibility();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { document.removeEventListener('visibilitychange', onVisibility); clearTimeout(timeoutId); };
+  }, [gapS]);
+
   // An iPad with a trackpad or a keyboard case reads as a mouse device, and
   // suspends a page in the background like any iPad.
   const isTouchPrimary = isTouchPrimaryDevice() || isAppleTouchDevice();
   const native = isNative();
-  useEffect(() => {
-    if (!isTouchPrimary || native) return;
-    let hiddenAtMs: number | null = null;
-    let timeoutId = 0;
-    const onVisibility = () => {
-      if (document.hidden) { hiddenAtMs = Date.now(); return; }
-      if (hiddenAtMs !== null && live.getPhase() === 'recording') {
-        const hiddenS = (Date.now() - hiddenAtMs) / 1000;
-        if (hiddenS > 2) {
-          setBgWarningText(t('sessions.bgWarning', { duration: fmtLongTime(hiddenS) }));
-          clearTimeout(timeoutId);
-          timeoutId = window.setTimeout(() => setBgWarningText(null), 8000);
-        }
-      }
-      hiddenAtMs = null;
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => { document.removeEventListener('visibilitychange', onVisibility); clearTimeout(timeoutId); };
-    // eslint-disable-next-line
-  }, [isTouchPrimary]);
 
   // ── Nothing here acts on the recording while it is being made ─────────────
   // Adjusting a bound, cutting a clip, attaching one to a card and deleting a
@@ -252,6 +272,9 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
   useAutoFollowScroll(feedAnchorRef, [showsFocus(view) ? null : annotations]);
 
   const paused = phase === 'paused';
+  /** Nothing recorded so far — given up included, while its draft is erased:
+   *  a Stop in Cancel's place took the second tap of a double one. */
+  const starting = phase === 'initializing' || !live.startedAt;
 
   const onPauseClick = () => {
     if (phase === 'recording') void live.pause();
@@ -269,7 +292,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         // No explicit "go back to the library" call needed: sessions.tsx
         // reads activeLive reactively, so clearing it alone switches the
         // screen on its own.
-        onDelete={() => { void live.cancel().then(() => setActiveLive(null)); }}
+        onDelete={() => { void onDelete(); }}
       />
       {/* Where it will be filed, decided while it records. The tree only holds
           the id, so pointing it at a recording that has not been saved yet is
@@ -302,9 +325,9 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         <div class="flex items-center gap-3 p-3 mt-3 rounded-lg border border-border bg-bg">
           {/* Not REC before anything records (the index still downloading):
               the tester read « REC 0:00 » over a recording that had not begun. */}
-          <PulseDot pulsing={!paused && phase !== 'initializing'} class={`w-2.5 h-2.5 ${paused || phase === 'initializing' ? 'bg-dim' : 'bg-danger'}`} />
-          <span class={`text-xs font-mono font-bold ${phase === 'initializing' ? 'text-dim' : 'text-danger'}`}>
-            {phase === 'initializing' ? t('sessions.starting') : paused ? t('sessions.paused') : t('sessions.rec')}
+          <PulseDot pulsing={!paused && !starting} class={`w-2.5 h-2.5 ${paused || starting ? 'bg-dim' : 'bg-danger'}`} />
+          <span class={`text-xs font-mono font-bold ${starting ? 'text-dim' : 'text-danger'}`}>
+            {starting ? t('sessions.starting') : paused ? t('sessions.paused') : t('sessions.rec')}
           </span>
           <span ref={chronoRef} class="text-sm font-mono text-primary tabular-nums">0:00</span>
           <div class="flex-1 h-1.5 rounded-full bg-elevated overflow-hidden">
@@ -322,10 +345,15 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
           </IconButton>
           {/* Stop SAVES the recording and opens its summary: the way on, not a
               destructive act — so not red. Throwing it away is the title's bin. */}
+          {starting ? (
+            // Nothing recorded yet to save: it can only be given up.
+            <button class="btn-ghost shrink-0" disabled={stopping} onClick={() => { void onDelete(); }}>{t('common.cancel')}</button>
+          ) : (
           <button class="btn-primary shrink-0 inline-flex items-center gap-1.5" disabled={stopping} onClick={() => { void onStopClick(); }}>
             <StopIcon size={12} />
             {t('sessions.stop')}
           </button>
+          )}
         </div>
         )}
         {/* iPhone: the pause gave the microphone back, for another app to use
@@ -360,8 +388,8 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
             <a href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer" class="text-accent underline">{t('sessions.foregroundAppLink')}</a>
           </p>
         )}
-        {isTouchPrimary && bgWarningText && <p class="text-xs text-warn mt-2 text-center">{bgWarningText}</p>}
       </>}
+      {gapS !== null && <p class="text-xs text-warn mt-2 text-center">{t('sessions.bgWarning', { duration: fmtLongTime(gapS) })}</p>}
 
       {/* `analysis-list`: see the summary's. */}
       <div ref={feedAnchorRef} class="analysis-list mt-3 space-y-2">

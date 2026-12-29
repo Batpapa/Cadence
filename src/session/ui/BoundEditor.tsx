@@ -7,13 +7,14 @@ import { showModal, closeModal, askUnsavedChanges, MODAL_W, type ModalAction } f
 import { boundIcon } from '../../components/playbackIcons';
 import { ResetIcon, ScoreFollowIcon, MagnetIcon, LinkIcon, PlayIcon, PauseIcon, RepeatIcon, iconElement } from '../../components/icons';
 import { IconButton } from '../../components/ui';
+import { onTop } from '../../components/onTop';
 import { hasRecognisedSetting, keyOffsetOf, type Detection } from '../model';
 import { tuneName } from './tuneNames';
 import {
   contextWindow, waveformFitsContext, loupeDecodeWindow, clampBound,
   snapMarks, passMarks, alignmentMarks, findSnap, findTwin, clampLinked, closingSnap, missingRanges,
   LOUPE_HALF_S, SNAP_TOLERANCE_S, CTX_SNAP_PX, type SnapMark, type BoundTwin,
-} from './boundEditorModel';
+} from '../boundEditorModel';
 import { suggestBounds, type BoundSuggestion } from '../boundSuggestClient';
 import { makePeakBuffer, readInto, type PeakBuffer, type WaveRead } from '../audio/localWaveform';
 import { fmtFine, fmtShort, fmtDelta, cssVar, fitCanvas, drawWave } from './waveCanvas';
@@ -169,6 +170,9 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
    *  read (a live recording's blob is assembled from its chunks and takes a
    *  moment). */
   const [audioMissing, setAudioMissing] = useState(false);
+  /** Why, when the recording is here but could not be read: not the same
+   *  thing to say as "not on this device". */
+  const [audioError, setAudioError] = useState<string | null>(null);
 
   /** The bounds the passes of the tune suggest (boundSuggest.ts), worked out
    *  in the background from the moment the recording is here — developer
@@ -190,6 +194,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
   const ctxBoxRef = useRef<HTMLDivElement>(null);
   const ctxCvRef = useRef<HTMLCanvasElement>(null);
   const loupeBoxRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const loupeCvRef = useRef<HTMLCanvasElement>(null);
   const ctxHeadRef = useRef<HTMLDivElement>(null);
   const loupeHeadRef = useRef<HTMLDivElement>(null);
@@ -238,10 +243,11 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
     start: findTwin(anns, ann.id, origin.start, 'end', duration),
     end: findTwin(anns, ann.id, origin.end, 'start', duration),
   }).current;
-  const [linked, setLinked] = useState({
+  const openingLinks = () => ({
     start: linkByDefault && !!opening.start,
     end: linkByDefault && !!opening.end,
   });
+  const [linked, setLinked] = useState(openingLinks);
   /** A join made here and then linked by the user. Kept, because once it
    *  travels with our bound the neighbour's stored number no longer matches
    *  the draft, and looking it up again would lose it mid-move. */
@@ -340,7 +346,12 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
   // request): pulling a bound back has to uncover what lies BEFORE it, rather
   // than run into a wall, so the thirty seconds of margin travel with the
   // bounds and a bound may reach anywhere in the recording.
-  const win = contextWindow(draft.start, draft.end, duration);
+  //
+  // Held for the time a handle is dragged, and centred again on release: the
+  // finger is read through the window it was put down on, so a strip redrawn
+  // at another scale under it left the handle behind (2026-12-29).
+  const [heldWin, setHeldWin] = useState<[number, number] | null>(null);
+  const win = heldWin ?? contextWindow(draft.start, draft.end, duration);
   /** The same window, reachable from the frame loop below.
    *
    *  That loop is registered once and runs until the editor closes, so it
@@ -403,6 +414,11 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
           .then(s => { if (!cancelled) setSuggestion(s); })
           .catch(() => { if (!cancelled) setSuggestion(null); });
       }
+    }, (err: unknown) => {
+      if (cancelled) return;
+      setAudioError(err instanceof Error ? err.message : String(err));
+      setAudioMissing(true);
+      setSuggestion(null);
     });
     return () => {
       cancelled = true;
@@ -425,6 +441,13 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
   });
 
   // ── Listening ──────────────────────────────────────────────────────────────
+  /** Round again, past the loop's end. */
+  const keepInLoop = (a: HTMLAudioElement) => {
+    if (!loopRef.current) return;
+    const lo = activeRef.current - PRE_ROLL_S, hi = activeRef.current + POST_ROLL_S;
+    if (a.currentTime >= hi || a.currentTime < lo - .5) a.currentTime = Math.max(0, lo);
+  };
+
   // A rAF poll rather than the element's own 'timeupdate': that fires about
   // four times a second, which is fine for a head crossing a whole session in
   // the summary's strip and far too coarse here — the magnifier shows eight
@@ -435,10 +458,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
     const step = () => {
       const a = audioRef.current;
       if (a && !a.paused) {
-        if (loopRef.current) {
-          const lo = activeRef.current - PRE_ROLL_S, hi = activeRef.current + POST_ROLL_S;
-          if (a.currentTime >= hi || a.currentTime < lo - .5) a.currentTime = Math.max(0, lo);
-        }
+        keepInLoop(a);
         headRef.current = a.currentTime;
         paintHeads();
       }
@@ -710,12 +730,18 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
       const el = document.activeElement as HTMLElement | null;
       const tag = el?.tagName.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || el?.isContentEditable) return;
+      if (e.altKey || e.metaKey || e.ctrlKey) return;
+      // The top layer's keys only (onTop.ts): not under the question this
+      // dialog asks, where they moved the draft it was asking about.
+      const root = rootRef.current;
+      if (!root || !onTop(root, [loupeBoxRef.current, root])) return;
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
         moveTo(activeRef.current + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? NUDGE_COARSE_S : NUDGE_S), { snap: false });
         rearmListening();
       } else if (e.code === 'Space' && tag !== 'button') {
         e.preventDefault();
+        if (e.repeat) return;
         const a = audioRef.current;
         if (!a || !audioUrl) return;
         if (a.paused) playAtBound(); else { a.pause(); setPlaying(false); }
@@ -739,6 +765,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
     e.stopPropagation();
     setBound(which);
     setGesturing(true);
+    setHeldWin(win);
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
     // The magnet's reach in pixels, not seconds: a few seconds here, where the
@@ -755,6 +782,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
       setGesturing(false);
+      setHeldWin(null);
       rearmListening();
     };
     el.addEventListener('pointermove', move);
@@ -820,7 +848,23 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
 
   // ── Render ─────────────────────────────────────────────────────────────────
   // Again on every render: the draft's closures are this render's.
-  if (resetRef) resetRef.current = () => { setDraft({ ...origin }); rearmListening(); };
+  if (resetRef) resetRef.current = () => {
+    // The links with the bounds, or a neighbour linked meanwhile would still
+    // follow. Its twins are the opening's own, spelled out: setDraft's are
+    // this render's.
+    const links = openingLinks();
+    setLinked(links);
+    setAdopted({ start: null, end: null });
+    setDraftState({ ...origin });
+    onDraft({
+      ...origin,
+      twins: [
+        ...(links.start ? [{ id: opening.start!.id, edge: opening.start!.edge, t: origin.start }] : []),
+        ...(links.end ? [{ id: opening.end!.id, edge: opening.end!.edge, t: origin.end }] : []),
+      ],
+    });
+    rearmListening();
+  };
   const dStart = draft.start - origin.start;
   const dEnd = draft.end - origin.end;
   const noWave = !waveformFitsContext(win);
@@ -885,7 +929,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
   );
 
   return (
-    <div class="space-y-4">
+    <div ref={rootRef} class="space-y-4">
       {identitySlot ? identitySlot(draft) : (
         <div>
           <p class="text-sm font-semibold text-primary truncate">{tuneName(ann).text}</p>
@@ -992,7 +1036,7 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
           )}
           {audioMissing && !noWave && (
             <span class="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-2xs text-dim px-3 pointer-events-none">
-              {t('sessions.bounds.noAudio')}
+              {audioError ? t('sessions.audioReadFailed', { error: audioError }) : t('sessions.bounds.noAudio')}
             </span>
           )}
           {(['start', 'end'] as const).map(which => (
@@ -1115,7 +1159,21 @@ export function BoundEditor({ ann, anns, duration, getAudio, onDraft, identitySl
       {/* Reset stood on its own line here until 2026-11-01: it is in the
           modal's footer now, beside Cancel and Save (resetRef). */}
 
-      <audio ref={audioRef} class="hidden" src={audioUrl ?? undefined} onPause={() => setPlaying(false)} />
+      {/* `onTimeUpdate`, for a page hidden or a phone locked: no animation
+          frame runs there while the recording plays on, out of its loop and
+          through hours of what follows. */}
+      <audio
+        ref={audioRef}
+        class="hidden"
+        src={audioUrl ?? undefined}
+        onPause={() => setPlaying(false)}
+        onTimeUpdate={e => { if (!e.currentTarget.paused) keepInLoop(e.currentTarget); }}
+        // A bound less than POST_ROLL_S from the end of the recording: the
+        // sound runs out before the frame loop sees the loop's end, and the
+        // element stops by itself. Not when it is shorter still, and ends before
+        // the loop begins: it would end again at once, for ever.
+        onEnded={e => { if (loopRef.current && !(activeRef.current - PRE_ROLL_S >= e.currentTarget.duration)) playAtBound(); }}
+      />
     </div>
   );
 }

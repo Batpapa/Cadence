@@ -1,8 +1,6 @@
 // ── The widget's own glyphs ───────────────────────────────────────────────────
 // The gear, the tuning fork and the Cadence mark are the app's
-// (components/icons.tsx). The export arrow is the analyser's export trigger
-// (sessionUiShared.tsx's SHARE_ICON_TRIGGER), redrawn here as a component:
-// that file reaches for the user's cards, and this page cannot load it.
+// (components/icons.tsx). The export arrow is the analyser's, redrawn here.
 
 export { GearIcon, CadenceLogo } from '../components/icons';
 

@@ -1,7 +1,7 @@
 import { patchWebmDuration } from './webmDuration';
 import { repairLiveRecording } from './webmGapRepair';
-import { appendChunk, collectChunkCopies, collectChunks } from '../db';
-import { reportSaveFailure } from '../../services/saveHealth';
+import { recordChunk, retryHeldChunks, collectChunkCopies, collectChunks } from '../db';
+import { reportSaveFailure, reportSaveRecovered } from '../../services/saveHealth';
 import { RECORDER_TIMESLICE_MS } from '../sessionConfig';
 
 /** How file() goes: the step it moves to (the holes found and repaired, or
@@ -54,6 +54,12 @@ export function recorderBitrate(mime: string, channels: 1 | 2 = 1): number {
 /** How long stop() waits for the recorder to say it has stopped. */
 const STOP_TIMEOUT_MS = 5000;
 
+/** Timeslices without a chunk, the recording running, after which the
+ *  recorder is taken for dead (20 s). Counted in timer turns, not on the
+ *  clock: a page the system froze wakes to one late turn, with its chunks
+ *  still to come. */
+const SILENT_TURNS = 4;
+
 export class SessionFileRecorder {
   private recorder: MediaRecorder;
   private recordingId: string;
@@ -74,18 +80,58 @@ export class SessionFileRecorder {
     this.recorder.ondataavailable = (e: BlobEvent) => {
       console.debug(`[rec] chunk ${this.seq}: ${e.data.size} bytes`);
       if (e.data.size === 0) return;
-      // Keep recording whatever happens, but never again in silence: a chunk
-      // that cannot be written is a hole in the recording, and the user is
-      // told while there is still something to do about it (2026-10-01).
-      const p = appendChunk(this.recordingId, this.seq++, e.data)
-        .catch((err: unknown) => { reportSaveFailure('recording', err); });
-      this.pendingWrites.push(p);
+      this.silentTurns = 0;
+      if (this.silenceSaid) { this.silenceSaid = false; reportSaveRecovered('recorder'); }
+      this.pendingWrites.push(this.write(this.seq++, e.data));
     };
+    this.recorder.onerror = e => this.fellSilent((e as { error?: unknown }).error);
+    // Replaced by stop()'s own: until then, nobody asked it to stop.
+    this.recorder.onstop = () => this.fellSilent();
+  }
+
+  private silentTurns = 0;
+  private silenceSaid = false;
+  private watch: ReturnType<typeof setInterval> | undefined;
+
+  /** Said, not started again: a second MediaRecorder makes a second file, with
+   *  a header of its own, and the two put end to end are not one that plays. */
+  private fellSilent(err: unknown = new DOMException('The recorder stopped', 'InvalidStateError')): void {
+    if (this.silenceSaid) return;
+    this.silenceSaid = true;
+    reportSaveFailure('recorder', err);
+  }
+
+  /** Keep recording whatever happens, but never again in silence: a chunk that
+   *  cannot be written is held in memory (db.ts, recordChunk) and tried again
+   *  once another goes through, and the user is told while there is still
+   *  something to do about it (2026-10-01). */
+  private async write(seq: number, chunk: Blob): Promise<void> {
+    try {
+      await recordChunk(this.recordingId, seq, chunk);
+    } catch (err) {
+      this.refused = true;
+      reportSaveFailure('recording', err);
+      return;
+    }
+    if (this.refused) await this.catchUp();
+  }
+
+  /** A chunk was refused, and those refused are not all written yet. */
+  private refused = false;
+
+  private async catchUp(): Promise<void> {
+    if (!await retryHeldChunks(this.recordingId)) return;
+    this.refused = false;
+    reportSaveRecovered('recording');
   }
 
   start(): void {
     this.startedAt = Date.now();
     this.recorder.start(RECORDER_TIMESLICE_MS);
+    this.watch = setInterval(() => {
+      if (this.recorder.state !== 'recording') this.silentTurns = 0;
+      else if (++this.silentTurns >= SILENT_TURNS) this.fellSilent();
+    }, RECORDER_TIMESLICE_MS);
     document.addEventListener('visibilitychange', this.flushWhenHidden);
   }
 
@@ -125,6 +171,9 @@ export class SessionFileRecorder {
     if (this.recorder.state === 'paused') this.pausedMs += Date.now() - this.pausedAt;
 
     document.removeEventListener('visibilitychange', this.flushWhenHidden);
+    clearInterval(this.watch);
+    this.recorder.onerror = null;
+    this.recorder.onstop = null;
     // A recorder already inactive — it stopped on its own, on an error — has
     // fired its `stop` already, and waiting for it hung the session in
     // "stopping" for good. And one that never answers is given a limit: the
@@ -136,6 +185,7 @@ export class SessionFileRecorder {
     if (this.recorder.state !== 'inactive') this.recorder.stop();
     await stopped;
     await Promise.all(this.pendingWrites);
+    if (this.refused) await this.catchUp();
 
     this.ended = {
       durationMs: Date.now() - this.startedAt - this.pausedMs,

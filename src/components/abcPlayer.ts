@@ -1,7 +1,9 @@
 import { parseAbcBlock, meterCanSwing, NO_SWING } from '../services/abcService';
 import { swingAudioParams } from '../services/jigSwing';
+import { changesSignature, clickSections, noteSignatures, sectionsOf, swingSections, type ClickNote } from '../services/meterSections';
 import { abcjsVolumeMultiplier } from '../services/playbackVolume';
 import { outputLag } from '../services/audioOutputLag';
+import { keepInstrument, METRONOME_PITCHES } from '../services/soundSamples';
 import {
   playPlan, resumeInside, passOf, eventAt, isNote, touches, type PlayableSource, type TimingEvent,
 } from '../services/abcTextPlayback';
@@ -55,13 +57,14 @@ function beatsPerBar(meter: string): number {
 /** A `%%MIDI drum` pattern: one stroke per beat, the first one accented.
  *
  *  The spec is a run of `d`/`z` followed by one MIDI note per stroke and then
- *  one velocity per stroke. 76 and 77 are the two woodblocks — the pair every
- *  metronome sound in General MIDI is built from — and the first is louder so
- *  the bar has a shape to follow rather than a flat tick. */
+ *  one velocity per stroke. The two woodblocks are the pair every metronome
+ *  sound in General MIDI is built from, and the first is louder so the bar has
+ *  a shape to follow rather than a flat tick. */
 function drumPattern(beats: number): string {
   const n = Math.max(1, Math.min(12, beats));
   const strokes = 'd'.repeat(n);
-  const notes = ['76', ...Array(n - 1).fill('77')].join(' ');
+  const [accent, plain] = METRONOME_PITCHES;
+  const notes = [accent, ...Array(n - 1).fill(plain)].join(' ');
   const volumes = ['95', ...Array(n - 1).fill('60')].join(' ');
   return `${strokes} ${notes} ${volumes}`;
 }
@@ -107,6 +110,9 @@ export interface AbcPlayerHost {
   /** Just before the sound is prepared — inside the tap that asked, which
    *  is when a browser lets audio start. */
   beforeBuild?: () => void;
+  /** A play asked for that could not start — already stopped. Not a sound
+   *  made ahead: nobody asked for that one. */
+  onError?: (err: unknown) => void;
 }
 
 export interface AbcPlayer {
@@ -284,26 +290,42 @@ export function createAbcPlayer(abcjs: typeof import('abcjs'), host: AbcPlayerHo
     // engraving has none, so the sound is moved here, by the same amount.
     if (s.transpose !== 0) audioParams.midiTranspose = s.transpose;
     const meter = parseAbcBlock(ps.source).meter;
-    if (s.metronome) { audioParams.drum = drumPattern(beatsPerBar(meter)); audioParams.drumBars = 1; }
-    // abcjs's `swing` in a reel, our own note-map pass in a jig — see
-    // swingAudioParams. Both read the metre and the pickup from abcjs's
-    // own parse, the one the notes are timed from.
-    if (s.swing !== NO_SWING && meterCanSwing(meter)) {
-      Object.assign(audioParams, swingAudioParams(s.swing, visualObj.getMeterFraction(), visualObj.getPickupLength()));
+    const beats = beatsPerBar(meter);
+    if (s.metronome) { audioParams.drum = drumPattern(beats); audioParams.drumBars = 1; }
+    const fraction = visualObj.getMeterFraction();
+    const signatures = noteSignatures(visualObj);
+    if (changesSignature(signatures)) {
+      // A set of jigs and reels: each stretch its own swing and its own click.
+      // Called once the timer below has its events (`prime`).
+      audioParams.sequenceCallback = (tracks: ClickNote[][]) => {
+        const perMs = fraction.num / fraction.den / millisecondsPerMeasure;
+        const sections = sectionsOf(signatures, r.timings, perMs, visualObj.getPickupLength());
+        const click = s.metronome ? tracks.find(tr => tr[0]?.instrument === 'percussion') : undefined;
+        swingSections(tracks.filter(tr => tr !== click), s.swing, sections);
+        if (click) clickSections(click, beats, sections, m => beatsPerBar(`${m.num}/${m.den}`));
+      };
+    } else if (s.swing !== NO_SWING && meterCanSwing(meter)) {
+      // abcjs's `swing` in a reel, our own note-map pass in a jig — see
+      // swingAudioParams. Both read the metre and the pickup from abcjs's
+      // own parse, the one the notes are timed from.
+      Object.assign(audioParams, swingAudioParams(s.swing, fraction, visualObj.getPickupLength()));
     }
-    // As SynthController.go() does it, at the chosen speed.
-    const millisecondsPerMeasure = visualObj.millisecondsPerMeasure() * 100 / s.tempoPercent;
-    const qpm = Math.round(visualObj.getBeatsPerMeasure() / millisecondsPerMeasure * 60000);
+    // As SynthController.go() does it, at the chosen speed — but the sound
+    // made at the ROUNDED tempo too, the only one abcjs's timer takes: at 85 %
+    // the cursor was 1,3 s off at the end of three reels played three times.
+    const beatsPerMeasure = visualObj.getBeatsPerMeasure();
+    const qpm = Math.max(1, Math.round(beatsPerMeasure / (visualObj.millisecondsPerMeasure() * 100 / s.tempoPercent) * 60000));
+    const millisecondsPerMeasure = beatsPerMeasure / qpm * 60000;
     const synth = new abcjs.synth.CreateSynth();
-    await synth.init({ visualObj, options: audioParams, millisecondsPerMeasure });
-    await synth.prime();
     const r: Run = { id: -1, key, synth, timer: null, ps, timings: [], playedTo: -1, last: null };
+    await synth.init({ visualObj, options: audioParams, millisecondsPerMeasure });
     r.timer = new abcjs.TimingCallbacks(visualObj, {
       qpm,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       eventCallback: (ev: any) => onEvent(r, ev),
     });
     r.timings = r.timer.noteTimings as TimingEvent[];
+    await synth.prime();
     return r;
   };
 
@@ -405,10 +427,12 @@ export function createAbcPlayer(abcjs: typeof import('abcjs'), host: AbcPlayerHo
         setState('playing');
         r.synth.start();
         r.timer.start(seekTo, 'seconds');
+        void keepInstrument(abcjs, s.program);
       } catch (err) {
         if (id !== runId) return;
         console.warn('[abc] could not play the tune', err);
         stop();
+        host.onError?.(err);
       }
     })();
   };

@@ -1,17 +1,10 @@
 import { useEffect, useRef, useLayoutEffect } from 'preact/hooks';
 import { navigate } from '../store';
-import { timeAgo, pct } from '../utils';
+import { timeAgo, pct, formatDays } from '../utils';
 import { decksContainingCard } from '../services/deckService';
-import { replayFSRS, fsrsRetrievability, retentionWindowDays } from '../services/knowledgeService';
+import { replayFSRS, availabilityOfState, retentionWindowDays } from '../services/knowledgeService';
 import { t } from '../services/i18nService';
 import type { AppState, Card } from '../types';
-
-function formatDays(d: number): string {
-  if (d >= 365) return t('common.durationYears',  { n: (d / 365).toFixed(1) });
-  if (d >= 30)  return t('common.durationMonths', { n: Math.round(d / 30) });
-  if (d >= 1)   return t('common.durationDays',   { n: Math.round(d) });
-  return t('common.durationLessThanDay');
-}
 
 // ── Card map SVG builder (vanilla, unchanged) ─────────────────────────────────
 
@@ -99,9 +92,8 @@ export function CardMap({ user, cards }: { user: AppState; cards: Card[] }) {
     const fsrs = replayFSRS(work.history);
     if (!fsrs) continue;
     const ease      = (10 - fsrs.difficulty) / 9;
-    const elapsed   = (Date.now() - fsrs.lastTs) / 86400000;
     const lambda    = user.forgettingRate ?? 1;
-    const k         = fsrsRetrievability(elapsed, fsrs.stability, lambda);
+    const k         = availabilityOfState(user, fsrs);
     const retWindow = retentionWindowDays(fsrs.stability, user.availabilityThreshold, lambda);
     const deckIds   = decksContainingCard(card.id, user);
     allPoints.push({ id: card.id, name: card.name, s: retWindow, ease, k, imp: card.defaultImportance, deckIds });
@@ -123,15 +115,19 @@ export function CardMap({ user, cards }: { user: AppState; cards: Card[] }) {
     const deckNames = pt.deckIds.map(id => user.decks[id]?.name).filter(Boolean).join(', ');
     const lastWork  = user.cardWorks[`${user.currentProfileId}:${pt.id}`];
     const lastTs    = lastWork?.history.at(-1)?.ts;
+    // The names as text, below: a card's and its decks' may come from someone
+    // else's package, and would be markup here (2026-12-28).
     tip.innerHTML = `
-      <div style="font-size:12px;font-weight:600;color:var(--color-primary);margin-bottom:4px;line-height:1.3">${pt.name}</div>
-      <div style="font-size:11px;color:var(--color-dim);margin-bottom:8px">${deckNames ? deckNames + ' · ' : ''}${lastTs ? timeAgo(lastTs) : t('card.neverReviewed')}</div>
+      <div style="font-size:12px;font-weight:600;color:var(--color-primary);margin-bottom:4px;line-height:1.3"></div>
+      <div style="font-size:11px;color:var(--color-dim);margin-bottom:8px"></div>
       <div style="display:flex;flex-direction:column;gap:3px">
         <div style="display:flex;justify-content:space-between;gap:8px"><span style="font-size:11px;color:var(--color-dim);text-transform:uppercase;letter-spacing:0.08em">${t('deck.section.availability')}</span><span style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:${rColor(pt.k)};font-weight:500">${pct(pt.k)}</span></div>
         <div style="display:flex;justify-content:space-between;gap:8px"><span style="font-size:11px;color:var(--color-dim);text-transform:uppercase;letter-spacing:0.08em">${t('deck.section.stability')}</span><span style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:var(--color-primary);font-weight:500">${formatDays(pt.s)}</span></div>
         <div style="display:flex;justify-content:space-between;gap:8px"><span style="font-size:11px;color:var(--color-dim);text-transform:uppercase;letter-spacing:0.08em">${t('deck.section.ease')}</span><span style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:${eColor(pt.ease)};font-weight:500">${pct(pt.ease)}</span></div>
         <div style="display:flex;justify-content:space-between;gap:8px"><span style="font-size:11px;color:var(--color-dim);text-transform:uppercase;letter-spacing:0.08em">${t('card.section.importance')}</span><span style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:var(--color-primary);font-weight:500">×${pt.imp}</span></div>
       </div>`;
+    tip.children[0]!.textContent = pt.name;
+    tip.children[1]!.textContent = `${deckNames ? deckNames + ' · ' : ''}${lastTs ? timeAgo(lastTs) : t('card.neverReviewed')}`;
   };
   const hideTooltip = () => { const tip = tooltipRef.current; if (tip) tip.style.display = 'none'; };
 

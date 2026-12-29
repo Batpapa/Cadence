@@ -103,3 +103,42 @@ describe('the recognitions running', () => {
     off();
   });
 });
+
+// ── A worker that answers no more (2026-12-29) ──
+// Its stop used to be waited for without end, a live's closing window with it.
+describe('the stop of a recognition', () => {
+  const speak = (data: unknown) => (FakeWorker.last!.onmessage as (e: { data: unknown }) => void)({ data });
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('waits for a slow worker as long as it speaks', async () => {
+    const { RecognitionClient } = await import('./recognitionClient');
+    const client = new RecognitionClient(48000, {}, {});
+    const stopped = client.stop();
+    for (let i = 0; i < 5; i++) {
+      vi.advanceTimersByTime(25_000);
+      speak({ type: 'pcm-ack' });
+    }
+    speak({ type: 'stopped', events: [], tFinal: 12 });
+    expect(await stopped).toEqual({ events: [], tFinal: 12 });
+    client.dispose();
+  });
+
+  it('fails once a dead worker has said nothing for a while', async () => {
+    const { RecognitionClient } = await import('./recognitionClient');
+    const client = new RecognitionClient(48000, {}, {});
+    const stopped = client.stop();
+    const failed = expect(stopped).rejects.toThrow('no answer');
+    vi.advanceTimersByTime(31_000);
+    await failed;
+    client.dispose();
+  });
+
+  it('fails at once when it is disposed of', async () => {
+    const { RecognitionClient } = await import('./recognitionClient');
+    const client = new RecognitionClient(48000, {}, {});
+    const failed = expect(client.stop()).rejects.toThrow('disposed');
+    client.dispose();
+    await failed;
+  });
+});

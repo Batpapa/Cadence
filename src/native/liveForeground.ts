@@ -94,6 +94,8 @@ export async function startLiveForeground(getSnapshot: () => LiveSnapshot, handl
     // user's call; record anyway.
     const perm = await LiveNotification.checkPermissions();
     if (perm.display === 'prompt' || perm.display === 'prompt-with-rationale') await LiveNotification.requestPermissions();
+    // Ended meanwhile (a take closed at once): nothing to listen to any more.
+    if (snapshot !== getSnapshot) return;
     await actionListener?.remove();
     actionListener = await LiveNotification.addListener('action', ({ action }: { action: LiveNotificationAction }) => {
       if (action === 'pause') handlers.onPause();
@@ -118,8 +120,10 @@ export async function refreshLiveForeground(): Promise<void> {
     // repost — except across a pause, where the clock must be re-anchored.
     const key = `${state.title}|${state.text}|${state.paused}`;
     if (key === shown) return;
-    shown = key;
     const { LiveNotification } = await notification();
+    // Ended while this was read: shown now, it would start the service again.
+    if (!snapshot) return;
+    shown = key;
     await LiveNotification.show(state);
   } catch (err) {
     console.warn('[native] notification not updated', err);

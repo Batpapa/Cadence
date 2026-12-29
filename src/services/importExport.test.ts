@@ -333,6 +333,53 @@ describe('a package of decks and folders', () => {
     expect(s.rootDeckIds).toEqual([]);
   });
 
+  describe('cards whose ids were written by hand', () => {
+    const read = (data: unknown, here?: Record<string, Card>) => readCardPackage(new File([JSON.stringify(data)], 'x.cdd'), here);
+    const empty = () => ({ cards: {}, decks: {}, folders: {}, rootDeckIds: [], rootFolderIds: [] }) as unknown as AppState;
+
+    it('keeps the cards of a deck that numbers them', async () => {
+      const s = empty();
+      placeDeckPackage(s, await read({
+        cards: [{ id: 1, name: 'Hello' }, { id: 2, name: 'Goodbye' }, { id: 3, name: 'Both', type: 'tuneset', tunes: [{ id: 1, title: 'Hello' }, { id: 9, title: 'Away' }] }],
+        dependencies: [{ id: 9, name: 'Away' }],
+        decks: [{ id: 'd', name: 'D', entries: [{ cardId: 1 }, { cardId: 2 }] }],
+      }));
+      expect(s.decks[s.rootDeckIds[0]!]!.entries.map(e => s.cards[e.cardId]?.name)).toEqual(['Hello', 'Goodbye']);
+      expect(Object.values(s.cards).find(x => x.name === 'Both')!.tunes!.map(r => r.id)).toEqual(['1', '9']);
+    });
+
+    it('does not take another file\'s « 1 » for the one here', async () => {
+      const s = empty();
+      placeDeckPackage(s, await read({ cards: [{ id: '1', name: 'Hello' }] }, s.cards));
+      const parts = await read({
+        cards: [{ id: '1', name: 'Goodbye' }], dependencies: [{ id: '5', name: 'Mention', content: { attachments: [{ type: 'card', id: '1', title: 'Goodbye' }] } }],
+        decks: [{ id: 'd', name: 'D', entries: [{ cardId: '1' }] }],
+      }, s.cards);
+      placeDeckPackage(s, parts);
+      expect(Object.values(s.cards).map(x => x.name).sort()).toEqual(['Goodbye', 'Hello']);
+      expect(s.cards[s.decks[s.rootDeckIds[0]!]!.entries[0]!.cardId]!.name).toBe('Goodbye');
+      expect(parts.dependencies[0]!.content.attachments[0]).toMatchObject({ id: parts.cards[0]!.id });
+    });
+
+    it('finds them again when the same file comes back, by their name or their source', async () => {
+      const here = { 1: c('1', 'Hello'), 2: c('2', 'Renamed', { externalId: 'thesession:7' }) };
+      const parts = await read({ cards: [{ id: '1', name: 'Hello' }, { id: '2', name: 'Banshee', externalId: 'thesession:7' }] }, here);
+      expect(parts.cards.map(x => x.id)).toEqual(['1', '2']);
+      // Cadence's own ids are never in doubt, whatever the card is called now.
+      const own = '00000000-0000-4000-8000-000000000001';
+      expect((await read({ cards: [{ id: own, name: 'Old name' }] }, { [own]: c(own, 'New name') })).cards[0]!.id).toBe(own);
+    });
+
+    it('reads a tag written as a number, and drops what is not an attachment', async () => {
+      for (const schemaVersion of [undefined, 9, 13]) {
+        const [card] = (await read({ schemaVersion, cards: [{ name: 'X', externalId: 'thesession:1', tags: [2024, 'reel', null, {}], content: { attachments: ['x', 3, null] } }] })).cards;
+        expect(card!.tags).toContain('2024');
+        expect(card!.tags.every(x => typeof x === 'string')).toBe(true);
+        expect(card!.content.attachments).toEqual([]);
+      }
+    });
+  });
+
   // Ids as Cadence writes them: kept on import, so a deck or folder already
   // here is found (2026-12-18, the user: as a card is).
   const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -498,7 +545,7 @@ describe('a package of decks and folders', () => {
     expect(packageKindOf(folder)).toBe('folder');
     const pkg = await cardPackageBlob(folder.cards, never, undefined, folder);
     // Read under any of the three names; the kind is the content's.
-    for (const name of ['f.cdf', 'f.cdd', 'f.cdc']) expect(packageKindOf(await readCardPackage(new File([pkg!], name)))).toBe('folder');
+    for (const name of ['f.cdf', 'f.cdd', 'f.cdc', 'F.CDF', 'F.CDD', 'F.CDC']) expect(packageKindOf(await readCardPackage(new File([pkg!], name)))).toBe('folder');
     await expect(readCardPackage(new File([pkg!], 'f.zip'))).rejects.toThrow();
     expect(packageExtensions(['deck', 'folder'])).toBe('.cdd,.cdf');
   });

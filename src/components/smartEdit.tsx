@@ -6,6 +6,7 @@ import { ExplainButton, ExplainText } from './ui';
 import { askIncompleteExport } from './incompleteExportModal';
 import { CheckIcon, ClipboardIcon, CopyIcon, FileIcon, ImportTrayIcon, SaveIcon, UploadIcon, WandIcon, WarningTriangleIcon } from './icons';
 import { t } from '../services/i18nService';
+import { holdUpdateDuring } from '../services/updateRequired';
 import { toDateStr } from '../utils';
 import { copyText, copyTextWhenReady, downloadTextFile } from '../services/fileTransfer';
 import { inlineExternalAttachments, mutateWithRule } from '../services/attachmentStore';
@@ -145,7 +146,7 @@ function SmartEdit({ onClose }: { onClose: () => void }) {
     receive(text);
   };
 
-  const verify = async (text: string) => {
+  const verify = (text: string) => holdUpdateDuring(async () => {
     setBusy('verify');
     setOutcome(null);
     setStale(false);
@@ -165,13 +166,13 @@ function SmartEdit({ onClose }: { onClose: () => void }) {
       setProgress('');
       setBusy(null);
     }
-  };
+  });
 
   const backup = async () => {
     if (await exportBackup(appState.value, askIncompleteExport)) setBackupLaunched(true);
   };
 
-  const apply = async (v: Verified) => {
+  const apply = (v: Verified) => holdUpdateDuring(async () => {
     setBusy('apply');
     try {
       if (appState.value !== v.base) {
@@ -183,7 +184,7 @@ function SmartEdit({ onClose }: { onClose: () => void }) {
     } finally {
       setBusy(null);
     }
-  };
+  });
 
   const verified = outcome && 'summary' in outcome ? outcome : null;
   const errors = outcome && 'errors' in outcome ? outcome.errors : null;

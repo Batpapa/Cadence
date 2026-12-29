@@ -80,6 +80,8 @@ export function sourceIndex(ps: PlayableSource, index: number): number {
 export interface TimingEvent {
   type: string;
   milliseconds: number;
+  /** The first note of a bar. */
+  measureStart?: boolean;
   startCharArray?: number[];
   endCharArray?: number[];
 }

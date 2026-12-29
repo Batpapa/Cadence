@@ -18,7 +18,7 @@
  *  gone first: it finds the data file by its NAME anywhere in the Drive, so
  *  with two identities it could bind to someone else's (and « Garder local »
  *  would then overwrite it). The version that lifts it must come after one
- *  that makes a minimum version compulsory (driveService's DRIVE_FORMAT). */
+ *  that makes a minimum version compulsory (DRIVE_FORMAT, driveFormat.ts). */
 export const ONE_IDENTITY_PER_ACCOUNT = true;
 
 /** An id as Cadence draws them (`crypto.randomUUID()`), or close enough: it

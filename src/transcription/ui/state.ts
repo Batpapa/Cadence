@@ -9,7 +9,7 @@ import { putPendingTake, getPendingTake, deletePendingTake } from '../audioDb';
 // ── A transcription being set up ─────────────────────────────────────────────
 // Between the recording chosen (or just made) and the transcription stored:
 // the passage, the settings, the name. In a signal, as the analyser's import
-// screen is (session/ui/sessionStore.ts): a recording is not something a route
+// screen is (session/sessionStore.ts): a recording is not something a route
 // can carry. Nothing of it is stored until the transcription is done.
 
 export interface SetupSource {
@@ -55,6 +55,9 @@ export interface SetupStart {
   fromCardId?: string;
   /** See SetupSource.excerpt. */
   excerpt?: boolean;
+  /** How long the recording lasts, in seconds, for whoever made it: used when
+   *  the browser cannot tell. */
+  duration?: number;
 }
 
 export const setup = signal<Setup | null>(null);
@@ -79,7 +82,10 @@ export function baseName(name: string): string {
  *  said of it yet, unless `start` says where to begin. Says so and stops when
  *  it cannot be read here. Whether the setup is on. */
 export async function startSetup(audio: Blob, label: string, source: TranscriptionSource, folder: string | null = null, start: SetupStart = {}): Promise<boolean> {
-  const duration = await probeAudioDuration(audio);
+  // A take the browser gives no length for (Safari on iOS may answer nothing;
+  // a WebM whose header could not be written) was refused here, and lost: it
+  // is in memory only until it is kept below (2026-12-29).
+  const duration = await probeAudioDuration(audio) || start.duration;
   if (!duration || !(duration > 0)) {
     alertModal(t('transcribe.title'), t('transcription.unreadable'));
     return false;

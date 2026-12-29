@@ -53,7 +53,11 @@ class PcmForwarder extends AudioWorkletProcessor {
       i += n;
       if (this.fill === this.chunkSize) {
         const copy = this.buf.slice(0);
-        this.out.postMessage(copy.buffer, [copy.buffer]);
+        // When it was captured, for the worker to tell sound that was lost
+        // from sound that waited (ffWorker.ts, padToWallClock). The wall
+        // clock, not currentFrame: the context's own counter does not move
+        // over the blocks the browser skips.
+        this.out.postMessage({ buffer: copy.buffer, at: Date.now() }, [copy.buffer]);
         this.fill = 0;
         this.posts++;
       }

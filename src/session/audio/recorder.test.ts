@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 
 // The recorder's stop leaves the chunks where they are (2026-11-15): until the
 // caller has written the file it makes, they are the only copy of the
@@ -17,12 +17,17 @@ const { store, cleared, repair, patched } = vi.hoisted(() => ({
 }));
 
 vi.mock('../db', () => ({
-  appendChunk: async (recordingId: string, seq: number, blob: Blob) => { store.push({ recordingId, seq, blob }); },
+  recordChunk: async (recordingId: string, seq: number, blob: Blob) => { store.push({ recordingId, seq, blob }); },
+  retryHeldChunks: async () => true,
   collectChunkCopies: async (recordingId: string) => store.filter(c => c.recordingId === recordingId).map(c => c.blob),
   collectChunks: async (recordingId: string) => store.filter(c => c.recordingId === recordingId).map(c => c.blob),
   clearChunks: async () => { cleared.count++; },
 }));
-vi.mock('../../services/saveHealth', () => ({ reportSaveFailure: () => {} }));
+const said = vi.hoisted(() => [] as string[]);
+vi.mock('../../services/saveHealth', () => ({
+  reportSaveFailure: (kind: string) => { said.push(kind); },
+  reportSaveRecovered: (kind: string) => { said.push(kind + ' again'); },
+}));
 vi.mock('./webmGapRepair', () => ({
   repairLiveRecording: async (whole: Blob, durationMs: number) => {
     repair.calls.push({ size: whole.size, durationMs });
@@ -41,6 +46,9 @@ class FakeMediaRecorder {
   readonly mimeType = FakeMediaRecorder.supported;
   ondataavailable: ((e: { data: Blob }) => void) | null = null;
   onstop: (() => void) | null = null;
+  onerror: ((e: { error: unknown }) => void) | null = null;
+  pause() { this.state = 'paused'; }
+  resume() { this.state = 'recording'; }
   start() { this.state = 'recording'; }
   requestData() { this.ondataavailable?.({ data: new Blob([new Uint8Array([1, 2, 3])]) }); }
   stop() {
@@ -67,6 +75,52 @@ describe('SessionFileRecorder.stop', () => {
     expect(cleared.count).toBe(0);
     expect(store.filter(c => c.recordingId === 'rec-1')).toHaveLength(2);
     vi.unstubAllGlobals();
+  });
+});
+
+// A recorder that stops giving anything (2026-12-29): the recognition hears
+// the sound another way, so the screen went on as if all were well.
+describe('a recorder that falls silent', () => {
+  async function running() {
+    vi.useFakeTimers();
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    vi.stubGlobal('document', { addEventListener: () => {}, removeEventListener: () => {}, visibilityState: 'visible' });
+    said.length = 0;
+    const { SessionFileRecorder } = await import('./recorder');
+    const rec = new SessionFileRecorder({} as MediaStream, 'rec-silent');
+    rec.start();
+    return { rec, inner: (rec as unknown as { recorder: FakeMediaRecorder }).recorder };
+  }
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it('is said once, on its error and the stop that follows', async () => {
+    const { inner } = await running();
+    inner.onerror!({ error: new Error('encoder') });
+    inner.state = 'inactive';
+    inner.onstop!();
+    expect(said).toEqual(['recorder']);
+  });
+
+  it('is said after 20 s without a chunk, and taken back when one comes', async () => {
+    const { inner } = await running();
+    for (let i = 0; i < 10; i++) { vi.advanceTimersByTime(5000); inner.requestData(); }
+    expect(said).toEqual([]);
+    vi.advanceTimersByTime(60_000);
+    expect(said).toEqual(['recorder']);
+    inner.requestData();
+    expect(said).toEqual(['recorder', 'recorder again']);
+  });
+
+  it('a pause, or a stop asked for, is no silence', async () => {
+    const { rec } = await running();
+    rec.pause();
+    vi.advanceTimersByTime(600_000);
+    rec.resume();
+    vi.advanceTimersByTime(10_000);
+    const stopped = rec.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await stopped;
+    expect(said).toEqual([]);
   });
 });
 

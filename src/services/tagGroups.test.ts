@@ -1,10 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import type { AppState, Card } from '../types';
 import {
-  tagSegments, tagAncestors, tagChipValues, tagLabel, tagDisplay, isUnderTag, tagTree,
+  cleanTag, tagSegments, tagAncestors, tagChipValues, tagLabel, tagDisplay, isUnderTag, tagTree,
   coveredByTagGroups, tagNodeExists, tagNodeHasChildren, renameTagNode, dissolveTagNode,
   typeTag, keyTag, groupImportTags, renameTagNodeChips, dropTagNodeChips,
 } from './tagGroups';
+
+describe('cleanTag', () => {
+  it('leaves no comma, and no space where one was', () => {
+    expect(cleanTag(' reel , ')).toBe('reel');
+    expect(cleanTag(', slow reel')).toBe('slow reel');
+    expect(cleanTag(' , ')).toBe('');
+  });
+});
 
 const card = (id: string, tags: string[], externalId?: string): Card => ({
   id, guid: `g-${id}`, name: id, defaultImportance: 1, tags,

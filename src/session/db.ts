@@ -1,8 +1,9 @@
-import { openDB, type IDBPDatabase } from 'idb';
+import { openDB } from 'idb';
+import { idbConnection, type IdbConnection } from '../services/idbConnection';
 import { companionAudio, audioExtensionFor, type AppStateLike, type SyncedAudioProbe } from './companionAudio';
 import {
   analyserModuleOf, editAnalyserModule,
-  type Analysis, type SyncedAudio, type TuneAnalyserModuleData, type WindowResult,
+  type Analysis, type TuneAnalyserModuleData, type WindowResult,
 } from './model';
 import { generatedSessionName } from './sessionNaming';
 import { convertAnalysis, convertWindow } from './analysisIds';
@@ -11,25 +12,15 @@ import { strippedReviewIds } from '../services/reviewEntries';
 import { ownedCopy } from '../services/ownedBlob';
 import { isAnalysisReviewId } from './reviewLink';
 
-// store.ts is imported lazily (dynamic import, below) rather than statically:
-// it transitively pulls in services/driveService.ts, which reads
-// `sessionStorage` at module-evaluation time (top-level, unconditional) —
-// fine in a real browser, but it means a plain `import { appState, mutate }
-// from '../store'` here would crash any test file that imports this module
-// without ever calling one of the AppState-touching functions below, purely
-// because sessionStorage doesn't exist in vitest's default (node) test
-// environment. Deferring the import until one of those functions actually
-// runs avoids that entirely, at effectively zero runtime cost in the browser
-// (ES module imports are cached after the first resolution).
+// store.ts and driveService are imported lazily, and have to be: the
+// recognition workers import this module (the tune index lives in its shared
+// database), and an ordinary import would put the app's store and the Drive
+// sync in each of their bundles. Only what touches the
+// synced state or Drive asks for them, which no worker does.
 function storeModule(): Promise<typeof import('../store')> {
   return import('../store');
 }
 
-/** driveService is deferred for exactly the reason above — it is the module
- *  whose top-level `sessionStorage` read forced storeModule() to be lazy in the
- *  first place, so importing it statically here would reintroduce the very
- *  crash that comment describes. Only the companion-file helpers are used, and
- *  only from the audio paths far below. */
 function driveModule(): Promise<typeof import('../services/driveService')> {
   return import('../services/driveService');
 }
@@ -134,8 +125,7 @@ export const userDbName = localDbName;
 export const legacySessionDbName = legacyPerUserDbName;
 
 let _userId: string | null = null;
-let _sharedDb: IDBPDatabase | null = null;
-let _localDb: IDBPDatabase | null = null;
+let _localDb: IdbConnection | null = null;
 
 /** Must be called once the active local user is known (main.ts, alongside
  *  initDriveForUser) before anything in this module touches per-user data —
@@ -165,7 +155,7 @@ export async function initSessionDbForUser(userId: string): Promise<void> {
   // open connection makes `indexedDB.deleteDatabase` fire `onblocked` instead of
   // deleting — which is why removing a local user appeared to leave its
   // recordings behind even once deleteLocalSessionData was being called.
-  _localDb?.close();
+  void _localDb?.close();
   _localDb = null; // force the next localDb() call to open the new user's database
   try {
     await migrateToFinalShape(userId);
@@ -181,7 +171,7 @@ export async function initSessionDbForUser(userId: string): Promise<void> {
 export function initSessionDbStandalone(userId: string): void {
   if (_userId === userId) return;
   _userId = userId;
-  _localDb?.close();
+  void _localDb?.close();
   _localDb = null;
 }
 
@@ -198,20 +188,15 @@ export function initSessionDbStandalone(userId: string): void {
  *  still have it — is drained of its ROWS by migrateToFinalShape() below via
  *  a plain readwrite transaction (no schema change), never deleted as an
  *  object store. */
-async function sharedDb(): Promise<IDBPDatabase> {
-  if (_sharedDb) return _sharedDb;
-  _sharedDb = await openDB(SHARED_DB_NAME, SHARED_DB_VERSION, {
-    upgrade(d) {
-      if (!d.objectStoreNames.contains(KV_STORE)) d.createObjectStore(KV_STORE);
-    },
-  });
-  return _sharedDb;
-}
+const sharedDb = idbConnection(SHARED_DB_NAME, SHARED_DB_VERSION, {
+  upgrade(d) {
+    if (!d.objectStoreNames.contains(KV_STORE)) d.createObjectStore(KV_STORE);
+  },
+});
 
-async function localDb(): Promise<IDBPDatabase> {
+function localDb(): IdbConnection {
   if (!_userId) throw new Error('session/db.ts: initSessionDbForUser() not called yet');
-  if (_localDb) return _localDb;
-  _localDb = await openDB(localDbName(_userId), LOCAL_DB_VERSION, {
+  _localDb ??= idbConnection(localDbName(_userId), LOCAL_DB_VERSION, {
     upgrade(db) {
       db.createObjectStore(DRAFT_STORE);
       db.createObjectStore(AUDIO_STORE);
@@ -324,12 +309,12 @@ async function migrateToFinalShape(userId: string): Promise<void> {
   }
 
   // ── Read source 1: the original shared-for-everyone store ────────────────
-  const shared = await sharedDb();
+  const sharedStores = await sharedDb.run(async d => d.objectStoreNames);
   let sharedKeysToDelete: string[] = [];
   let sharedHadChunks = false;
-  if (shared.objectStoreNames.contains(LEGACY_SESSIONS_STORE)) {
-    const keys   = (await shared.getAllKeys(LEGACY_SESSIONS_STORE)) as string[];
-    const values = await shared.getAll(LEGACY_SESSIONS_STORE);
+  if (sharedStores.contains(LEGACY_SESSIONS_STORE)) {
+    const keys   = (await sharedDb.getAllKeys(LEGACY_SESSIONS_STORE)) as string[];
+    const values = await sharedDb.getAll(LEGACY_SESSIONS_STORE);
     sharedKeysToDelete = keys;
     keys.forEach((k, i) => {
       if (k.endsWith(':audio'))        migratedAudio.push([k.slice(0, -':audio'.length), values[i] as Blob]);
@@ -337,8 +322,8 @@ async function migrateToFinalShape(userId: string): Promise<void> {
       else                              sortMetaRow(k, values[i] as Analysis);
     });
   }
-  if (shared.objectStoreNames.contains(CHUNKS_STORE)) {
-    const chunks = await shared.getAll(CHUNKS_STORE);
+  if (sharedStores.contains(CHUNKS_STORE)) {
+    const chunks = await sharedDb.getAll(CHUNKS_STORE);
     if (chunks.length > 0) { sharedHadChunks = true; migratedChunks.push(...chunks); }
   }
 
@@ -368,13 +353,14 @@ async function migrateToFinalShape(userId: string): Promise<void> {
   // from DRAFT_STORE via listDraftSessions() on the very next library load,
   // same as any other orphan, and promotes it into AppState once finalized.
   if (Object.keys(migratedDrafts).length + migratedAudio.length + migratedWindows.length + migratedChunks.length > 0) {
-    const d = await localDb();
-    const tx = d.transaction([DRAFT_STORE, AUDIO_STORE, WINDOWS_STORE, CHUNKS_STORE], 'readwrite');
-    for (const [k, v] of Object.entries(migratedDrafts)) void tx.objectStore(DRAFT_STORE).put(v, k);
-    for (const [id, blob] of migratedAudio) void tx.objectStore(AUDIO_STORE).put(blob, id);
-    for (const [id, w] of migratedWindows) w.forEach((win, i) => { void tx.objectStore(WINDOWS_STORE).put(win, sessionWindowKey(id, i)); });
-    for (const c of migratedChunks) void tx.objectStore(CHUNKS_STORE).add(c);
-    await tx.done;
+    await localDb().run(async d => {
+      const tx = d.transaction([DRAFT_STORE, AUDIO_STORE, WINDOWS_STORE, CHUNKS_STORE], 'readwrite');
+      for (const [k, v] of Object.entries(migratedDrafts)) void tx.objectStore(DRAFT_STORE).put(v, k);
+      for (const [id, blob] of migratedAudio) void tx.objectStore(AUDIO_STORE).put(blob, id);
+      for (const [id, w] of migratedWindows) w.forEach((win, i) => { void tx.objectStore(WINDOWS_STORE).put(win, sessionWindowKey(id, i)); });
+      for (const c of migratedChunks) void tx.objectStore(CHUNKS_STORE).add(c);
+      await tx.done;
+    });
   }
 
   // ── Only now, with everything safely applied, clear the legacy sources ───
@@ -384,11 +370,13 @@ async function migrateToFinalShape(userId: string): Promise<void> {
   // stored files are right). Only data from before the analyser's module
   // storage still comes this way (2026-11-29) — not worth copying for.
   if (sharedKeysToDelete.length > 0) {
-    const tx = shared.transaction(LEGACY_SESSIONS_STORE, 'readwrite');
-    for (const k of sharedKeysToDelete) void tx.store.delete(k);
-    await tx.done;
+    await sharedDb.run(async d => {
+      const tx = d.transaction(LEGACY_SESSIONS_STORE, 'readwrite');
+      for (const k of sharedKeysToDelete) void tx.store.delete(k);
+      await tx.done;
+    });
   }
-  if (sharedHadChunks) await shared.clear(CHUNKS_STORE);
+  if (sharedHadChunks) await sharedDb.clear(CHUNKS_STORE);
   if (perUserExists && perUserHadData) {
     // Fully obsolete once migrated — nothing will ever read this name again
     // (unlike the shared DB above, which stays alive for the KV store).
@@ -516,21 +504,21 @@ function dumpRawStore(db: IDBDatabase, storeName: string): Promise<Array<{ key: 
 // ── KV (tune index cache) ─────────────────────────────────────────────────────
 
 export async function kvGet<T>(key: string): Promise<T | undefined> {
-  return (await sharedDb()).get(KV_STORE, key);
+  return sharedDb.get(KV_STORE, key);
 }
 
 export async function kvSet(key: string, value: unknown): Promise<void> {
-  await (await sharedDb()).put(KV_STORE, value, key);
+  await sharedDb.put(KV_STORE, value, key);
 }
 
 /** Whether a key holds anything, its value left unread: an index is tens of
  *  MB (twinsKey.ts). */
 export async function kvHas(key: string): Promise<boolean> {
-  return (await (await sharedDb()).getKey(KV_STORE, key)) !== undefined;
+  return (await sharedDb.getKey(KV_STORE, key)) !== undefined;
 }
 
 export async function kvDelete(key: string): Promise<void> {
-  await (await sharedDb()).delete(KV_STORE, key);
+  await sharedDb.delete(KV_STORE, key);
 }
 
 // ── Recorded sessions (metadata — lives on AppState, see module doc) ──────────
@@ -552,21 +540,47 @@ async function moduleData(): Promise<TuneAnalyserModuleData> {
  *  synced AppState.modules, and any local draft row for it is cleared. */
 export async function saveSessionMeta(session: Analysis): Promise<void> {
   if (session.status === 'recording') {
-    await (await localDb()).put(DRAFT_STORE, session, session.id);
+    // Kept in memory until it is written (2026-12-29): on a full device, the
+    // draft is what names the chunks a recovery has to put together.
+    _unwrittenDrafts.set(session.id, session);
+    await localDb().put(DRAFT_STORE, session, session.id);
+    if (_unwrittenDrafts.get(session.id) === session) _unwrittenDrafts.delete(session.id);
     return;
   }
+  await saveFinishedMeta(session);
+  await deleteDraft(session.id); // superseded by the finalized copy above
+}
+
+/** The finished analysis into the library, its draft LEFT: what a stop does
+ *  whose recording could not be written. The draft then says that the sound is
+ *  still to be put together from the chunks (recovery.ts). */
+export async function saveFinishedMeta(session: Analysis): Promise<void> {
   const { mutate } = await storeModule();
   await mutate(user => editAnalyserModule(user, mod => { mod.sessions[session.id] = session; }));
-  await (await localDb()).delete(DRAFT_STORE, session.id); // superseded by the finalized copy above
+}
+
+/** The analysis as the library holds it, or undefined while it is only a draft. */
+export async function finishedSessionMeta(sessionId: string): Promise<Analysis | undefined> {
+  const finished = (await moduleData()).sessions[sessionId];
+  return finished && analysisWithDefaults(finished);
+}
+
+/** Drafts the database refused, for this page's life. */
+const _unwrittenDrafts = new Map<string, Analysis>();
+
+export async function deleteDraft(sessionId: string): Promise<void> {
+  _unwrittenDrafts.delete(sessionId);
+  await localDb().delete(DRAFT_STORE, sessionId);
 }
 
 /** Imported analyses (sessionShareService.ts), finished ones, into the library
  *  and arranged in its tree, in ONE write: a package of thirty evenings would
  *  otherwise be thirty, each copying every other analysis (see deleteSessions),
- *  and there would be moments where some had arrived and their folders not. */
+ *  and there would be moments where some had arrived and their folders not.
+ *  Refused, it leaves nothing: the import is said to have failed. */
 export async function saveImportedAnalyses(sessions: Analysis[], arrange: (tree: SessionTree) => void): Promise<void> {
-  const { mutate } = await storeModule();
-  await mutate(user => {
+  const { mutateOrNothing } = await storeModule();
+  await mutateOrNothing(user => {
     editAnalyserModule(user, mod => { for (const s of sessions) mod.sessions[s.id] = s; });
     editSessionTree(user, arrange);
   });
@@ -574,11 +588,19 @@ export async function saveImportedAnalyses(sessions: Analysis[], arrange: (tree:
 
 /** An import taken back out, its recordings kept so far included: the
  *  analyses as deleteSessions deletes them, cleared at once (none had any time
- *  to reach Drive worth waiting for), and the folders it made. */
+ *  to reach Drive worth waiting for), and the folders it made, in the same
+ *  write. That write refused, they are gone from the screen and will be from
+ *  the disk as soon as it takes one (mutate): their recordings go all the
+ *  same — they are what fills it, and nothing names them any more. */
 export async function undoImportedAnalyses(sessionIds: string[], folderIds: string[]): Promise<void> {
-  for (const leftover of await deleteSessions(sessionIds)) await leftover.clear().catch(() => {});
-  const { mutate } = await storeModule();
-  await mutate(user => editSessionTree(user, tree => { for (const id of folderIds) deleteFolderTree(tree, id); }));
+  try {
+    const leftovers = await deleteSessions(sessionIds, tree => { for (const id of folderIds) deleteFolderTree(tree, id); });
+    for (const leftover of leftovers) await leftover.clear().catch(() => {});
+  } catch (e) {
+    const d = localDb();
+    for (const id of sessionIds) { await d.delete(AUDIO_STORE, id).catch(() => {}); analyserAudio.forgetMarks(id); }
+    throw e;
+  }
 }
 
 /** Edits one finished analysis where it is stored — the copy inside mutate(),
@@ -595,11 +617,27 @@ export async function mutateAnalysis(sessionId: string, fn: (a: Analysis) => voi
   }));
 }
 
+/** A finished re-analysis in place of the analysis it re-ran, unless that one
+ *  is no longer there (mutateAnalysis's rule). Whether it was written. Refused
+ *  by the device, the re-analysis is said to have failed and the analysis stays
+ *  what it was: written later, it would come without what follows it here (the
+ *  ratings and the clips moved to its detections, importSession.ts's save). */
+export async function saveReanalysis(session: Analysis): Promise<boolean> {
+  const { mutateOrNothing } = await storeModule();
+  let written = false;
+  await mutateOrNothing(user => editAnalyserModule(user, mod => {
+    if (!mod.sessions[session.id]) return;
+    mod.sessions[session.id] = session;
+    written = true;
+  }));
+  return written;
+}
+
 export async function loadSessionMeta(sessionId: string): Promise<Analysis | undefined> {
   const finalized = (await moduleData()).sessions[sessionId];
   // A copy where defaults are filled: the stored one is the state's own.
   if (finalized) return analysisWithDefaults(finalized);
-  const draft = await (await localDb()).get(DRAFT_STORE, sessionId) as Analysis | undefined;
+  const draft = await localDb().get(DRAFT_STORE, sessionId) as Analysis | undefined;
   // LEGACY until 2027-02-06 — a recording in progress kept from before 2026-12-06, ids without their index (2254aa6): this call (session/analysisIds.ts).
   convertAnalysis(draft);
   return migrateSession(draft);
@@ -619,7 +657,7 @@ export interface SessionLeftover { sessionId: string; clear: () => Promise<void>
  *  Resolves once they are gone from the library, which is all at once: there
  *  is no moment where half of them are. What each leaves behind is handed
  *  back, to be cleared by the caller IN VIEW — under a progress dialog that
- *  stays until it is done (AnalysisBrowser's removeFolder). Cleared out of
+ *  stays until it is done (folderBrowser.tsx's removeFolder). Cleared out of
  *  sight, it let the user believe the tab could be closed while Drive round
  *  trips were still under way (user's call, 2026-11-07).
  *
@@ -631,11 +669,15 @@ export interface SessionLeftover { sessionId: string; clear: () => Promise<void>
  *  sweep is for (services/driveOrphans.ts) — and its name still says which
  *  analysis it was (companionName). Best-effort by design: a delete that
  *  cannot reach Drive right now must not stop the analyses from going. */
-export async function deleteSessions(sessionIds: string[]): Promise<SessionLeftover[]> {
+export async function deleteSessions(sessionIds: string[], alsoInTree?: (tree: SessionTree) => void): Promise<SessionLeftover[]> {
   const doomed = new Set(sessionIds);
-  const synced = (await moduleData()).syncedAudio ?? {};
+  const { sessions, syncedAudio: synced = {} } = await moduleData();
+  /** Recorded here or elsewhere, not imported: one may still have its live
+   *  backup on Drive, waiting for the recording's own copy. */
+  const recorded = new Set(sessionIds.filter(id => sessions[id] && sessions[id].source !== 'import'));
   const driveFiles = new Map(sessionIds.flatMap(id => synced[id] ? [[id, synced[id]!.fileId] as const] : []));
   const { mutate } = await storeModule();
+  analyserAudio.recordsDeleted(sessionIds);
   await mutate(user => {
     const mod = analyserModuleOf(user);
     if (mod) {
@@ -657,21 +699,25 @@ export async function deleteSessions(sessionIds: string[]): Promise<SessionLefto
     // Tidiness only — every read of the tree already filters against the real
     // list of analyses (sessionTree.ts), so a stale id breaks nothing. It is
     // dropped here simply so the synced blob does not collect them.
-    editSessionTree(user, tree => { for (const id of doomed) forgetSession(tree, id); });
+    editSessionTree(user, tree => { for (const id of doomed) forgetSession(tree, id); alsoInTree?.(tree); });
   });
   return sessionIds.map(sessionId => ({
     sessionId,
     clear: async () => {
-      const d = await localDb();
-      await d.delete(DRAFT_STORE, sessionId);
-      await d.delete(AUDIO_STORE, sessionId);
+      await deleteDraft(sessionId);
+      await localDb().delete(AUDIO_STORE, sessionId);
       await deleteSessionWindows(sessionId);
+      // Left by a stop whose recording could not be written.
+      await clearChunks(sessionId);
       analyserAudio.forgetMarks(sessionId);
       // To the trash, not deleted: a snapshot, here or on another device, may
       // still hold the analysis, and for thirty days its recording stays
       // within reach of it (see dropSyncedAudio).
       const fileId = driveFiles.get(sessionId);
       if (fileId) await (await driveModule()).trashCompanionFile(fileId);
+      // Left there, it would be offered back as an interrupted recording.
+      // Remembered when Drive is out of reach, for a later sweep.
+      if (recorded.has(sessionId)) await (await import('./liveBackup')).discardLiveBackup(sessionId);
     },
   }));
 }
@@ -679,7 +725,7 @@ export async function deleteSessions(sessionIds: string[]): Promise<SessionLefto
 /** Finalized sessions only (what the library shows) — see saveSessionMeta's
  *  doc for why an in-progress draft never shows up here. */
 export async function listSessions(): Promise<Analysis[]> {
-  const sessions = Object.values((await moduleData()).sessions).map(s => migrateSession(s)!);
+  const sessions = Object.values((await moduleData()).sessions).map(analysisWithDefaults);
   return sessions.sort(compareSessionsForLibrary);
 }
 
@@ -704,7 +750,11 @@ export function compareSessionsForLibrary(a: Analysis, b: Analysis): number {
  *  recovery.ts to find orphans left behind by a crash/refresh; never shown
  *  directly in the library (see saveSessionMeta's doc). */
 export async function listDraftSessions(): Promise<Analysis[]> {
-  const sessions = await (await localDb()).getAll(DRAFT_STORE) as Analysis[];
+  const written = await localDb().getAll(DRAFT_STORE) as Analysis[];
+  const sessions = [
+    ...written.filter(s => !_unwrittenDrafts.has(s.id)),
+    ...[..._unwrittenDrafts.values()].map(s => structuredClone(s)),
+  ];
   // LEGACY until 2027-02-06 — recordings in progress kept from before 2026-12-06, ids without their index (2254aa6): this call (session/analysisIds.ts).
   sessions.forEach(convertAnalysis);
   return sessions.map(s => migrateSession(s)!);
@@ -725,10 +775,10 @@ export const analyserAudio = companionAudio({
   log: '[sessions]',
   userId: () => _userId,
   local: {
-    get: async (id) => (await localDb()).get(AUDIO_STORE, id) as Promise<Blob | undefined>,
-    put: async (id, blob) => { await (await localDb()).put(AUDIO_STORE, blob, id); },
-    delete: async (id) => { await (await localDb()).delete(AUDIO_STORE, id); },
-    keys: async () => (await localDb()).getAllKeys(AUDIO_STORE) as Promise<string[]>,
+    get: async (id) => localDb().get(AUDIO_STORE, id) as Promise<Blob | undefined>,
+    put: async (id, blob) => { await localDb().put(AUDIO_STORE, blob, id); },
+    delete: async (id) => { await localDb().delete(AUDIO_STORE, id); },
+    keys: async () => localDb().getAllKeys(AUDIO_STORE) as Promise<string[]>,
   },
   synced: (user) => analyserModuleOf(user)?.syncedAudio,
   record: (user, id, entry) => editAnalyserModule(user, mod => {
@@ -755,10 +805,6 @@ export const analyserAudio = companionAudio({
 /** Whether this session's recording is on Drive as well as on this device. */
 export function isSessionAudioSynced(sessionId: string): Promise<boolean> {
   return analyserAudio.isSynced(sessionId);
-}
-
-export function syncedAudioOf(sessionId: string): Promise<SyncedAudio | undefined> {
-  return analyserAudio.syncedOf(sessionId);
 }
 
 /** Whether newly saved sessions get copied to Drive. Defaults to ON since
@@ -857,18 +903,6 @@ export function initAudioUploadRetry(): void {
  *  raise a consent window, so it is true only when a click led here. */
 export function uploadSessionAudio(sessionId: string, interactive = true): Promise<void> {
   return analyserAudio.upload(sessionId, interactive);
-}
-
-/** The recordings this device holds that are NOT on Drive. */
-export function pendingAudioUploads(): Promise<{ ids: string[]; bytes: number }> {
-  return analyserAudio.pendingUploads();
-}
-
-/** Uploads that backlog, one at a time, reporting progress. */
-export function uploadPendingAudio(
-  onProgress?: (done: number, total: number) => void,
-): Promise<{ ok: number; failed: number }> {
-  return analyserAudio.uploadPending(onProgress);
 }
 
 /** Drops the "copied to Drive" records whose file is gone from the folder. */
@@ -996,21 +1030,22 @@ function sessionWindowRange(sessionId: string): IDBKeyRange {
 }
 
 export async function appendSessionWindow(sessionId: string, index: number, result: WindowResult): Promise<void> {
-  await (await localDb()).put(WINDOWS_STORE, result, sessionWindowKey(sessionId, index));
+  await localDb().put(WINDOWS_STORE, result, sessionWindowKey(sessionId, index));
 }
 
 /** Every window of a recording at once, in one transaction, from index 0 —
  *  for putting a recording back from its Drive backup (liveBackup.ts), where
  *  thousands of single-row transactions would only be slower. */
 export async function putSessionWindows(sessionId: string, windows: WindowResult[]): Promise<void> {
-  const tx = (await localDb()).transaction(WINDOWS_STORE, 'readwrite');
-  windows.forEach((w, i) => { void tx.store.put(w, sessionWindowKey(sessionId, i)); });
-  await tx.done;
+  await localDb().run(async d => {
+    const tx = d.transaction(WINDOWS_STORE, 'readwrite');
+    windows.forEach((w, i) => { void tx.store.put(w, sessionWindowKey(sessionId, i)); });
+    await tx.done;
+  });
 }
 
 export async function loadSessionWindows(sessionId: string): Promise<WindowResult[] | undefined> {
-  const d = await localDb();
-  const rows = await d.getAll(WINDOWS_STORE, sessionWindowRange(sessionId)) as WindowResult[];
+  const rows = await localDb().getAll(WINDOWS_STORE, sessionWindowRange(sessionId)) as WindowResult[];
   // LEGACY until 2027-02-06 — windows of a recording in progress kept from before 2026-12-06, ids without their index (2254aa6): this call (session/analysisIds.ts).
   rows.forEach(convertWindow);
   return rows.length > 0 ? rows : undefined;
@@ -1019,15 +1054,74 @@ export async function loadSessionWindows(sessionId: string): Promise<WindowResul
 /** Dead weight once a live recording is done (normally or via recovery) —
  *  only ever needed for crash-recovery replay of a still-in-progress session. */
 export async function deleteSessionWindows(sessionId: string): Promise<void> {
-  const tx = (await localDb()).transaction(WINDOWS_STORE, 'readwrite');
-  void tx.store.delete(sessionWindowRange(sessionId));
-  await tx.done;
+  await localDb().delete(WINDOWS_STORE, sessionWindowRange(sessionId));
 }
 
 // ── Recording chunks (crash recovery, local-only) ───────────────────────────────
 
 export async function appendChunk(recordingId: string, seq: number, blob: Blob): Promise<void> {
-  await (await localDb()).add(CHUNKS_STORE, { recordingId, seq, blob });
+  await localDb().add(CHUNKS_STORE, { recordingId, seq, blob });
+}
+
+/** Chunks the database does not hold yet, by recording then number: every one
+ *  from its arrival to its write, and those it refused (a full device) until
+ *  it takes them. In memory only, and part of everything read below — the
+ *  file, the Drive backup and a recovery see the recording whole (2026-12-29:
+ *  the first chunk refused, dropped until then, made the whole file
+ *  unreadable: it alone carries the header). */
+const _held = new Map<string, Map<number, { blob: Blob; refused: boolean }>>();
+/** Recordings some refused chunks of which were dropped (HELD_MAX_BYTES). */
+const _dropped = new Set<string>();
+
+/** What is held of refused chunks, at most: over it, the oldest go — never
+ *  the first, whose loss is the whole recording's. About 40 minutes of the
+ *  microphone. */
+const HELD_MAX_BYTES = 20 * 1024 * 1024;
+
+/** Writes a recorder's chunk, held in memory until the database has it.
+ *  Rejects when it is refused — it stays held, for retryHeldChunks. */
+export async function recordChunk(recordingId: string, seq: number, blob: Blob): Promise<void> {
+  let held = _held.get(recordingId);
+  if (!held) _held.set(recordingId, held = new Map());
+  held.set(seq, { blob, refused: false });
+  try {
+    await appendChunk(recordingId, seq, blob);
+    held.delete(seq);
+  } catch (e) {
+    held.set(seq, { blob, refused: true });
+    let bytes = 0;
+    for (const [n, c] of [...held].sort(([a], [b]) => b - a)) {
+      if (n === 0 || !c.refused) continue;
+      bytes += c.blob.size;
+      if (bytes > HELD_MAX_BYTES) { held.delete(n); _dropped.add(recordingId); }
+    }
+    throw e;
+  }
+}
+
+/** Writes the refused chunks again, in order, up to the first refused once
+ *  more. True once the database holds every chunk: never again when some were
+ *  dropped. */
+export async function retryHeldChunks(recordingId: string): Promise<boolean> {
+  const held = _held.get(recordingId);
+  if (!held) return true;
+  for (const [seq, c] of [...held].sort(([a], [b]) => a - b)) {
+    if (!c.refused) continue;
+    c.refused = false;   // under way: another call must not write it twice
+    try {
+      await appendChunk(recordingId, seq, c.blob);
+      held.delete(seq);
+    } catch {
+      c.refused = true;
+      return false;
+    }
+  }
+  return !_dropped.has(recordingId);
+}
+
+/** Whether part of this recording is in memory only: closing the app loses it. */
+export function hasHeldChunks(recordingId: string): boolean {
+  return (_held.get(recordingId)?.size ?? 0) > 0;
 }
 
 export async function collectChunks(recordingId: string): Promise<Blob[]> {
@@ -1061,29 +1155,36 @@ export async function collectChunkCopies(recordingId: string, ratio?: (r: number
 /** The recording's chunks WITH their sequence numbers, in order, optionally
  *  only those after `afterSeq`. The numbers are what an incremental copy
  *  (liveBackup.ts) needs to know what it has already sent. They may have gaps:
- *  the recorder numbers a chunk before writing it, and a write refused for want
- *  of space is dropped. */
+ *  the recorder numbers a chunk before writing it, and one refused for want of
+ *  space may end up dropped (HELD_MAX_BYTES). */
 export async function collectChunkRecords(recordingId: string, afterSeq = -1): Promise<Array<{ seq: number; blob: Blob }>> {
-  const d = await localDb();
-  const all = await d.getAll(CHUNKS_STORE) as { recordingId: string; seq: number; blob: Blob }[];
-  return all
-    .filter(c => c.recordingId === recordingId && c.seq > afterSeq)
+  // Read before the database: one written meanwhile is then in both, never in
+  // neither.
+  const held = [...(_held.get(recordingId) ?? [])].map(([seq, c]) => ({ seq, blob: c.blob }));
+  const all = await localDb().getAll(CHUNKS_STORE) as { recordingId: string; seq: number; blob: Blob }[];
+  const stored = all.filter(c => c.recordingId === recordingId);
+  const written = new Set(stored.map(c => c.seq));
+  return [...stored, ...held.filter(c => !written.has(c.seq))]
+    .filter(c => c.seq > afterSeq)
     .sort((a, b) => a.seq - b.seq)
     .map(({ seq, blob }) => ({ seq, blob }));
 }
 
 export async function clearChunks(recordingId: string): Promise<void> {
-  const d = await localDb();
-  const tx = d.transaction(CHUNKS_STORE, 'readwrite');
-  // The keys and the records in two reads (both in key order), the deletes
-  // queued at once: a cursor waiting on each of the ~2900 chunks of 4 hours
-  // took seconds on a desktop (2026-12-13, stop-bench).
-  const [keys, records] = await Promise.all([tx.store.getAllKeys(), tx.store.getAll()]);
-  records.forEach((r, i) => {
-    // (a delete that fails aborts the transaction: tx.done says so, once)
-    if ((r as { recordingId: string }).recordingId === recordingId) tx.store.delete(keys[i]!).catch(() => {});
+  _held.delete(recordingId);
+  _dropped.delete(recordingId);
+  await localDb().run(async d => {
+    const tx = d.transaction(CHUNKS_STORE, 'readwrite');
+    // The keys and the records in two reads (both in key order), the deletes
+    // queued at once: a cursor waiting on each of the ~2900 chunks of 4 hours
+    // took seconds on a desktop (2026-12-13, stop-bench).
+    const [keys, records] = await Promise.all([tx.store.getAllKeys(), tx.store.getAll()]);
+    records.forEach((r, i) => {
+      // (a delete that fails aborts the transaction: tx.done says so, once)
+      if ((r as { recordingId: string }).recordingId === recordingId) tx.store.delete(keys[i]!).catch(() => {});
+    });
+    await tx.done;
   });
-  await tx.done;
 }
 
 /** Drops everything this user's local session database holds: finalized audio,

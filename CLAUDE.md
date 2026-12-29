@@ -7,8 +7,6 @@ chaque utilisateur local vivent dans IndexedDB, avec une synchronisation Google 
 optionnelle. Tout le reste — analyse audio (notre décodeur unique et notre recherche dans l'index, TS + WASM ; la recherche est dérivée de FolkFriend, GPL-3.0), partitions
 ABC, import TheSession / irishtune.info — tourne dans le navigateur.
 
-~175 fichiers TS/TSX, 46 fichiers de tests.
-
 ## Philosophie produit
 
 **Cadence est un carnet de progression, pas une méthode d'apprentissage.** Elle planifie
@@ -39,6 +37,9 @@ npx tsc --noEmit   # typage
 npm run build      # production
 npx ts-prune       # exports morts (aucun résiduel attendu)
 ```
+
+ts-prune compte comme utilisés tous les exports d'un module chargé quelque part par `import()`
+(`session/db.ts`, par exemple) : pour ceux-là, chercher les appels du nom.
 
 **Avant de dire qu'une tâche est finie** : `tsc`, `npm test`, `npm run build` et `ts-prune`
 propres. Les 2 warnings de taille de bundle au build sont normaux et préexistants.
@@ -96,16 +97,42 @@ propres. Les 2 warnings de taille de bundle au build sont normaux et préexistan
 | `src/services/` | domaine : ABC, cartes, decks, FSRS, TheSession, Drive, tendances |
 | `src/components/` | briques d'UI partagées (modales, overlays, sélecteurs, visionneuse ABC) |
 | `src/views/` | écrans (accueil, bibliothèque, carte, révision, modules) |
-| `src/session/` | analyseur de sessions : audio, reconnaissance, UI, stockage propre |
+| `src/session/` | analyseur de sessions : modèle et calculs à la racine, `audio/`, `recognition/`, stockage propre (`db.ts`), écrans dans `ui/` |
+| `src/transcription/` | module transcription : modèle, actions, sons (`audioDb.ts`), écrans dans `ui/` |
 | `src/trending/` | module tendances |
-| `transcriptor/` | décodeur de notes. Depuis le 08-12, **un seul décodeur pour toute l'appli** (`transcriptor/src/unified/`) : play-along, reconnaissance et BPM en direct, imports, synchro audio, bornes, enregistrement d'une carte, transcription. Un seul paramétrage et **une seule lecture du son, sans avance**, partout : un fichier se lit exactement comme le direct (le direct donne donc exactement le résultat d'un import). Le décodeur est à latence adaptative : le début et la hauteur d'une note sont définitifs ~0,16 s après son début, sa fin ~0,15 s après sa fin. La recherche dans l'index est la nôtre (Rust, `transcriptor/rust/src/search/`, dérivée de FolkFriend, GPL-3.0, reproduite à l'identique, plus une lecture des versions EN BOUCLE, fin → début, activée dans l'appli : `INDEX_SEARCH_LOOPS` ; côté TS `folkfriendQuery.ts`) ; le format d'index reste celui de FolkFriend. Les contours des cartes, de l'index TheSession (construit sur l'appareil depuis le 18-12, à partir de la copie de TheSession-data que publie le déploiement, `data/thesession/` : `theSessionIndex.ts` ; l'index de FolkFriend n'est plus téléchargé) et des versions qu'un index téléchargé donne sans contour sont faits par notre lecteur d'ABC (Rust, `transcriptor/abccontour/`, dérivé d'abc2midi 4.84, GPL-2.0-or-later ; reprises lues comme abcjs, première voix, note la plus haute des accords, ornements ôtés ; WASM livré dans `vendor/abccontour/`, côté TS `abcContour.ts`) ; abc2midi n'est plus dans l'appli depuis le 18-12. Sa lecture, cas par cas : `docs/abc-reading.md`. Sources TS + Rust, banc, `README.md`. Les notes de recherche sont HORS dépôt (`../transcription-bench/transcriptor-journal.md`, `../recognition-research/JOURNAL.md`) : ne jamais en remettre dans le dépôt. Cadence importe `transcriptor/src` tel quel (imports en `.ts` : `rewriteRelativeImportExtensions` + `extensionAlias` de webpack) ; le WASM livré est dans `vendor/cadence-transcriptor/`. La reconnaissance : `src/session/recognition/unifiedRecognition.ts` (fenêtres, une seule voie), `tuneTracker.ts` (suiveurs de morceaux, affichage seulement) et `screenDetections.ts` (ce que montre l'écran) ; la certitude affichée (badge, variantes, barres du direct), calculée à l'affichage : `certainty.ts` ; le play-along : `playAlongPipeline.ts` ; synchro, bornes et carte : `syncNotes.ts`, l'alignement sur la partition `followScore.ts` (son programme en Rust, `transcriptor/rust/src/align.rs`, depuis le 11-12 : mêmes résultats au bit près, 3,6× plus rapide ; plus de version TypeScript) ; transcription : `transcribeAudio.ts` |
+| `src/standalone/` | pages autonomes `TuneAnalyser/`, `Transcription/`, `Trending/` : les écrans des modules pour un utilisateur gardé en mémoire seulement |
+| `src/thesessionEmbed/` | widget de reconnaissance pour TheSession.org : style et textes à lui |
+| `src/native/` | appli Android (Capacitor) : son de l'appareil, notification du direct, fichiers, mises à jour |
+| `src/walkthrough/` | visites guidées |
+| `transcriptor/` | décodeur de notes (un seul pour toute l'appli, le direct lu exactement comme un fichier), recherche dans l'index (Rust, dérivée de FolkFriend) et lecteur d'ABC (`abccontour/`, Rust, dérivé d'abc2midi). **Lire son `README.md` avant d'y toucher** ; la lecture de l'ABC, cas par cas : `docs/abc-reading.md`. Importé tel quel (imports en `.ts`) ; les WASM livrés sont dans `vendor/`. Ses usages sont dans `src/session/recognition/` : reconnaissance `unifiedRecognition.ts`, index TheSession construit sur l'appareil `theSessionIndex.ts`, ce que montre l'écran `screenDetections.ts`, certitude `certainty.ts`, play-along `playAlongPipeline.ts`, synchro audio et bornes `syncNotes.ts` et `followScore.ts`, transcription `transcribeAudio.ts`. Les notes de recherche sont HORS dépôt (`../transcription-bench/transcriptor-journal.md`, `../recognition-research/JOURNAL.md`) : ne jamais en remettre dans le dépôt |
 | `src/i18n/` | `en.json` + `fr.json`, à garder synchrones |
 | `src/types.ts` | modèle de données, et les commentaires qui disent ce qui est gelé |
+
+**Cinq entrées webpack** : l'appli (`src/main.ts`), le widget et les trois pages autonomes. Un module
+partagé modifié l'est pour les cinq ; le widget, lui, n'a ni l'état de l'appli ni Drive.
+
+**Couches** : `services/` n'importe aucun écran, les calculs de `session/` non plus, et aucun import ne
+tourne en rond (`src/layers.test.ts`).
+
+## Où vit l'état
+
+- Tout ce qui se synchronise est dans `appState` (`src/store.ts`) et ne change que par
+  `mutate(user => …)` : copie, normalisation, écriture sur l'appareil, puis envoi vers Drive.
+- Drive remplace l'état **entier** (`applyFromDrive`) et remonte les vues (`stateEpoch`) : un écran
+  ne garde pas de copie de l'état, sauf un brouillon en cours de saisie.
+- Une modification calculée à partir d'une lecture faite avant un `await` se relit dans `mutate` :
+  l'état a pu changer entre-temps.
+- Hors de l'état, sur cet appareil seulement (IndexedDB) : par utilisateur, les fichiers joints
+  (`attachmentDb.ts`), les sons et fenêtres des analyses (`session/db.ts`), les sons des transcriptions
+  (`transcription/audioDb.ts`) et les copies de sécurité (`snapshotService.ts`) ; pour tous, l'index de
+  reconnaissance, les données de TheSession et celles des tendances, qui se retéléchargent.
+- Les réglages propres à l'appareil sont dans `localStorage` (`userLocalKeys.ts` pour ceux d'un
+  utilisateur).
 
 ## Registre des textes (i18n)
 
 Jamais de tutoiement. Interface impersonnelle (« Ajouter une carte », pas « Ajoutez »), sauf
-les clés `help.*` qui vouvoient. Apostrophes droites. Toute clé ajoutée l'est dans **les deux**
+les clés `help.*` et `walkthrough.*` qui vouvoient. Apostrophes droites. Toute clé ajoutée l'est dans **les deux**
 fichiers.
 
 **Ajouter une langue** : décider aussi ce que veut dire le format de date « Auto » pour elle

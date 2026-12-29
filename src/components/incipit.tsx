@@ -5,7 +5,7 @@ import type { AbcOpenMode, AppState, Card, ExternalFile, FileAttachment, Incipit
 // module itself stays lazily imported below.
 import type { TuneObject, MidiBuffer } from 'abcjs';
 import { isTuneset } from '../services/cardTypeService';
-import { INCIPIT_BARS, abcIncipit, abcOpenMode, cardScoreIndex, isAbcLink, decodeAbc, splitAbcTunes, parseAbcBlock, abcSwingAtOpen } from '../services/abcService';
+import { INCIPIT_BARS, abcIncipit, abcOpenMode, cardScoreIndex, isAbcLink, decodeAbc, openingBlock, splitAbcTunes, parseAbcBlock, abcSwingAtOpen } from '../services/abcService';
 import { abcLinkFile, abcLinkArrived } from '../services/abcLink';
 import { swingAudioParams } from '../services/jigSwing';
 import { resolveCardRef } from '../services/cardRefService';
@@ -13,8 +13,10 @@ import { appState } from '../store';
 import { hydratedEntry } from '../services/attachmentStore';
 import { MusicNoteIcon, ExpandIcon, PlayIcon, StopIcon } from './icons';
 import { t } from '../services/i18nService';
-import { isOffline } from '../services/networkRequest';
-import { unlockAbcjsAudio } from '../services/audioSession';
+import { describeFailure, isOffline } from '../services/networkRequest';
+import { keepInstrument, soundFailure } from '../services/soundSamples';
+import { alertModal } from './modal';
+import { unlockAbcjsAudio, takeSound, leaveSound } from '../services/audioSession';
 import { abcjsVolumeMultiplier } from '../services/playbackVolume';
 
 // ── The opening bars, in place ───────────────────────────────────────────────
@@ -86,11 +88,22 @@ export function showsIncipit(user: Pick<AppState, 'incipitDisplay'>, where: 'car
 //
 // Cached by external id, which names one immutable set of bytes: an edit
 // elsewhere lands under a new id and misses this map rather than being masked
-// by it. `null` means it was tried and will not come — the row says so rather
-// than quietly drawing one tune fewer.
+// by it. `null` means it was tried and did not come — the row says so rather
+// than quietly drawing one tune fewer — and stays so until the network is back,
+// as for a link's file (abcLink.ts): asked again at each drawing, it would be
+// asked for ever, a failure redrawing the row.
 const _externalAbc = new Map<string, string | null>();
 const _fetching = new Set<string>();
 const _abcArrived = signal(0);
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    const failed = [..._externalAbc].filter(([, text]) => text === null);
+    if (!failed.length) return;
+    for (const [id] of failed) _externalAbc.delete(id);
+    _abcArrived.value++;   // the rows redraw, and ask again
+  });
+}
 
 function externalAbcText(att: FileAttachment & { external: ExternalFile }): string | null | undefined {
   const id = att.external.id;
@@ -130,7 +143,7 @@ function tuneIncipit(card: Card | null | undefined): string | null | false {
   }
   let blocks: string[];
   try { blocks = splitAbcTunes(text); } catch { return null; }
-  const index = Math.max(0, Math.min(blocks.length - 1, attachment.preferredIndex ?? 0));
+  const index = openingBlock(blocks, attachment.preferredIndex);
   const block = blocks[index];
   return block ? abcIncipit(block, INCIPIT_BARS) : null;
 }
@@ -317,7 +330,7 @@ function fitToInk(host: HTMLElement): void {
   let top = Infinity, bottom = -Infinity;
   for (const el of Array.from(svg.querySelectorAll('path, text, rect'))) {
     // Not the tempo mark, hidden in CSS: getBBox answers for it all the same.
-    // See cropToInk in fileViewer, which had the same blind spot.
+    // See cropToInk in scoreEngraving.ts, which had the same blind spot.
     if (el.getClientRects().length === 0) continue;
     let box: DOMRect;
     try { box = (el as SVGGraphicsElement).getBBox(); } catch { continue; }
@@ -372,6 +385,21 @@ function Incipit({ abc, mode, class: className = '' }: { abc: string; mode: AbcO
   // change around it.
   const audio = useRef<{ visualObj: TuneObject | null; synth: MidiBuffer | null; primedWith: string }>({ visualObj: null, synth: null, primedWith: '' });
   const [playing, setPlaying] = useState(false);
+  /** The latest press. Whatever comes back from a wait to another number — a
+   *  second press while the sound was being made, the row gone — starts
+   *  nothing: two sounds started, and the button stopped only one. */
+  const pressRef = useRef(0);
+  // Made once: it is how another player stops this one (audioSession.ts), and
+  // everything it reads is a ref or a state setter.
+  const [stop] = useState(() => {
+    const stopIt = () => {
+      pressRef.current++;
+      try { audio.current.synth?.stop(); } catch { /* never started */ }
+      leaveSound(stopIt);
+      setPlaying(false);
+    };
+    return stopIt;
+  });
   const [audible, setAudible] = useState(false);
   /** How much room the stave actually has, in layout pixels. */
   const [avail, setAvail] = useState(0);
@@ -417,7 +445,7 @@ function Incipit({ abc, mode, class: className = '' }: { abc: string; mode: AbcO
   useEffect(() => {
     setPlaying(false);
     return () => {
-      try { audio.current.synth?.stop(); } catch { /* never started */ }
+      stop();
       audio.current = { visualObj: null, synth: null, primedWith: '' };
     };
   }, [abc]);
@@ -460,7 +488,7 @@ function Incipit({ abc, mode, class: className = '' }: { abc: string; mode: AbcO
     return () => { alive = false; };
   }, [abc, mode, avail]);
 
-  /** Plays, pauses, resumes — the whole point being that not everyone reads
+  /** Plays, stops — the whole point being that not everyone reads
    *  music.
    *
    *  Built on the first press, never before: priming a synth allocates an
@@ -476,7 +504,14 @@ function Incipit({ abc, mode, class: className = '' }: { abc: string; mode: AbcO
   const toggle = async () => {
     // Before the first await: it has to happen inside the tap (audioSession.ts).
     unlockAbcjsAudio();
+    // STOP, not pause (the user's call, 2026-09-11): two bars are over in
+    // three seconds, so there is nothing to come back to in the middle of
+    // them. Pressing it again plays the opening from the top, which is what
+    // "remind me how it starts" means.
+    if (playing) { stop(); return; }
+    const press = ++pressRef.current;
     const abcjs = await import('abcjs');
+    if (press !== pressRef.current) return;
     const { visualObj } = audio.current;
     if (!visualObj) return;
 
@@ -488,22 +523,13 @@ function Incipit({ abc, mode, class: className = '' }: { abc: string; mode: AbcO
     // like the instrument, so a change in the preferences is heard next time.
     const swing = abcSwingAtOpen(appState.value);
     const wanted = `${program ?? ''}|${volume}|${swing}`;
-    let synth = audio.current.synth;
-    // Built with other settings: dropped, and built again below.
-    if (synth && audio.current.primedWith !== wanted) {
-      try { synth.stop(); } catch { /* not playing */ }
-      audio.current.synth = synth = null;
-      setPlaying(false);
-    }
-    if (synth) {
-      // STOP, not pause (the user's call, 2026-09-11): two bars are over in
-      // three seconds, so there is nothing to come back to in the middle of
-      // them. Pressing it again plays the opening from the top, which is what
-      // "remind me how it starts" means.
-      if (playing) { synth.stop(); setPlaying(false); }
-      else { synth.start(); setPlaying(true); }
-      return;
-    }
+    const start = (synth: MidiBuffer) => {
+      takeSound(stop);
+      synth.start();
+      setPlaying(true);
+    };
+    // Built with other settings: built again below.
+    if (audio.current.synth && audio.current.primedWith === wanted) { start(audio.current.synth); return; }
 
     try {
       const created = new abcjs.synth.CreateSynth();
@@ -520,19 +546,30 @@ function Incipit({ abc, mode, class: className = '' }: { abc: string; mode: AbcO
           soundFontVolumeMultiplier: volume,
           // abcjs's swing in a reel, ours in a jig — the viewer's own rule.
           ...swingAudioParams(swing, visualObj.getMeterFraction(), visualObj.getPickupLength()),
-          onEnded: () => setPlaying(false),
+          onEnded: () => { leaveSound(stop); setPlaying(false); },
         },
       });
+      if (press !== pressRef.current) return;
       await created.prime();
+      if (press !== pressRef.current) return;
       audio.current.synth = created;
       audio.current.primedWith = wanted;
-      created.start();
-      setPlaying(true);
-    } catch {
+      start(created);
+      void keepInstrument(abcjs, program);
+    } catch (e) {
+      if (press !== pressRef.current) return;
+      setPlaying(false);
+      // The samples could not be downloaded: said, and the button stays for
+      // when the network is back.
+      const failure = soundFailure(e);
+      if (failure !== e) {
+        alertModal(t('fileViewer.abc.playFailed.title'),
+          describeFailure(failure, message => t('fileViewer.abc.playFailed.message', { message })));
+        return;
+      }
       // No audio on this device, or the buffer would not build. Take the
       // button away rather than leave one that does nothing.
       setAudible(false);
-      setPlaying(false);
     }
   };
 

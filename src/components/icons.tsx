@@ -2,6 +2,7 @@ import { render } from 'preact';
 import type { ComponentType } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { onLiveFrame } from './liveFrames';
+import { PRESSABLE } from './pressable';
 
 /** Renders a Preact icon component into a detached DOM element.
  *  For use in vanilla TS files that cannot use JSX syntax. */
@@ -37,6 +38,7 @@ export function RecordingPulseDot({ size = 12, onClick, title, class: className 
     <span
       class={`inline-flex shrink-0 ${onClick ? 'pointer-events-auto cursor-pointer' : ''} ${className}`}
       title={title}
+      {...(onClick ? PRESSABLE : {})}
       onClick={onClick}
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ overflow: 'visible' }}>

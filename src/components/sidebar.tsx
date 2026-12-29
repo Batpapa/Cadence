@@ -7,9 +7,10 @@ import { addTouchDragSupport } from './touchDrag';
 import { promptModal } from './modal';
 import { DeckIcon, FolderIcon, FolderOpenIcon, ExpandAllIcon, CollapseAllIcon, PlusIcon } from './icons';
 import { IconButton } from './ui';
-import { findParentFolder } from '../services/deckService';
-import { deckAvailability, deckEase } from '../services/knowledgeService';
+import { findParentFolder, folderChainIds, isFolderDescendant } from '../services/deckService';
+import { deckAvailability, deckEase, reviewStatesOf } from '../services/knowledgeService';
 import { t } from '../services/i18nService';
+import { PRESSABLE } from './pressable';
 
 // Folders are expanded by default; this tracks the ones manually collapsed —
 // kept module-level (not component state) so it survives navigation/remounts,
@@ -72,11 +73,21 @@ function removeFromParent(s: AppState, _type: 'folder' | 'deck', id: string): vo
   }
 }
 
-function isFolderDescendant(s: AppState, ancestorId: string, targetId: string): boolean {
-  const folder = s.folders[ancestorId];
-  if (!folder) return false;
-  if (folder.folderIds.includes(targetId)) return true;
-  return folder.folderIds.some(subId => isFolderDescendant(s, subId, targetId));
+/** Whether `drag` may be dropped there: not on itself, and never a folder
+ *  into itself or one of its own sub-folders. Judged on the folder that would
+ *  RECEIVE it, not on the row under the pointer: dropped before or after a
+ *  deck, a folder goes into that deck's folder — which may be the very one
+ *  being dragged (2026-12-29: it became its own child, and vanished). */
+function mayDrop(
+  s: AppState,
+  drag: { type: 'folder' | 'deck'; id: string },
+  target: { type: 'folder' | 'deck'; id: string },
+  zone: 'before' | 'after' | 'into'
+): boolean {
+  if (drag.id === target.id) return false;
+  if (drag.type !== 'folder') return true;
+  const receiver = zone === 'into' ? target.id : findParentFolder(target.id, target.type, s);
+  return receiver === null || (receiver !== drag.id && !isFolderDescendant(s, drag.id, receiver));
 }
 
 function insertItem(
@@ -129,10 +140,7 @@ function moveSidebarItem(
   target: { type: 'folder' | 'deck'; id: string },
   zone: 'before' | 'after' | 'into'
 ): void {
-  if (drag.id === target.id) return;
-  if (drag.type === 'folder' && target.type === 'folder') {
-    if (isFolderDescendant(s, drag.id, target.id)) return;
-  }
+  if (!mayDrop(s, drag, target, zone)) return;
   removeFromParent(s, drag.type, drag.id);
   insertItem(s, drag, target, zone);
 }
@@ -143,6 +151,9 @@ function moveSidebarItem(
  *  than reusing the node across a different item, same lifetime the vanilla
  *  version got implicitly from rebuilding the whole tree on every change. */
 function useDragHandlers(ref: RefObject<HTMLElement>, type: 'folder' | 'deck', id: string, isFolder: boolean, ctx: AppContext): void {
+  // The state as last drawn: the handlers below are those of the first render.
+  const user = useRef(ctx.user);
+  user.current = ctx.user;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -159,10 +170,14 @@ function useDragHandlers(ref: RefObject<HTMLElement>, type: 'folder' | 'deck', i
       clearDropIndicators();
     };
     const onDragOver = (e: DragEvent) => {
-      if (!dragState || dragState.id === id) return;
+      if (!dragState) return;
+      const zone = getDropZone(e, el, isFolder);
+      // No line where the drop would be refused, and the browser's own
+      // "not here" pointer.
+      if (!mayDrop(user.current, dragState, { type, id }, zone)) { clearDropIndicators(); return; }
       e.preventDefault();
       e.stopPropagation();
-      setDropIndicator(el, getDropZone(e, el, isFolder));
+      setDropIndicator(el, zone);
     };
     const onDragLeave = (e: DragEvent) => {
       if (!el.contains(e.relatedTarget as Node)) clearDropIndicators();
@@ -175,7 +190,7 @@ function useDragHandlers(ref: RefObject<HTMLElement>, type: 'folder' | 'deck', i
       clearDropIndicators();
       const ds = dragState;
       dragState = null;
-      if (ds.id === id) return;
+      if (!mayDrop(user.current, ds, { type, id }, zone)) return;
       ctx.mutate(s => moveSidebarItem(s, ds, { type, id }, zone));
     };
 
@@ -192,11 +207,7 @@ function useDragHandlers(ref: RefObject<HTMLElement>, type: 'folder' | 'deck', i
 // ── Expand / active helpers ───────────────────────────────────────────────────
 
 function expandAncestors(collapsed: Set<string>, id: string, type: 'deck' | 'folder', user: AppState): void {
-  let current: string | null = findParentFolder(id, type, user);
-  while (current) {
-    collapsed.delete(current);
-    current = findParentFolder(current, 'folder', user);
-  }
+  for (const above of folderChainIds(findParentFolder(id, type, user), user)) collapsed.delete(above);
 }
 
 /** Opens every folder above a deck, so its row can be shown — what a guided
@@ -265,13 +276,14 @@ function DeckItem({ ctx, deck, depth }: { ctx: AppContext; deck: Deck; depth: nu
       <span class={`shrink-0 flex items-center justify-center w-6 ${active ? 'text-accent' : 'text-dim'}`}>
         <DeckIcon size={14} />
       </span>
-      <span class="truncate flex-1">{deck.name}</span>
+      <span class="truncate flex-1" {...PRESSABLE}>{deck.name}</span>
       {deck.entries.length > 0 && (() => {
         const user = ctx.user;
         const profileId = user.currentProfileId;
         // Weighted by importance, always (deck.tsx).
-        const avail = deckAvailability(user, profileId, deck, user.cards, user.cardWorks);
-        const ease  = deckEase(profileId, deck, user.cards, user.cardWorks);
+        const stateOf = reviewStatesOf(user);
+        const avail = deckAvailability(user, profileId, deck, user.cards, user.cardWorks, true, stateOf);
+        const ease  = deckEase(profileId, deck, user.cards, user.cardWorks, true, stateOf);
         return (
           <span class="flex gap-0.5 items-center shrink-0">
             <span class={`w-2 h-2 rounded-full ${availabilityColor(avail, ease === 0)}`} title={ease === 0 ? t('deck.neverReviewed') : t('deck.dot.recall', { pct: pct(avail) })} />
@@ -303,7 +315,7 @@ function FolderItem({ ctx, folder, depth }: { ctx: AppContext; folder: Folder; d
         {/* The folder's own icon folds it: a 24 × 32 target on the row's
             height, apart from the name, which opens it. */}
         <span
-          role="button"
+          {...PRESSABLE}
           aria-expanded={isOpen}
           aria-label={t(isOpen ? 'sidebar.folder.collapse' : 'sidebar.folder.expand')}
           title={t(isOpen ? 'sidebar.folder.collapse' : 'sidebar.folder.expand')}
@@ -315,7 +327,7 @@ function FolderItem({ ctx, folder, depth }: { ctx: AppContext; folder: Folder; d
         >
           {isOpen ? <FolderOpenIcon size={14} /> : <FolderIcon size={14} />}
         </span>
-        <span class="truncate flex-1 font-medium">{folder.name}</span>
+        <span class="truncate flex-1 font-medium" {...PRESSABLE}>{folder.name}</span>
       </div>
 
       {isOpen && (

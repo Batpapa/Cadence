@@ -5,7 +5,7 @@ import {
   followAudio, followFrom, type SessionFollow, type FollowFailure, type FollowStatus, type FollowSamples, type FollowAudio,
 } from '../scoreFollowClient';
 import { AudioPlayer, stopCurrentAudio, type AudioPlayerHooks, type Region } from '../../components/audioPlayer';
-import { scoreContour, bareScore, meterOf } from '../../components/syncedScore';
+import { scoreContour, bareScore, meterOf } from '../drawnScore';
 import type { ScoreEditor } from '../../components/scoreEditor';
 import { withPickup } from '../scoreFollow';
 import { ALIGNMENT_SCALE, CARD_SCALE, type QualityScale } from '../../components/followColour';
@@ -238,7 +238,11 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
   const isForced = forced.value;
   const [phase, setPhase] = useState<Phase>({ kind: 'aligning', status: null });
   const [score, setScore] = useState<{ abc: string; meter: string } | null>(null);
-  const samples = useMemo(() => deferred<FollowSamples>(), []);
+  /** What the player waits for. Made anew by the version that follows one
+   *  which left it nothing to play, with a player that loads again: it loads
+   *  once, and had kept the first one's error (2026-12-29). */
+  const [samples, setSamples] = useState(() => deferred<FollowSamples>());
+  const refused = useRef(false);
   /** The player has them: a version aligned after that is not decoded again
    *  (followAudio keeps what the recording alone gave). */
   const samplesIn = useRef(false);
@@ -279,13 +283,21 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
     // its score, as the score viewer's synth loops.
     loop: true,
     ...(target.kind === 'passage' && target.home ? { home: firstRegion() } : {}),
-  }), []);
+  }), [samples]);
 
   // The score's text, the samples, then the alignment — again for each
   // version, the player left as it is.
   useEffect(() => {
     let cancelled = false;
     const stopWork = new AbortController();
+    const wanted = refused.current ? deferred<FollowSamples>() : samples;
+    if (refused.current) { refused.current = false; setSamples(wanted); }
+    /** Nothing to play: said by the player, unless it has its samples. */
+    const refuse = (e: unknown) => {
+      if (cancelled || samplesIn.current) return;
+      refused.current = true;
+      wanted.reject(e);
+    };
     setPhase({ kind: 'aligning', status: null });
     const abc = bareScore(shown);
     const meter = meterOf(shown);
@@ -295,27 +307,27 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
         const setStatus = (status: FollowStatus) => { if (!cancelled) setPhase(p => (p.kind === 'aligning' ? { kind: 'aligning', status } : p)); };
         const [contour, audio] = await Promise.all([scoreContour(abc, meter), getAudio(setStatus, stopWork.signal)]);
         if (cancelled) return;
-        if (!audio) { samples.reject(new Error(failureText('no_audio'))); setPhase({ kind: 'failed', reason: 'no_audio' }); return; }
+        if (!audio) { refuse(new Error(failureText('no_audio'))); setPhase({ kind: 'failed', reason: 'no_audio' }); return; }
         if (!contour) { setPhase({ kind: 'failed', reason: 'no_contour' }); return; }
         const result = await followAudio(audio, contour, isEdited ? undefined : settingOfVersion(shown),
           target.kind === 'passage' ? { start: target.start, end: target.end } : null,
           setStatus,
           stopWork.signal,
           // Only the first time counts: the player has its samples already.
-          samplesIn.current ? undefined : (s) => { samplesIn.current = true; samples.resolve(s); });
+          samplesIn.current ? undefined : (s) => { samplesIn.current = true; wanted.resolve(s); });
         if (cancelled) return;
         if (typeof result === 'string') {
           // Nothing to play when nothing was decoded — the recording
           // unreadable, or the tune not found in it — and the player would
-          // wait for it for ever. A no-op once it has its samples.
-          samples.reject(new Error(failureText(result)));
+          // wait for it for ever.
+          refuse(new Error(failureText(result)));
           setPhase({ kind: 'failed', reason: result });
           return;
         }
         setPhase({ kind: 'ready', follow: withPickup(result, meter) });
       } catch (err) {
         console.error('[score-follow]', err);
-        samples.reject(err);
+        refuse(err);
         if (!cancelled) setPhase({ kind: 'failed', reason: 'error' });
       }
     })();
@@ -409,6 +421,7 @@ function ScoreFollowView({ target, version, edited, getAudio, face, onState, for
     // user — the score is the point of the dialog, it gets the room).
     <div ref={rootRef} class={`flex-1 min-h-0 flex flex-col${page ? '' : ' -mx-4 -mt-3.5'}`}>
       <AudioPlayer
+        key={samples}
         // No loop editor on the full page: its dialog would open under it
         // (AudioPlayerHooks.noLoopEditor).
         hooks={{ ...hooks, region, noLoopEditor: page }}

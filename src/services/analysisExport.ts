@@ -1,11 +1,11 @@
 import type { Analysis, Detection } from '../session/model';
-import { toDateStr } from '../utils';
+import { toDateStr, csvField } from '../utils';
 import { downloadBlob, downloadTextFile } from './fileTransfer';
-import { withChains } from '../session/ui/timelineModel';
+import { withChains } from '../session/timelineModel';
 import { inBeats } from '../session/tempoSummary';
 import type { Beat } from '../session/liveFollow';
 import { buildZip, type ZipEntry } from './zip';
-import { safeFileName } from './attachmentNames';
+import { safeFileName, sanitizeFileBase } from './attachmentNames';
 import { theSessionNumberOf } from '../session/recognition/indexedId';
 import { titleOrUnnamed } from '../session/unnamedTune';
 import { certaintyOf, certaintyPercent } from '../session/recognition/certainty';
@@ -57,7 +57,7 @@ function absoluteOf(session: Analysis): ((t: number, start?: boolean) => string)
 }
 
 function safeName(session: Analysis): string {
-  return (session.name || 'analysis').replace(/[^\w-]+/g, '_');
+  return sanitizeFileBase(session.name) || 'analysis';
 }
 
 /** Chronological, and defensively so: the order detections sit in is an
@@ -188,15 +188,6 @@ export function exportAnalysisTXT(session: Analysis, opts: TextReportOptions = {
     `${safeName(session)}-detections.txt`, 'text/plain;charset=utf-8');
 }
 
-/** RFC 4180-ish: quote only when needed, double the quotes inside, and flatten
- *  newlines rather than emitting a multi-line field. Same rule the card CSV
- *  export uses — kept identical on purpose so the two files behave the same in
- *  a spreadsheet. */
-function escape(v: string): string {
-  const s = v.replace(/\n|\r\n?/g, '\\n');
-  return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
 /** The beat's name in the CSV, which, like its headers, is in English. */
 const BEAT_NAME: Record<Beat['unit'], string> = {
   quaver: 'quaver', crotchet: 'crotchet', dottedCrotchet: 'dotted crotchet', minim: 'minim', dottedMinim: 'dotted minim',
@@ -263,7 +254,7 @@ export function analysisCsv(session: Analysis, nameOf: NameOf = rawName, setBrea
     ]);
   });
 
-  return rows.map(r => r.map(escape).join(',')).join('\r\n');
+  return rows.map(r => r.map(csvField).join(',')).join('\r\n');
 }
 
 // ── The Detections tab, across analyses (2026-10-28) ─────────────────────────
@@ -319,7 +310,7 @@ export function detectedTunesCsv(lines: readonly DetectedTuneLine[]): string {
       l.tuneIds.map(theSessionUrl).filter(Boolean).join('; '),
     ]);
   }
-  return rows.map(r => r.map(escape).join(',')).join('\r\n');
+  return rows.map(r => r.map(csvField).join(',')).join('\r\n');
 }
 
 export function exportDetectedTunesCSV(lines: readonly DetectedTuneLine[]): void {

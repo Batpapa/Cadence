@@ -60,6 +60,15 @@ describe('cardIndexTunes', () => {
     expect(tunes.find(t => t.cardId === 'b')!.versions[0]!.abc).toContain('T:B');
   });
 
+  it('takes a tune typed without its K:, not a text that is no music', async () => {
+    const tunes = await cardIndexTunes({
+      a: tuneCard('a', [file('X:1\nT:A\nM:6/8\n|:"D"DFA AFA|!accent!B3 "la" ~A3:|')]),
+      b: tuneCard('b', [file('T:B\nThe same in D, | see the other card |')]),
+    });
+    expect(tunes.map(t => t.cardId)).toEqual(['a']);
+    expect(tunes[0]!.versions[0]!.meter).toBe('6/8');
+  });
+
   // Offline, the last text a link gave on this device stands in for it.
   it('keeps what a link gave, and uses it when the link cannot be had', async () => {
     const cards = { b: tuneCard('b', [link('https://x.org/b.abc')]) };

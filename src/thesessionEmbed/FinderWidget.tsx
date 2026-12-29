@@ -4,7 +4,7 @@ import { tIn, type Lang } from '../services/i18nService';
 import { copyText } from '../services/fileTransfer';
 import { TUNESET_NAME_SEPARATOR } from '../services/stateNormalise';
 import { certaintyOf, certaintyPercent, levelOf, variantCertainty } from '../session/recognition/certainty';
-import { withChains } from '../session/ui/timelineModel';
+import { withChains } from '../session/timelineModel';
 import { viterbiPickOf, type Detection, type DetectionAlternate } from '../session/model';
 import { theSessionNumberOf } from '../session/recognition/indexedId';
 import { TuneFinder, canOfferCapture, type FinderStatus, type Run, type SourceKind } from './tuneFinder';

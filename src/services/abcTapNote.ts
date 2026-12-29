@@ -14,6 +14,12 @@ export interface MidiPitch { pitch: number; duration?: number; instrument?: numb
 /** A grace note, as abcjs leaves it (`midiGraceNotePitches`). */
 export interface MidiGracePitch { pitch: number; instrument?: number; cents?: number }
 
+/** The pitches so many semitones up or down: a stave drawn transposed
+ *  (`visualTranspose`) leaves them in the key written. */
+export function shiftedPitches(pitches: readonly MidiPitch[], semitones: number): MidiPitch[] {
+  return pitches.map(p => ({ ...p, pitch: p.pitch + semitones }));
+}
+
 /** One voice of what is played: its instrument and its notes in turn. */
 export interface TapTrack { instrument: number; notes: { pitch: number; seconds: number; volume: number; cents?: number }[] }
 

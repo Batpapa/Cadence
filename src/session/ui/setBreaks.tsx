@@ -2,7 +2,7 @@ import type { ComponentChild } from 'preact';
 import { t } from '../../services/i18nService';
 import { LinkIcon, UnlinkIcon } from '../../components/icons';
 import { fmtLongTime } from './sessionUiShared';
-import type { ListAnn, ListChain, ListGap } from './timelineModel';
+import type { ListAnn, ListChain, ListGap } from '../timelineModel';
 
 // ── Unjoining and joining sets by hand (2026-10-20) ──────────────────────────
 // The controls for model.ts's opensSet, shared by the summary and the two

@@ -2,8 +2,8 @@
 
 Turns an ABC tune into a recognition contour: one symbol per quaver (FolkFriend's index format), the
 melody as it is played — repeats unfolded, the first voice, the highest note of a chord, the ornaments
-out. Cadence makes with it the contours of the user's cards and of the settings a downloaded index
-gives no contour for (`src/session/recognition/abcContour.ts`, in the recognition worker).
+out. Cadence makes with it the contours of TheSession's index, built on the device, of the user's
+cards and of the settings a downloaded index gives no contour for (`src/session/recognition/abcContour.ts`, in the recognition worker).
 
 How it reads ABC, case by case, and where it departs from abc2midi and from abcjs (in French):
 [`docs/abc-reading.md`](../../docs/abc-reading.md).

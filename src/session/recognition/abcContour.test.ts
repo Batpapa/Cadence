@@ -61,6 +61,23 @@ describe('abcContour', () => {
     expect(abcContour(file)).toBe(s.contour);
   });
 
+  it('reads a hornpipe as a reel of the same notes', () => {
+    const tune = (r: string) => abcContour(`X:1\nT:t\nR: ${r}\nM:4/4\nL:1/8\nK:C\nCDEF GABc|cBAG FEDC|`);
+    expect(tune('hornpipe')).toBe('moqrtvxyyxvtrqom');
+    expect(tune('hornpipe')).toBe(tune('reel'));
+  });
+
+  // What abcjs draws and plays with less of a header than the reader wants.
+  it('reads a tune without its X:, without its K:, or whose key cannot be read, as abcjs does', () => {
+    const head = 'T:t\nM:4/4\nL:1/8\n', music = 'CDEF GABc|';
+    expect(abcContour(`${head}K:G\n${music}`)).toBe(abcContour(`X:1\n${head}K:G\n${music}`));
+    for (const abc of [`X:1\n${head}${music}`, `${head}${music}`, music, `X:1\n${head}K:g\n${music}`, `${head}K:\r\n${music}`]) {
+      expect(abcContour(abc), abc).toBe('moqrtvxy');
+    }
+    // the key written in the music is read
+    expect(abcContour(`${head}[K:G]${music}`)).toBe('moqstvxy');
+  });
+
   it('leaves the ornaments out of a file, not its header', () => {
     const head = 'X:1\nT:Tom~Jerry {x}\nM:4/4\nL:1/8\nK:D\n';
     expect(abcContour(head + 'dBAF ~A3 f|{g}e2 !roll!d2|')).toBe(abcContour(head + 'dBAF A3 f|e2 d2|'));
@@ -68,5 +85,6 @@ describe('abcContour', () => {
 
   it('gives nothing for text that is not music', () => {
     expect(abcContour('hello')).toBeNull();
+    expect(abcContour('T:notes\nPlayed at the cafe | in D, then in G |')).toBeNull();
   });
 });

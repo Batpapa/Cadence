@@ -1,5 +1,5 @@
 import { focusIfDesktop } from '../services/device';
-import { renderMarkdown } from './markdown';
+import { renderMarkdown, plainNotes } from './markdown';
 import { t } from '../services/i18nService';
 import { decodeAbc } from '../services/abcService';
 import { askUnsavedChanges } from './modal';
@@ -37,7 +37,7 @@ export function mountTextViewer(ctx: ViewerContext): void {
     renderMarkdown(text, { breaks: true }).then(html => {
       rendered.innerHTML = html;
       rendered.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
-    }).catch(() => { rendered.textContent = text; });
+    }).catch(() => { rendered.replaceChildren(plainNotes(text)); });
   };
 
   if (!save) {

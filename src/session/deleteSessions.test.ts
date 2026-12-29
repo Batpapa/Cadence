@@ -19,7 +19,7 @@ vi.mock('idb', () => {
     get: (s: string, k: string) => Promise.resolve(store(s).get(k)),
     put: (s: string, v: unknown, k: string) => { store(s).set(k, v); return Promise.resolve(); },
     delete: (s: string, k: string) => { store(s).delete(k); return Promise.resolve(); },
-    transaction: () => ({ store: { delete: () => Promise.resolve() }, done: Promise.resolve() }),
+    transaction: () => ({ store: { delete: () => Promise.resolve(), getAllKeys: () => Promise.resolve([]), getAll: () => Promise.resolve([]) }, done: Promise.resolve() }),
     close: () => {},
   };
   return { openDB: () => Promise.resolve(db) };
@@ -42,7 +42,11 @@ vi.mock('../store', () => ({
   mutate: (fn: (s: typeof store.state) => void) => { store.writes++; fn(store.state); return Promise.resolve(); },
 }));
 vi.mock('../services/storageService', () => ({ refreshStorageEstimate: () => Promise.resolve() }));
-vi.mock('./liveBackup', () => ({ settleLiveBackup: () => Promise.resolve() }));
+const discarded = vi.hoisted(() => [] as string[]);
+vi.mock('./liveBackup', () => ({
+  settleLiveBackup: () => Promise.resolve(),
+  discardLiveBackup: (id: string) => { discarded.push(id); return Promise.resolve('deleted'); },
+}));
 
 vi.stubGlobal('IDBKeyRange', { bound: () => null });
 
@@ -61,6 +65,16 @@ beforeEach(async () => {
   store.state = { id: 'u1', modules: { 'tune-analyser': { sessions: {} } } };
   await initSessionDbForUser('u1');
   store.writes = 0;
+});
+
+// Left on Drive, it came back as an interrupted recording (2026-12-29).
+it('a deleted recording takes its live backup along, an import has none', async () => {
+  addSession('s1');
+  addSession('s2');
+  mod().sessions.s2!.source = 'import';
+  discarded.length = 0;
+  for (const leftover of await deleteSessions(['s1', 's2'])) await leftover.clear();
+  expect(discarded).toEqual(['s1']);
 });
 
 describe('deleteSessions', () => {

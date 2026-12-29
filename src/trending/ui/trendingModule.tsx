@@ -17,9 +17,10 @@ import type { Card } from '../../types';
 import { appState, mutate, navigate, replaceRoute } from '../../store';
 import { timeAgo, externalSourceLink } from '../../utils';
 import { Sparkline } from './sparkline';
-import { mutateWithRule } from '../../services/attachmentStore';
+import { fileFetchedCards } from '../../services/fetchedCards';
 import { addCardsToDecks } from '../../services/deckService';
 import { DateField } from '../../components/dateField';
+import { PRESSABLE } from '../../components/pressable';
 
 export interface TrendingRouteParams {
   from?: string;
@@ -120,17 +121,12 @@ function TrendingRow({ row, rank, gainMode, getTune, getPinnedDeckIds, library }
 
   /** Writes an already-fetched card — the tune is downloaded BEFORE the deck
    *  question, so a failed lookup never wastes the answer and dismissing the
-   *  modal imports nothing. The externalId is re-checked inside the transaction
-   *  because that gap is wide enough for the tune to arrive by another route. */
+   *  modal imports nothing. fileFetchedCards looks the externalId up again,
+   *  that gap being wide enough for the tune to arrive by another route. */
   const commitAdd = async (card: Card, deckIds: string[]) => {
     setActionBusy(true);
     try {
-      await mutateWithRule(s => {
-        const existing = findByExternalId(externalId, s.cards);
-        const id = existing?.id ?? card.id;
-        if (!existing) s.cards[id] = card;
-        addCardsToDecks(s, deckIds, [id]);
-      });
+      await fileFetchedCards([card], deckIds);
       setActionError(false);
     } catch {
       setActionError(true);
@@ -237,6 +233,7 @@ function TrendingRow({ row, rank, gainMode, getTune, getPinnedDeckIds, library }
           {known ? (
             <span
               class="block w-fit max-w-full break-words leading-snug text-sm text-primary cursor-pointer hover:text-accent transition-colors"
+              {...PRESSABLE}
               onClick={() => navigate({ view: 'card', cardId: known.id })}
             >
               {row.name}
@@ -293,6 +290,8 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
    *  field with an incomplete or impossible date goes back to. */
   const acceptedFromRef = useRef('');
   const acceptedToRef = useRef('');
+  /** The start was picked, not the default one: only then is it remembered. */
+  const fromChosenRef = useRef(!!initial?.from);
   const acceptFrom = (v: string) => { acceptedFromRef.current = v; setFromText(v); };
   const acceptTo = (v: string) => { acceptedToRef.current = v; setToText(v); };
 
@@ -324,12 +323,16 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
 
   // Persists the current filter params (not the deck-picker target, which
   // stays session-only) — where is env's business. Restored on next mount.
-  const pushRoute = (db: PopularityDb, gm: GainMode, th: string, si: number, ei: number, df = deflate) => {
+  const pushRoute = (db: PopularityDb, gm: GainMode, th: string, ei: number, df = deflate) => {
+    const upToNow = ei >= db.snapshots.length - 1;
     env.saveParams({
       // The dates as chosen, so coming back shows what was chosen; they
-      // resolve to the same snapshots on the way in.
-      from: acceptedFromRef.current || (db.snapshots[si] ? toDateInputValue(db.snapshots[si]!) : undefined),
-      to: acceptedToRef.current || (db.snapshots[ei] ? toDateInputValue(db.snapshots[ei]!) : undefined),
+      // resolve to the same snapshots on the way in. Those nobody chose are
+      // left out: "up to now", kept as a date, was three weeks old for who
+      // came back three weeks later. A chosen end keeps its start with it: the
+      // default one moves on, and would pass it one day.
+      from: fromChosenRef.current || !upToNow ? acceptedFromRef.current : undefined,
+      to: upToNow ? undefined : acceptedToRef.current,
       gainMode: gm,
       // Not `Number(th) || undefined`: 0 is a threshold someone chose ("every
       // tune"), and that dropped it, so coming back restored the default 300.
@@ -393,7 +396,7 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
       setStartIdx(si);
       setEndIdx(ei);
       recompute(db, gainMode, threshValue, si, ei);
-      pushRoute(db, gainMode, threshValue, si, ei);
+      pushRoute(db, gainMode, threshValue, ei);
       const time = timeAgo(new Date(db.snapshots[db.snapshots.length - 1]!).getTime());
       setStatus(stale === null ? t('trending.updated', { time })
         : <InlineStatus tone="warn">{t('trending.stale', { time, cause: failureCause(stale) })}</InlineStatus>);
@@ -473,10 +476,11 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
               onChange={(v) => {
                 if (!inHistory(dbState, v) || v > acceptedToRef.current) return false;
                 acceptFrom(v);
+                fromChosenRef.current = true;
                 const si = Math.min(closestSnapshotIndex(dbState.snapshots, new Date(v).getTime()), endIdx);
                 setStartIdx(si);
                 recompute(dbState, gainMode, threshValue, si, endIdx);
-                pushRoute(dbState, gainMode, threshValue, si, endIdx);
+                pushRoute(dbState, gainMode, threshValue, endIdx);
                 return true;
               }}
             />
@@ -497,7 +501,7 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
                 const ei = Math.max(closestSnapshotIndex(dbState.snapshots, new Date(v).getTime()), startIdx);
                 setEndIdx(ei);
                 recompute(dbState, gainMode, threshValue, startIdx, ei);
-                pushRoute(dbState, gainMode, threshValue, startIdx, ei);
+                pushRoute(dbState, gainMode, threshValue, ei);
                 return true;
               }}
             />
@@ -508,7 +512,7 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
             onChange={(gm) => {
               setGainMode(gm);
               recompute(dbState, gm, threshValue, startIdx, endIdx);
-              pushRoute(dbState, gm, threshValue, startIdx, endIdx);
+              pushRoute(dbState, gm, threshValue, endIdx);
             }}
             options={[
               { value: 'absolute', label: t('trending.gainAbsolute') },
@@ -527,7 +531,7 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
               onChange={(on) => {
                 setDeflate(on);
                 recompute(dbState, gainMode, threshValue, startIdx, endIdx, on);
-                pushRoute(dbState, gainMode, threshValue, startIdx, endIdx, on);
+                pushRoute(dbState, gainMode, threshValue, endIdx, on);
               }}
             />
             <span class="text-xs text-muted">{t('trending.deflate')}</span>
@@ -545,12 +549,13 @@ export function TrendingModule({ initial, env = APP_ENV }: { initial?: TrendingR
               type="number"
               min="0"
               class={`${FIELD_CLASS} w-16`}
+              aria-label={t('trending.minTunebooks')}
               value={threshValue}
               onInput={(e) => {
                 const v = (e.target as HTMLInputElement).value;
                 setThreshValue(v);
                 recompute(dbState, gainMode, v, startIdx, endIdx);
-                pushRoute(dbState, gainMode, v, startIdx, endIdx);
+                pushRoute(dbState, gainMode, v, endIdx);
               }}
             />
           </div>

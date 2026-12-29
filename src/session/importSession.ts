@@ -3,7 +3,7 @@ import { createFileSource } from './audio/sources';
 import type { PcmSource } from './audio/sources';
 import { RecognitionClient } from './recognitionClient';
 import { describeFailure } from '../services/networkRequest';
-import { saveSessionMeta, saveSessionAudio, replaceSessionAudioCopy, isSessionAudioSynced } from './db';
+import { saveSessionMeta, saveReanalysis, loadSessionMeta, forgetSessionAudio, saveSessionAudio, replaceSessionAudioCopy, isSessionAudioSynced } from './db';
 import { keepRecordings } from './keepRecordings';
 import { ANALYSIS_SAMPLE_RATE, HOP_S_IMPORT, IMPORT_MIN_S } from './sessionConfig';
 import { FOLLOW_HOP } from '../../transcriptor/src/unified/recipe.ts';
@@ -12,8 +12,7 @@ import { withSets } from './tunesets';
 import { DetectionTracker } from './detectionState';
 import type { IndexProgress } from './recognition/indexStore';
 import type { BoundAligner } from './boundSuggestClient';
-import type { FinishingState } from './ui/finishingModal';
-import { FinishingSteps } from './finishingSteps';
+import { FinishingSteps, type FinishingState } from './finishingSteps';
 import { clockOf, type SessionClock } from './reviewLink';
 import { NoveltyStore, type TempoReading } from './liveTempo';
 import { withTempo, DetectionTempoCache, insideTempo } from './tempoSummary';
@@ -93,6 +92,20 @@ export interface ImportSessionCallbacks {
   onError?: (message: string) => void;
 }
 
+/** What a re-analysis takes from the analysis it replaces as it is — save()
+ *  builds the new one from scratch and would otherwise drop it: the user's
+ *  notes, and the versions a received analysis brought with it, which its kept
+ *  detections still name and this device may have nowhere else
+ *  (cardIndexSource.ts, externalIndex.ts). */
+function carriedByReanalysis({ notes, cardVersions, indexVersions, indexes }: Analysis): Partial<Analysis> {
+  return {
+    ...(notes ? { notes } : {}),
+    ...(cardVersions ? { cardVersions } : {}),
+    ...(indexVersions ? { indexVersions } : {}),
+    ...(indexes ? { indexes } : {}),
+  };
+}
+
 export class ImportSession {
   private cb: ImportSessionCallbacks;
   private phase: ImportPhase = 'idle';
@@ -140,14 +153,10 @@ export class ImportSession {
    *  in the summary. */
   dateOverride: string | null = null;
   /** Overrides the persisted session's `source` on save() — only set when
-   *  re-analyzing an existing session (sessionModule.ts's startReanalyze), so
+   *  re-analyzing an existing session (sessionModule.tsx's startReanalyze), so
    *  a live recording re-processed this way still shows as "live" in the
    *  library, not "import". null = the normal fresh-import behavior. */
   sourceOverride: Analysis['source'] | null = null;
-  /** The notes of the analysis being re-analyzed, carried over by save() —
-   *  which builds the Analysis from scratch and would otherwise drop them.
-   *  Undefined for a fresh import. */
-  notes: string | undefined = undefined;
   /** The pauses of the live recording being re-analyzed (Analysis.pauses),
    *  carried over by save() and heeded when bounds are put on the passes.
    *  Empty for a fresh import: a file has none anyone knows of. */
@@ -160,13 +169,32 @@ export class ImportSession {
   /** The analysis being re-analysed, once its marks are carried over
    *  (carryOver). Null for a fresh import. */
   private previous: Analysis | null = null;
+  /** Whether what this saves takes the place of an analysis already there. */
+  get replacesAnalysis(): boolean { return this.previous !== null; }
+  private rated: (d: Detection) => boolean = () => false;
+  /** The analysis being re-analysed was deleted meanwhile, on this device or
+   *  another: nothing was saved, start() resolved null. */
+  gone = false;
 
   /** A re-analysis (2026-12-17): what the user put on the analysis being
    *  redone carries over — see detectionState.ts's carryOver. Before start().
    *  `rated`: whether a detection of it holds a rating. */
   carryOver(previous: Analysis, rated: (d: Detection) => boolean): void {
     this.previous = previous;
+    this.rated = rated;
     this.tracker.carryOver(previous, rated);
+  }
+
+  /** The analysis being redone as it stands NOW, taken in just before the save
+   *  (2026-12-29): its summary stays open to edits while this runs, and a Drive
+   *  copy can bring some too — all of it was overwritten. What it says of
+   *  itself — name, date — is taken unless this screen changed it. */
+  private carryLatest(previous: Analysis, now: Analysis): void {
+    if (this.name === previous.name) this.name = now.name;
+    if (this.dateOverride === previous.date) this.dateOverride = now.date;
+    this.tracker.carryOver(now, this.rated);
+    this.tracker.settleCarried();
+    this.previous = now;
   }
 
   /** What dates the analysis's seconds (reviewLink.ts): the date given, and the
@@ -222,7 +250,8 @@ export class ImportSession {
   /**
    * Runs the full import. Returns the saved session, or null when cancelled —
    * call keepPartial() afterwards to save what was recognised anyway. Deleting
-   * the analysis (cancel({ discard: true })) never gets that offer.
+   * the analysis (cancel({ discard: true })) never gets that offer. Null too
+   * when the analysis it re-ran was deleted meanwhile (`gone`).
    */
   async start(): Promise<Analysis | null> {
     try {
@@ -408,8 +437,9 @@ export class ImportSession {
     this.source?.stop();
   }
 
-  /** After a cancellation: save the partially analysed session anyway. */
-  async keepPartial(): Promise<Analysis> {
+  /** After a cancellation: save the partially analysed session anyway. Null as
+   *  for start(): the analysis it re-ran is gone. */
+  async keepPartial(): Promise<Analysis | null> {
     this.setPhase('saving');
     return this.save();
   }
@@ -638,8 +668,47 @@ export class ImportSession {
     return stripped;
   }
 
-  private async save(): Promise<Analysis> {
+  /** Nothing saved: an edit never brings a deleted analysis back
+   *  (mutateAnalysis), and neither does a re-analysis of it. */
+  private deletedMeanwhile(): null {
+    this.gone = true;
+    this.discardOnCancel = true; // nothing to offer to keep
+    this.setPhase('cancelled');
+    return null;
+  }
+
+  private async save(): Promise<Analysis | null> {
     this.setPhase('saving');
+    // Before the recording, which would otherwise be stored again for nothing.
+    if (this.previous && !await loadSessionMeta(this.sessionId)) return this.deletedMeanwhile();
+    // A video's picture is dropped before anything is stored — see
+    // extractAudioOnly for what is and is not allowed to happen to the file.
+    // Everything else is stored untouched: no webm duration bug, native
+    // seeking, and the exact bytes that were analysed.
+    //
+    // A re-analysis that had to repair the recording replaces it everywhere
+    // (2026-12-13, the user: « si l'audio a dû être réparé, il faut sauvegarder
+    // l'audio et l'écraser »): kept here, even when it was only brought down
+    // from Drive for the occasion, and its copy on Drive replaced — the
+    // analysis now times the repaired one, which another device must play. A
+    // new import keeps to "Keep the recordings", repaired or not.
+    // Here first, then Drive's copy replaced — the new file up before the old
+    // one goes: whatever fails, the recording is still somewhere, the repaired
+    // one here and the old one on Drive until the new one is there.
+    // Not on Drive yet: saved as any other, the user's standing choice deciding.
+    if (this.repaired && this.sourceOverride !== null) {
+      const onDrive = await isSessionAudioSynced(this.sessionId);
+      await saveSessionAudio(this.sessionId, this.playbackFile, onDrive ? false : undefined);
+      if (onDrive) await replaceSessionAudioCopy(this.sessionId).catch(() => { /* retried by the automatic copy */ });
+    } else if (this.keepAudio) {
+      await saveSessionAudio(this.sessionId, this.playbackFile);
+    }
+    // The recording written, which takes a while: only now is the analysis
+    // read, the last thing before it is replaced.
+    if (this.previous) {
+      const now = await loadSessionMeta(this.sessionId);
+      if (now) this.carryLatest(this.previous, now);
+    }
     // this.getDetections() is now trustworthy as the FINAL result, not just
     // a live snapshot: viterbiSegmenter.ts only marks a segment `finalized`
     // once ViterbiResult.convergedThroughIndex (an exact, provable property
@@ -667,33 +736,16 @@ export class ImportSession {
       source: this.sourceOverride ?? 'import',
       annotations: withTempo(this.getDetections(), this.novelty),
       ...withSets(this.tracker.finalSets(() => crypto.randomUUID())),
-      ...(this.notes ? { notes: this.notes } : {}),
+      ...(this.previous ? carriedByReanalysis(this.previous) : {}),
       ...(this.pauses.length ? { pauses: [...this.pauses] } : {}),
       ...(this.pauseDurations.length ? { pauseDurations: [...this.pauseDurations] } : {}),
     };
-    // A video's picture is dropped before anything is stored — see
-    // extractAudioOnly for what is and is not allowed to happen to the file.
-    // Everything else is stored untouched: no webm duration bug, native
-    // seeking, and the exact bytes that were analysed.
-    //
-    // A re-analysis that had to repair the recording replaces it everywhere
-    // (2026-12-13, the user: « si l'audio a dû être réparé, il faut sauvegarder
-    // l'audio et l'écraser »): kept here, even when it was only brought down
-    // from Drive for the occasion, and its copy on Drive replaced — the
-    // analysis now times the repaired one, which another device must play. A
-    // new import keeps to "Keep the recordings", repaired or not.
-    // Here first, then Drive's copy replaced — the new file up before the old
-    // one goes: whatever fails, the recording is still somewhere, the repaired
-    // one here and the old one on Drive until the new one is there.
-    // Not on Drive yet: saved as any other, the user's standing choice deciding.
-    if (this.repaired && this.sourceOverride !== null) {
-      const onDrive = await isSessionAudioSynced(session.id);
-      await saveSessionAudio(session.id, this.playbackFile, onDrive ? false : undefined);
-      if (onDrive) await replaceSessionAudioCopy(session.id).catch(() => { /* retried by the automatic copy */ });
-    } else if (this.keepAudio) {
-      await saveSessionAudio(session.id, this.playbackFile);
+    if (!this.previous) await saveSessionMeta(session);
+    else if (!await saveReanalysis(session)) {
+      // Deleted while its recording was being written: that copy goes too.
+      await forgetSessionAudio(session.id).catch(() => { /* nothing names it any more: the local sweep takes it */ });
+      return this.deletedMeanwhile();
     }
-    await saveSessionMeta(session);
     // A re-analysis, saved: its ratings follow their detections now (held back
     // while it ran — afterChange), then the clips (clips.tsx's rekeyClips).
     // Best-effort, the analysis is saved.

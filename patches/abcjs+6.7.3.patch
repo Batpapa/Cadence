@@ -1016,6 +1016,146 @@ index 4955df5..49f88e6 100644
  ChordTrack.prototype.gChordOn = function (element) {
  	if (!this.chordsOff)
  		this.gChordTacet = element.tacet;
+diff --git a/node_modules/abcjs/src/synth/create-synth.js b/node_modules/abcjs/src/synth/create-synth.js
+index 059a18d..5b13ce9 100644
+--- a/node_modules/abcjs/src/synth/create-synth.js
++++ b/node_modules/abcjs/src/synth/create-synth.js
+@@ -144,7 +144,8 @@ function CreateSynth() {
+ 					if (noteName) {
+ 						if (!allNotes[inst])
+ 							allNotes[inst] = {};
+-						if (!soundsCache[inst] || !soundsCache[inst][noteName])
++						// [Cadence patch] `failed`: loaded again, see load-note.js
++						if (!soundsCache[inst] || !soundsCache[inst][noteName] || soundsCache[inst][noteName].failed)
+ 							allNotes[inst][noteName] = true;
+ 						else {
+ 							var label2 = inst+":"+noteName
+diff --git a/node_modules/abcjs/src/synth/load-note.js b/node_modules/abcjs/src/synth/load-note.js
+index 7b45ed8..7a45612 100644
+--- a/node_modules/abcjs/src/synth/load-note.js
++++ b/node_modules/abcjs/src/synth/load-note.js
+@@ -4,39 +4,96 @@
+ // name = the pitch name (e.g. "A3")
+ var soundsCache = require("./sounds-cache");
+ 
++// [Cadence patch] The samples are kept on the device: they come from another
++// site, whose copies the browser holds for ten minutes, so without a network
++// the synth had nothing to play. The same cache name is in Cadence's
++// src/services/soundSamples.ts and src/sw.js.
++var SOUND_CACHE = "cadence-sounds";
++var LOAD_TIMEOUT_MS = 30000;
++
++// No Cache API (insecure page), or a browser refusing it: null, and the
++// network alone, as before.
++var openSounds = function () {
++	if (typeof caches === "undefined") return Promise.resolve(null);
++	try {
++		return caches.open(SOUND_CACHE).catch(function () { return null; });
++	} catch (e) {
++		return Promise.resolve(null);
++	}
++};
++
++// `soundUnavailable`: the network's failure, which the app tells apart from a
++// sound that would not decode. `soundStatus`: the server's answer, if any.
++var unavailable = function (noteUrl, status) {
++	var err = Error("Can't load sound at " + noteUrl + (status ? ' status=' + status : ''));
++	err.soundUnavailable = true;
++	err.soundStatus = status;
++	return err;
++};
++
++var download = function (noteUrl) {
++	return new Promise(function (resolve, reject) {
++		var xhr = new XMLHttpRequest();
++		xhr.open("GET", noteUrl, true);
++		xhr.responseType = "arraybuffer";
++		xhr.timeout = LOAD_TIMEOUT_MS;
++		xhr.onload = function () {
++			if (xhr.status !== 200) reject(unavailable(noteUrl, xhr.status));
++			else resolve(xhr.response);
++		};
++		xhr.onerror = xhr.ontimeout = function () {
++			reject(unavailable(noteUrl, 0));
++		};
++		xhr.send();
++	});
++};
++
++var decode = function (audioContext, data, noteUrl) {
++	return new Promise(function (resolve, reject) {
++		var maybePromise = audioContext.decodeAudioData(data, resolve, function () {
++			reject(Error("Can't decode sound at " + noteUrl));
++		});
++		// In older browsers `BaseAudioContext.decodeAudio()` did not return a promise
++		if (maybePromise && typeof maybePromise.catch === "function") maybePromise.catch(reject);
++	});
++};
++
++var loadSound = async function (noteUrl, audioContext) {
++	var sounds = await openSounds();
++	if (sounds) {
++		try {
++			var kept = await sounds.match(noteUrl);
++			if (kept) return await decode(audioContext, await kept.arrayBuffer(), noteUrl);
++		} catch (e) { /* unreadable: downloaded again, and replaced */ }
++	}
++	var data = await download(noteUrl);
++	// Copied first: decoding empties the buffer it is given. And kept only
++	// once decoded: whatever else answered 200 is not a sound.
++	var copy = sounds ? data.slice(0) : null;
++	var audioBuffer = await decode(audioContext, data, noteUrl);
++	if (copy) sounds.put(noteUrl, new Response(copy, { headers: { "Content-Type": "audio/mp3" } })).catch(function () { /* no room */ });
++	return audioBuffer;
++};
++
+ var getNote = function (url, instrument, name, audioContext) {
+ 	if (!soundsCache[instrument]) soundsCache[instrument] = {};
+ 	var instrumentCache = soundsCache[instrument];
+ 
+-	if (!instrumentCache[name])
+-		instrumentCache[name] = new Promise(function (resolve, reject) {
+-			var xhr = new XMLHttpRequest();
+-			let noteUrl = url + instrument + "-mp3/" + name + ".mp3";
+-			xhr.open("GET", noteUrl, true);
+-			xhr.responseType = "arraybuffer";
+-			xhr.onload = function () {
+-				if (xhr.status !== 200) {
+-					reject(Error("Can't load sound at " + noteUrl + ' status=' + xhr.status));
+-					return
+-				}
+-				var noteDecoded = function(audioBuffer) {
+-					resolve({instrument: instrument, name: name, status: "loaded", audioBuffer: audioBuffer})
+-				}
+-				var maybePromise = audioContext.decodeAudioData(xhr.response, noteDecoded, function () {
+-					reject(Error("Can't decode sound at " + noteUrl));
+-				});
+-				// In older browsers `BaseAudioContext.decodeAudio()` did not return a promise
+-				if (maybePromise && typeof maybePromise.catch === "function") maybePromise.catch(reject);
+-			};
+-			xhr.onerror = function () {
+-				reject(Error("Can't load sound at " + noteUrl));
+-			};
+-			xhr.send();
+-		})
++	// [Cadence patch] A failed load is tried again: it stayed for as long as
++	// the page did, silent even once back online.
++	if (!instrumentCache[name] || instrumentCache[name].failed) {
++		var noteUrl = url + instrument + "-mp3/" + name + ".mp3";
++		var loading = loadSound(noteUrl, audioContext)
++			.then(function (audioBuffer) {
++				return {instrument: instrument, name: name, status: "loaded", audioBuffer: audioBuffer};
++			})
+ 			.catch(err => {
++				loading.failed = true;
+ 				console.error("Didn't load note", instrument, name, ":", err.message);
+ 				throw err;
+ 			});
++		instrumentCache[name] = loading;
++	}
+ 
+ 	return instrumentCache[name];
+ };
 diff --git a/node_modules/abcjs/src/synth/repeats.js b/node_modules/abcjs/src/synth/repeats.js
 index 0bf99b5..89b32f7 100644
 --- a/node_modules/abcjs/src/synth/repeats.js

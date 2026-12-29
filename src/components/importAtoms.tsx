@@ -10,8 +10,9 @@ import { InlineStatus } from './ui';
 import { EyeIcon } from './icons';
 import { t } from '../services/i18nService';
 import { NewerVersionError, updateHeld } from '../services/updateRequired';
-import { sessionRecordingSignal } from '../session/ui/sessionStore';
+import { sessionRecordingSignal } from '../session/sessionStore';
 import { updateReady, applyUpdate } from '../services/updateService';
+import { saveThenLeave } from './leaveSafely';
 
 /** The status line under an import says how it went: an error is red and
  *  marked, a finished import is marked done. Both used to be the same grey
@@ -35,7 +36,7 @@ function NewerVersionLine({ share }: { share: boolean }) {
       {/* Not while a recording or a take would be lost to the reload (the
           header's pill leaves out the analyser's recordings likewise). */}
       {updateReady.value && !sessionRecordingSignal.value && !updateHeld.value && (
-        <button class="btn-primary text-xs" onClick={applyUpdate}>{t('update.button')}</button>
+        <button class="btn-primary text-xs" onClick={() => { void saveThenLeave(t('saveFailure.leave.update'), applyUpdate); }}>{t('update.button')}</button>
       )}
     </span>
   );

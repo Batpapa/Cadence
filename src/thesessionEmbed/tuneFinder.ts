@@ -8,7 +8,7 @@ import { fetchRemoteFile, refusalMessage, RemoteFileError, MAX_REMOTE_ANALYSIS_B
 import { isMobileDevice, isAppleTouchDevice } from '../services/device';
 import type { Detection, DetectionAlternate } from '../session/model';
 import type { IndexProgress } from '../session/recognition/indexStore';
-import { MemoryRecorder } from './memoryRecorder';
+import { MemoryRecorder } from '../session/audio/memoryRecorder';
 import { trackerOf, type SavedRun } from './runStore';
 
 // ── Listen-and-name, with nothing kept ────────────────────────────────────────
@@ -461,8 +461,7 @@ export class TuneFinder {
       this.recorder = null;
       try {
         await recorder?.stop();
-        const { events } = await recognition.stop();
-        active.tracker.finish(events);
+        await this.lastWord(recognition, active);
       } finally {
         this.run++;
         this.release();
@@ -472,14 +471,23 @@ export class TuneFinder {
       this.release();
       if (wasRunning && recognition) {
         this.set({ kind: 'stopping' });
-        const { events } = await recognition.stop();
-        active.tracker.finish(events);
+        await this.lastWord(recognition, active);
       }
     }
     recognition?.dispose();
     // A file cancelled before its analysis began has no answer to keep; one
     // cancelled midway has a partial one, empty or not.
     this.end({ kind: 'idle' }, wasRunning);
+  }
+
+  /** The decoder's last events — or, its worker gone, what it had said. */
+  private async lastWord(recognition: RecognitionClient, active: NonNullable<TuneFinder['active']>): Promise<void> {
+    try {
+      active.tracker.finish((await recognition.stop()).events);
+    } catch (err) {
+      console.error('[thesession-embed]', err);
+      active.tracker.finishWithout(active.heardS);
+    }
   }
 
   private failed(run: number, err: unknown): void {

@@ -3,10 +3,12 @@ import type { AppState, AppContext, Route } from './types';
 import { emptyState } from './services/migration';
 import { saveUser } from './db';
 import { userKey } from './userLocalKeys';
-import { syncToCloud } from './services/driveService';
-import { saveFailure, reportSaveFailure, reportSaveRecovered } from './services/saveHealth';
+import { syncToCloud, countEdit, uncountEdit, resumePendingSync, refreshFromDrive } from './services/driveService';
+import { librarySaveFailing, reportSaveFailure, reportSaveRecovered } from './services/saveHealth';
+import { withTimeout } from './utils';
 import { normaliseState } from './services/stateNormalise';
 import { setDateFormatPref } from './services/dateFormat';
+import { currentLanguage, setLanguage } from './services/i18nService';
 import { closeTopOverlay } from './components/overlayStack';
 import { sessionsOf } from './session/detections';
 import { sessionTreeOf } from './session/sessionTree';
@@ -16,8 +18,7 @@ export const appState    = signal<AppState>(emptyState());
 export const routeSignal = signal<Route>({ view: 'folder', folderId: null });
 /** Bumped ONLY when the whole state is replaced from OUTSIDE (a Drive apply) —
  *  never on ordinary local mutations. Views hold mount-time copies of the data
- *  they edit (drafts, edit modes: e.g. card.tsx's notesDraft, read even for
- *  display), so a wholesale replacement must remount them to be visible —
+ *  they edit (drafts, edit modes: e.g. card.tsx's importanceDraft), so a wholesale replacement must remount them to be visible —
  *  appRoot keys the view tree on this. A local mutation must NOT remount:
  *  it would wipe the very draft being typed. */
 export const stateEpoch  = signal(0);
@@ -71,7 +72,9 @@ export function loadSavedRoute(user: AppState): Route | null {
 export function initRoutePersistence(userId: string): void {
   initHistory(userId);
   effect(() => {
-    localStorage.setItem(userKey('lastRoute', userId), JSON.stringify(routeSignal.value));
+    const route = JSON.stringify(routeSignal.value);
+    // Refused: the next start opens on the root, and nothing else is lost.
+    try { localStorage.setItem(userKey('lastRoute', userId), route); } catch { /* see above */ }
   });
 }
 
@@ -250,6 +253,9 @@ function refreshNavFlags(): void {
 /** `from`: the `data-from` key of the row clicked on the page being left,
  *  flashed when it is gone back to (takeBackFlash). */
 export function navigate(route: Route, from?: string): void {
+  // A filter typed a moment ago is still waiting for its write (replaceRoute):
+  // on the entry being left, before the new one takes its place.
+  if (_replaceTimer) replaceRouteNow(routeSignal.value);
   _arrivedBack = false;
   if (from !== undefined) _fromByIdx.set(_idx, from); else _fromByIdx.delete(_idx);
   _idx = _maxIdx = _idx + 1;
@@ -494,6 +500,10 @@ export function commitState(next: AppState): void {
   // Here, at the one point every state passes through, rather than at each
   // writer: a format changed on another device arrives by Drive.
   setDateFormatPref(next.dateFormat);
+  // The language the same way, and before the state, whose change redraws in
+  // it. Not a standalone page's: there the header's choice is the page's own,
+  // and the user in memory keeps the language it was made with.
+  if (!_ephemeral && next.language && next.language !== currentLanguage()) setLanguage(next.language);
   appState.value = next;
 }
 
@@ -502,7 +512,57 @@ export async function mutate(fn: (user: AppState) => void): Promise<void> {
   fn(next);
   commitState(next);
   if (_ephemeral) return;
-  await saveOrReport(next);
+  _unsavedEdit = true;
+  // Counted before the write AND after it (syncToCloud). Before: a page killed
+  // between the write and what follows it left on this device a change nothing
+  // knew it had to send, which the next copy from Drive replaced without a
+  // question — and a reconciliation deciding meanwhile must know of it. After:
+  // an upload leaving in between carries the state from before this one.
+  const counted = countEdit();
+  try {
+    await saveOrReport(next);
+  } catch (e) {
+    // Not on this device: the next start must not believe it ahead of Drive.
+    uncountEdit(counted);
+    throw e;
+  }
+  syncToCloud(next);
+}
+
+/** The state on screen holds a change that is not on this device yet. */
+let _unsavedEdit = false;
+
+/** `mutate` for an operation announced as failed when its write is: a backup
+ *  restored, analyses received. A refused `mutate` keeps its change on screen
+ *  and writes it later, which is right for an edit made by hand — and wrong for
+ *  these, which said « could not be imported » and then came in half done
+ *  thirty seconds later, up to Drive included (2026-12-29). So the state from
+ *  before comes back, and nothing is left to retry or to report but the
+ *  rejection; a failure already shown stays as it was. Something else changed
+ *  meanwhile stands on top of this, which can no longer be taken out from
+ *  under it: then as `mutate`. */
+export async function mutateOrNothing(fn: (user: AppState) => void): Promise<void> {
+  const before = appState.value;
+  const next = structuredClone(before);
+  fn(next);
+  commitState(next);
+  if (_ephemeral) return;
+  // Counted, and waited for by a page about to go, as an edit is (mutate).
+  const unsavedBefore = _unsavedEdit;
+  _unsavedEdit = true;
+  const counted = countEdit();
+  const write = saveUser(next);
+  _lastWrite = write.catch(() => { /* below */ });
+  try {
+    await write;
+  } catch (e) {
+    uncountEdit(counted);
+    if (appState.value === next) { commitState(before); _unsavedEdit = unsavedBefore; }
+    else { reportSaveFailure('library', e); armSaveRetry(); }
+    throw e;
+  }
+  if (appState.value === next) _unsavedEdit = false;
+  libraryRecovered();
   syncToCloud(next);
 }
 
@@ -530,15 +590,47 @@ export function openEphemeralUser(user: AppState, route: Route): void {
  *  loads that older state believing it current, and the next edit pushes it
  *  over the newer one — the shape of the 2026-08-31 loss. Drive hears about the
  *  changes once they are on this device, from the retry below. */
-async function saveOrReport(next: AppState): Promise<void> {
+function saveOrReport(next: AppState): Promise<void> {
+  const write = (async () => {
+    try {
+      await saveUser(next);
+    } catch (e) {
+      reportSaveFailure('library', e);
+      armSaveRetry();
+      throw e;
+    }
+    if (appState.value === next) _unsavedEdit = false;
+    libraryRecovered();
+  })();
+  _lastWrite = write.catch(() => { /* its caller's to handle */ });
+  return write;
+}
+
+let _lastWrite: Promise<void> = Promise.resolve();
+
+/** How long a page about to go waits for the device to take the library. */
+const SETTLE_MAX_MS = 10_000;
+
+/** Before the page is left on purpose — a logout, an update, a pull to
+ *  refresh: the write under way finished, and the library tried once more if
+ *  the last one failed (room made since is often all it needed). False: what
+ *  is on screen is not on this device and would go with the page, and the
+ *  user must be told so first (components/leaveSafely.ts). */
+export async function settleLocalSaves(): Promise<boolean> {
   try {
-    await saveUser(next);
-  } catch (e) {
-    reportSaveFailure('library', e);
-    armSaveRetry();
-    throw e;
-  }
-  libraryRecovered();
+    await withTimeout(_lastWrite, SETTLE_MAX_MS, 'save_timeout');
+    return await withTimeout(retrySave(), SETTLE_MAX_MS, 'save_timeout');
+  } catch { return false; }
+}
+
+/** The user just opened (main.ts), as the migration and the repairs of the
+ *  start left it, written back. Not waited for, and never a reason not to
+ *  open: the library was read whole a moment ago, and a device too full to
+ *  take it back must still show it — with the usual notice, and the usual
+ *  retries — and let its owner make room (audit of 2026-12-28: it used to land
+ *  on the recovery screen). */
+export function saveOpenedUser(): void {
+  void saveOrReport(appState.value).catch(() => { /* reported */ });
 }
 
 function libraryRecovered(): void {
@@ -569,12 +661,20 @@ let _disarmSaveRetry: (() => void) | null = null;
 
 /** Also offered as a button on the failure notice. */
 export async function retrySave(): Promise<boolean> {
-  if (!saveFailure.value?.kinds.includes('library')) return true;
+  if (!librarySaveFailing()) return true;
   const current = appState.value;
   try { await saveUser(current); }
   catch { return false; }
   libraryRecovered();
-  syncToCloud(current);
+  if (_unsavedEdit) {
+    if (appState.value === current) _unsavedEdit = false;
+    syncToCloud(current);
+  } else {
+    // Nothing was changed: the write that failed was the start's own, or that
+    // of a copy from Drive. What Drive was not asked meanwhile, it is now.
+    resumePendingSync(current);
+    void refreshFromDrive(true);
+  }
   return true;
 }
 
@@ -588,7 +688,7 @@ export async function applyFromDrive(fn: (user: AppState) => void): Promise<void
   // longer exists (a card deleted on another device), the view's own
   // not-found fallback handles it — no forced navigation.
   stateEpoch.value++;
-  await saveUser(next);
+  await saveOrReport(next);
 }
 
 export function getContext(): AppContext {

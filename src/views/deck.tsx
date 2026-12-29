@@ -2,8 +2,10 @@ import { useState, useRef, useLayoutEffect } from 'preact/hooks';
 import { appState, navigate, mutate, getContext, leaveDeletedPage } from '../store';
 import { mutateWithRule } from '../services/attachmentStore';
 import { fromAttrs, originOf } from '../components/navOrigin';
-import { pct, timeAgo, availabilityColor } from '../utils';
+import { pct, timeAgo, availabilityColor, formatDays } from '../utils';
 import { addTouchDragSupport } from '../components/touchDrag';
+import { moveItem, useRowReorder } from '../components/rowReorder';
+import { InlineTitle } from '../components/inlineTitle';
 import { CardSearchField } from '../components/cardSearchField';
 import { TrashIcon, StarIcon, PlusIcon, LibraryIcon, ChevronDownIcon, UploadIcon } from '../components/icons';
 import { showExportModal } from './library';
@@ -13,21 +15,15 @@ import { confirmModal, confirmModalWithOption } from '../components/modal';
 import { CustomSelect } from '../components/customSelect';
 import { findParentFolder, orphanedCardsAfterDeckRemoval, folderPath, moveDeckToParent, addCardsToDecks } from '../services/deckService';
 import { removeCards } from '../services/cardService';
-import { deckAvailability, cardAvailability, effectiveImportance, isAvailable, deckStability, deckEase, replayFSRS, retentionWindowDays } from '../services/knowledgeService';
+import { deckAvailability, availabilityOfState, effectiveImportance, isAvailable, reviewStatesOf, deckStability, deckEase, retentionWindowDays } from '../services/knowledgeService';
 import { t } from '../services/i18nService';
 import { StudyButton, useHiddenHeaderLabels } from '../components/studyModal';
 import { showNewCardModal } from '../components/theSessionImport';
 import { AttachmentList } from '../components/attachmentList';
 import { ownedContentOptions } from '../components/ownedContent';
 import { hasPinnedNotes } from '../services/notes';
+import { PRESSABLE } from '../components/pressable';
 
-
-function formatDays(d: number): string {
-  if (d >= 365) return t('common.durationYears',    { n: (d / 365).toFixed(1) });
-  if (d >= 30)  return t('common.durationMonths',   { n: Math.round(d / 30) });
-  if (d >= 1)   return t('common.durationDays',     { n: Math.round(d) });
-  return t('common.durationLessThanDay');
-}
 
 
 
@@ -36,23 +32,10 @@ export function DeckView({ deckId }: { deckId: string }) {
   const deck      = user.decks[deckId];
   const profileId = user.currentProfileId;
 
-  // Inline name editing
   const [isEditingName, setIsEditingName] = useState(false);
-  const [editName, setEditName]           = useState('');
-  const nameRef = useRef<HTMLInputElement>(null);
-  // Not `autoFocus`: browsers honour it only once per page load, so from the
-  // second rename on the field opened without the focus (measured 2026-12-18).
-  useLayoutEffect(() => {
-    if (isEditingName && nameRef.current) {
-      nameRef.current.focus({ preventScroll: true });
-      nameRef.current.select();
-    }
-  }, [isEditingName]);
-  // Escape ends an edit by removing its field, and Chrome blurs a field as it
-  // is removed: the blur, which saves, then saved what Escape was cancelling
-  // (measured 2026-12-18, Chrome 159). Set by Escape, read once by that blur;
-  // cleared when an edit starts, for a browser that does not blur it.
-  const nameEscaped = useRef(false);
+
+  // Escape ends an edit by removing its field, and the blur that follows must
+  // not save (InlineTitle).
   const importanceEscaped = useRef(false);
   // Study's label in the header, while the name fits beside it on one line.
   const headerRef    = useRef<HTMLDivElement>(null);
@@ -69,10 +52,9 @@ export function DeckView({ deckId }: { deckId: string }) {
     }
   }, [editingImportanceId]);
 
-  // Drag-and-drop — ref for active drag id (avoids re-renders on every dragover)
-  const draggedId = useRef<string | null>(null);
-  const [activeDragId, setActiveDragId] = useState<string | null>(null);
-  const [dropTarget, setDropTarget]     = useState<{ cardId: string; zone: 'before' | 'after' } | null>(null);
+  // The entries, by their card: moved within the deck by dragging.
+  const cardRows = useRowReorder((from, to, before) => mutate(s =>
+    moveItem(s.decks[deckId]!.entries, en => en.cardId === from, en => en.cardId === to, before)));
 
   // The cards' names whole (N3e, 2026-11-23, the user): the last review's date
   // gives way first — on every row at once, when one name would not fit on
@@ -117,52 +99,17 @@ export function DeckView({ deckId }: { deckId: string }) {
   // Always weighted by importance (2026-11-18, the user's call): what a deck
   // says it knows is what its cards weigh in it. "Weight by importance" is a
   // study option now, about the draw only (studyModal.tsx).
-  const avail       = deckAvailability(user, profileId, deck, user.cards, user.cardWorks);
-  const stab        = deckStability(profileId, deck, user.cards, user.cardWorks);
-  const ease        = deckEase(profileId, deck, user.cards, user.cardWorks);
+  const stateOf     = reviewStatesOf(user);
+  const avail       = deckAvailability(user, profileId, deck, user.cards, user.cardWorks, true, stateOf);
+  const stab        = deckStability(profileId, deck, user.cards, user.cardWorks, true, stateOf);
+  const ease        = deckEase(profileId, deck, user.cards, user.cardWorks, true, stateOf);
   const stabWindow  = stab > 0 ? retentionWindowDays(stab, user.availabilityThreshold, user.forgettingRate ?? 1) : 0;
-  const candidates  = deck.entries.filter(e => !isAvailable(user, user.cardWorks[`${profileId}:${e.cardId}`])).length;
+  const candidates  = deck.entries.filter(e => !isAvailable(user, user.cardWorks[`${profileId}:${e.cardId}`], stateOf)).length;
   const noCards     = deck.entries.length === 0;
   const allMastered = !noCards && candidates === 0;
 
   // ── Quick link: the cards not in this deck yet ───────────────────────────────
   const alreadyInDeck = new Set(deck.entries.map(e => e.cardId));
-
-  // ── Drag handlers ─────────────────────────────────────────────────────────────
-  const onDragStart = (cardId: string, e: DragEvent) => {
-    draggedId.current = cardId;
-    e.dataTransfer?.setData('text/plain', cardId);
-    setTimeout(() => setActiveDragId(cardId), 0);
-  };
-  const onDragEnd = () => { draggedId.current = null; setActiveDragId(null); setDropTarget(null); };
-  const onDragOver = (cardId: string, e: DragEvent) => {
-    if (!draggedId.current || draggedId.current === cardId) return;
-    e.preventDefault();
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const zone: 'before' | 'after' = (e.clientY - rect.top) / rect.height < 0.5 ? 'before' : 'after';
-    if (dropTarget?.cardId !== cardId || dropTarget?.zone !== zone) setDropTarget({ cardId, zone });
-  };
-  const onDragLeave = (e: DragEvent) => {
-    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setDropTarget(null);
-  };
-  const onDrop = (cardId: string, e: DragEvent) => {
-    const fromId = draggedId.current;
-    if (!fromId || fromId === cardId) return;
-    e.preventDefault();
-    const rect   = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const before = (e.clientY - rect.top) / rect.height < 0.5;
-    setDropTarget(null);
-    draggedId.current = null;
-    mutate(s => {
-      const entries = s.decks[deckId]!.entries;
-      const from    = entries.findIndex(en => en.cardId === fromId);
-      if (from === -1) return;
-      const [moved] = entries.splice(from, 1);
-      const to      = entries.findIndex(en => en.cardId === cardId);
-      if (to === -1) { entries.push(moved); return; }
-      entries.splice(before ? to : to + 1, 0, moved);
-    });
-  };
 
   const parentId = findParentFolder(deckId, 'deck', user);
   const parentOptions = [
@@ -195,33 +142,11 @@ export function DeckView({ deckId }: { deckId: string }) {
                 <StarIcon size={20} filled={!!deck.favorite} />
               </IconButton>
               <div class="flex-1 min-w-0">
-            {isEditingName ? (
-              <input
-                ref={nameRef}
-                type="text"
-                value={editName}
-                class="text-xl font-semibold bg-transparent border-b border-accent outline-none text-primary w-full"
-                onInput={(e) => setEditName((e.target as HTMLInputElement).value)}
-                onBlur={() => {
-                  if (nameEscaped.current) { nameEscaped.current = false; return; }
-                  const val = editName.trim();
-                  if (val && val !== deck.name) mutate(s => { s.decks[deckId]!.name = val; });
-                  setIsEditingName(false);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter')  (e.target as HTMLInputElement).blur();
-                  if (e.key === 'Escape') { nameEscaped.current = true; setIsEditingName(false); }
-                }}
-              />
-            ) : (
-              <h1
-                class="text-xl font-semibold text-primary cursor-text hover:text-accent transition-colors"
-                title={t('common.clickToRename')}
-                onClick={() => { nameEscaped.current = false; setEditName(deck.name); setIsEditingName(true); }}
-              >
-                {deck.name}
-              </h1>
-            )}
+                <InlineTitle
+                  value={deck.name}
+                  onSave={(name) => mutate(s => { s.decks[deckId]!.name = name; })}
+                  onEditing={setIsEditingName}
+                />
               </div>
             </div>
             <div class="flex items-center gap-1 mt-1" data-tour="deck-location">
@@ -405,12 +330,11 @@ export function DeckView({ deckId }: { deckId: string }) {
                 const card   = user.cards[entry.cardId];
                 if (!card) return null;
                 const work     = user.cardWorks[`${profileId}:${entry.cardId}`];
-                const k        = cardAvailability(user, work);
-                const fsrs     = work ? replayFSRS(work.history) : undefined;
+                const fsrs     = stateOf(work);
+                const k        = availabilityOfState(user, fsrs);
                 const cardEase = fsrs ? (10 - fsrs.difficulty) / 9 : undefined;
                 const imp      = effectiveImportance(card, entry);
                 const lastTs   = work?.history.at(-1)?.ts;
-                const isDrop   = dropTarget?.cardId === entry.cardId;
 
                 return (
                   <div
@@ -421,15 +345,9 @@ export function DeckView({ deckId }: { deckId: string }) {
                     ref={(el) => { if (el) addTouchDragSupport(el as HTMLElement); }}
                     class={[
                       'flex items-center gap-3 px-3 py-2 rounded hover:bg-elevated transition-colors group',
-                      activeDragId === entry.cardId ? 'opacity-40' : '',
-                      isDrop && dropTarget?.zone === 'before' ? 'drop-before' : '',
-                      isDrop && dropTarget?.zone === 'after'  ? 'drop-after'  : '',
+                      ...cardRows.rowClasses(entry.cardId),
                     ].join(' ')}
-                    onDragStart={(e) => onDragStart(entry.cardId, e as unknown as DragEvent)}
-                    onDragEnd={() => onDragEnd()}
-                    onDragOver={(e) => onDragOver(entry.cardId, e as unknown as DragEvent)}
-                    onDragLeave={(e) => onDragLeave(e as unknown as DragEvent)}
-                    onDrop={(e) => onDrop(entry.cardId, e as unknown as DragEvent)}
+                    {...cardRows.rowProps(entry.cardId)}
                   >
                     <span class="text-dim opacity-40 group-hover:opacity-100 cursor-grab active:cursor-grabbing shrink-0 text-xs select-none transition-opacity">⠿</span>
 
@@ -444,6 +362,7 @@ export function DeckView({ deckId }: { deckId: string }) {
                     <span
                       class="text-sm text-primary flex-1 name-wrap cursor-pointer hover:text-accent"
                       data-tour="deck-row-name"
+                      {...PRESSABLE}
                       onClick={(e) => navigate({ view: 'card', cardId: card.id, contextDeckId: deckId }, originOf(e))}
                     >
                       {card.name}
@@ -460,6 +379,7 @@ export function DeckView({ deckId }: { deckId: string }) {
                       <input
                         ref={importanceInputRef}
                         type="number" min="0" step="0.1"
+                        aria-label={t('card.section.importance')}
                         value={importanceDraft}
                         style={{ width: `${impColWidth}ch` }}
                         class="text-xs font-mono text-right p-0 bg-transparent border-b border-accent outline-none text-primary shrink-0 leading-none"
@@ -467,11 +387,13 @@ export function DeckView({ deckId }: { deckId: string }) {
                         onBlur={() => {
                           if (importanceEscaped.current) { importanceEscaped.current = false; return; }
                           const val = parseFloat(importanceDraft);
-                          mutate(s => {
+                          // Empty: the card's own importance again.
+                          const next = isNaN(val) ? undefined : val;
+                          if (next !== entry.importance && !(next !== undefined && next < 0)) mutate(s => {
                             const e = s.decks[deckId]!.entries.find(e => e.cardId === entry.cardId);
                             if (!e) return;
-                            if (isNaN(val) || importanceDraft.trim() === '') delete e.importance;
-                            else e.importance = val;
+                            if (next === undefined) delete e.importance;
+                            else e.importance = next;
                           });
                           setEditingImportanceId(null);
                         }}
@@ -485,6 +407,7 @@ export function DeckView({ deckId }: { deckId: string }) {
                         style={{ width: `${impColWidth}ch` }}
                         class={`text-xs font-mono shrink-0 text-right cursor-pointer hover:text-accent transition-colors ${entry.importance !== undefined ? 'text-accent' : 'text-dim'}`}
                         title={entry.importance !== undefined ? t('deck.importanceTitleDeck') : t('deck.importanceTitleDefault')}
+                        {...PRESSABLE}
                         onClick={() => { importanceEscaped.current = false; setImportanceDraft(entry.importance !== undefined ? String(entry.importance) : ''); setEditingImportanceId(entry.cardId); }}
                       >
                         ×{imp}

@@ -3,10 +3,12 @@ import { resolveCardRef } from './cardRefService';
 import { isTuneset, hasTunesetScore } from './cardTypeService';
 import { sanitizeFileBase } from './attachmentNames';
 import { getTheme } from './themeService';
+import { arrayBufferToBase64 } from './fileTransfer';
 import { isFileEmbed, linkFileType } from './embedService';
+import { FIELD_LINE } from './abcFields';
 
 // ── Primitives ────────────────────────────────────────────────────────────────
-// Shared with fileViewer.ts, which used to own private copies. Splitting and
+// Shared with abcViewer.ts, which used to own private copies. Splitting and
 // reading ABC is domain logic, not presentation: the tuneset generator below
 // needs exactly the same primitives the viewer does, and two copies of "where
 // does a tune end" would eventually disagree.
@@ -103,7 +105,7 @@ export function decodeAbc(entry: FileEntry): string {
 }
 
 export function encodeAbc(text: string): string {
-  return btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+  return arrayBufferToBase64(new TextEncoder().encode(text).buffer);
 }
 
 /** One entry per `X:` header — a multi-tune file's blocks, in file order. */
@@ -120,6 +122,19 @@ export function splitAbcTunes(abc: string): string[] {
   }
   if (current.length > 0) tunes.push(current.join('\n'));
   return tunes.filter(t => t.trim());
+}
+
+/** Where a file's tunes start among its blocks: 1 when the first block is not
+ *  one but what the file opens with, `%abc-2.1` and its directives (ABC 2.1
+ *  §2.2.2, the file header) — no `X:`, no key, and tunes after it. */
+export function firstTuneBlock(blocks: readonly string[]): number {
+  return blocks.length > 1 && !/^[XK]:/m.test(blocks[0]!) ? 1 : 0;
+}
+
+/** The block a file opens on: the ★ `preferredIndex`, else its first tune. */
+export function openingBlock(blocks: readonly string[], preferredIndex: number | undefined): number {
+  const first = firstTuneBlock(blocks);
+  return Math.max(first, Math.min(blocks.length - 1, preferredIndex ?? first));
 }
 
 /** A version's `X:` number — what designates it in its file — or null for a
@@ -191,8 +206,7 @@ function blockForTune(tune: Card): AbcBlock | null {
   let blocks: string[];
   try { blocks = splitAbcTunes(decodeAbc(attachment)); } catch { return null; }
   if (blocks.length === 0) return null;
-  const index = Math.max(0, Math.min(blocks.length - 1, attachment.preferredIndex ?? 0));
-  return parseAbcBlock(blocks[index]!);
+  return parseAbcBlock(blocks[openingBlock(blocks, attachment.preferredIndex)]!);
 }
 
 /** How many passes a set plays a tune. Absent means once. The ceiling dates
@@ -313,8 +327,14 @@ function fuseBlocks(
 
   // What the staff is already carrying, seeded from the header below so only
   // genuine changes are restated — a redundant signature on every tune would
-  // clutter the score for nothing.
-  let curMeter = first.meter, curKey = first.key, curTempo = tempoOf(first);
+  // clutter the score for nothing. After each tune, what its MUSIC left there:
+  // one tune in twenty-odd of TheSession's ends in another key, metre or unit
+  // than its header's, and the next tune took it (2026-12-28).
+  const unitOf = (b: AbcBlock) => b.unitLength || defaultUnitLength(b.meter);
+  const keyOf = (b: AbcBlock) => b.key || 'C';
+  let curMeter = first.meter, curKey = keyOf(first), curTempo = tempoOf(first), curUnit = unitOf(first);
+  // The tempo the last tune was given, for one that says none of its own.
+  let lastTempo = curTempo;
 
   const order: string[] = [];
   const parts: string[] = [];
@@ -332,10 +352,18 @@ function fuseBlocks(
       parts.push(lines.join('\n'));
       return;
     }
-    if (block.meter && block.meter !== curMeter) { inline.push(`[M:${block.meter}]`); curMeter = block.meter; }
-    if (block.key && block.key !== curKey) { inline.push(`[K:${block.key}]`); curKey = block.key; }
-    const tempo = tempoOf(block);
-    if (tempo && tempo !== curTempo) { inline.push(`[Q:${tempo}]`); curTempo = tempo; }
+    // A tune with no metre of its own is free (`M:none`), not in the last one's.
+    if (block.meter !== curMeter) inline.push(`[M:${block.meter || 'none'}]`);
+    if (unitOf(block) !== curUnit) inline.push(`[L:${unitOf(block)}]`);
+    if (keyOf(block) !== curKey) inline.push(`[K:${keyOf(block)}]`);
+    const tempo = tempoOf(block) || lastTempo;
+    if (tempo && tempo !== curTempo) inline.push(`[Q:${tempo}]`);
+    lastTempo = tempo;
+    const left = lastFields(block.music);
+    curMeter = left.get('M') ?? block.meter;
+    curUnit = left.get('L') ?? unitOf(block);
+    curKey = left.get('K') ?? keyOf(block);
+    curTempo = left.get('Q') ?? tempo;
     if (inline.length > 0) lines.push(inline.join(' '));
     lines.push(partFieldsAsText(block.music));
     order.push(repeat > 1 ? `${letter}${repeat}` : letter);
@@ -347,12 +375,45 @@ function fuseBlocks(
     `T: ${title}`,
     ordered ? `P: ${order.join('')}` : null,
     first.meter ? `M: ${first.meter}` : null,
-    `L: ${first.unitLength || '1/8'}`,
+    `L: ${unitOf(first)}`,
     tempoOf(first) ? `Q: ${tempoOf(first)}` : null,
     `K: ${first.key || 'C'}`,
   ].filter(Boolean).join('\n');
 
   return `${header}\n${parts.join('\n')}\n`;
+}
+
+/** The unit a tune that writes no `L:` is in, by ABC 2.1 §3.1.7: a sixteenth
+ *  under 3/4, else an eighth. */
+function defaultUnitLength(meter: string): string {
+  const m = /^\s*(\d+)\s*\/\s*(\d+)/.exec(meter);
+  return m && Number(m[1]) / Number(m[2]) < 0.75 ? '1/16' : '1/8';
+}
+
+/** The last value each field is given inside a tune's music, on a line of its
+ *  own or inline: what the staff is carrying once the tune has been played. */
+function lastFields(music: string): Map<string, string> {
+  const last = new Map<string, string>();
+  for (const raw of fieldAwareLines(music)) {
+    const line = withoutComment(raw).trim();
+    const field = FIELD_LINE.exec(line);
+    if (field) { last.set(field[1]!, field[2]!.trim()); continue; }
+    for (const f of line.matchAll(INLINE_FIELD)) last.set(f[0][1]!, f[0].slice(3, -1).trim());
+  }
+  return last;
+}
+
+/** A line of music without the comment that ends it. A `%` is one unless it is
+ *  escaped, or written inside quotes: an annotation may say "50%". */
+function withoutComment(line: string): string {
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '\\') i++;
+    else if (c === '"') quoted = !quoted;
+    else if (c === '%' && !quoted) return line.slice(0, i);
+  }
+  return line;
 }
 
 /** A tune's own `P:` fields, turned into text above the staff where they were.
@@ -518,12 +579,6 @@ export function musicIncipit(music: string, meter: string, unitLength: string, b
  *  after its first letter. */
 const INLINE_FIELD = /\[[A-Za-z]:[^\]]*\]/g;
 
-/** A field LINE inside the music: `M:12/8` on a line of its own. Upper-case
- *  letters, and the few lower-case ones ABC uses for fields; never followed
- *  by a bar or repeat mark, which is what tells `G:|` — a note and a repeat —
- *  from a field. */
-const FIELD_LINE = /^([A-Zmrsw]):(?![|:])(.*)$/;
-
 /** The fields that change how the following notes READ, and so survive into an
  *  incipit; the rest (voices, parts, words, notes) are dropped from it. `U:`
  *  because it defines what a letter in the music means (`U:w=!wedge!`). */
@@ -548,7 +603,8 @@ const BARS_ONLY = /^[|:\][\s]+$/;
 
 /** The music with its field lines turned into inline fields — how abcjs reads
  *  them in the full score: from that point on — or dropped, along with
- *  comment lines.
+ *  comments: at the end of a line too, where one would hide all the music
+ *  joined after it.
  *
  *  Left as lines, an incipit glued them to the bars that follow it
  *  (`M:12/8 | E2 E GFE…`), and abcjs then read that whole line as a field,
@@ -556,10 +612,11 @@ const BARS_ONLY = /^[|:\][\s]+$/;
  *  settings (2026-10-15, found by a user on tune 562, version 9). */
 function inlineFieldLines(music: string): string {
   return fieldAwareLines(music).flatMap((line) => {
-    const t = line.trim();
-    if (t.startsWith('%')) return [];
+    const music = withoutComment(line);
+    const t = music.trim();
+    if (!t && line.trim()) return [];
     const f = FIELD_LINE.exec(t);
-    if (!f) return [line];
+    if (!f) return [music];
     return READING_FIELDS.has(f[1]!) ? [`[${f[1]}:${f[2]!.trim()}]`] : [];
   }).join('\n');
 }
@@ -573,10 +630,10 @@ function leadingFields(music: string): { fields: Map<string, string>; rest: stri
   const fields = new Map<string, string>();
   let i = 0;
   for (; i < lines.length; i++) {
-    const t = lines[i]!.trim();
+    const t = withoutComment(lines[i]!).trim();
     // An opening `|:` before the fields says nothing an incipit keeps: it
     // drops repeat marks anyway.
-    if (t === '' || t.startsWith('%') || BARS_ONLY.test(t)) continue;
+    if (t === '' || BARS_ONLY.test(t)) continue;
     const f = FIELD_LINE.exec(t);
     if (!f) break;
     fields.set(f[1]!, f[2]!.trim());
@@ -832,6 +889,14 @@ export function meterCanSwing(meter: string): boolean {
   const num = parseInt(m[1]!, 10);
   const den = parseInt(m[2]!, 10);
   return den === 4 || (den === 8 && num % 3 === 0);
+}
+
+/** The same for a whole tune: any of the metres it goes through, since each is
+ *  swung on its own (meterSections.ts) — a set may open on a 3/2. */
+export function tuneCanSwing(abc: string): boolean {
+  const { meter, music } = parseAbcBlock(abc);
+  const inline = music.match(/^M:.*$|\[M:[^\]]*\]/gm) ?? [];
+  return [meter, ...inline.map(f => f.replace(/^\[?M:/, ''))].some(meterCanSwing);
 }
 
 export const NO_SWING = 50;

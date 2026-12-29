@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
-  buildTunesetAbc, splitAbcTunes, parseAbcBlock, encodeAbc, MAX_REPEAT, DEFAULT_TUNE_REPEAT, defaultTuneRepeat,
+  buildTunesetAbc, splitAbcTunes, parseAbcBlock, decodeAbc, encodeAbc, MAX_REPEAT, DEFAULT_TUNE_REPEAT, defaultTuneRepeat,
   tunesetAbcPlaceholder, addTunesetAbcOnConvert, addTunesetAbcOnBecomingSet, ADD_TUNESET_ABC_BY_DEFAULT,
   musicIncipit, abcDurationUnits, abcIncipit, TUNE_TEMPOS,
   abcOpenMode, ABC_OPEN_MODE_DEFAULT,
   showAbcSyntaxCheck, blankForRender, stripForRender, locateAbcWarning, abcWarningRange,
-  isAbcLink, cardScoreIndex,
+  isAbcLink, cardScoreIndex, buildHeardSetAbc,
 } from './abcService';
 import abcjs from 'abcjs';
 import { hasTunesetScore } from './cardTypeService';
@@ -331,6 +331,45 @@ describe('a set\'s score plays as the set is played', () => {
     expect(c).toHaveLength(7);
     expect(pitches(abc)).toEqual([...c, ...c, ...c, ...w, ...w]);
   });
+
+  /** Each note's pitch and written length, as abcjs plays them. */
+  const played = (abc: string) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const parsed = abcjs.parseOnly(abc)[0] as any;
+    return (parsed.setUpAudio({ chordsOff: true, qpm: 120 }).tracks[0] as { cmd: string; pitch: number; duration: number }[])
+      .filter(e => e.cmd === 'note').map(e => `${e.pitch}/${e.duration}`);
+  };
+  const reel = (id: string, music: string, head = 'M: 4/4\nL: 1/8\nK: D') => tune(id, id, [`X: 1\nT: ${id}\nR: reel\n${head}\n${music}`]);
+  const fused = (...cs: Card[]) => buildTunesetAbc(set('Set', cs.map(ref)), lib(...cs))!;
+
+  it('each tune in its own key, metre and unit, whatever the one before it ended in', () => {
+    const next = reel('b', 'FGcd FGcd|]');
+    const alone = played(fused(next));
+    for (const ending of ['FGcd|]\nK: G\nFGcd|]', 'FGcd|][K:G]FGcd|]', 'FGcd|]\nL: 1/16\nFGcd|]', 'FGcd|]\nK:G % second part\nFGcd|]']) {
+      const abc = fused(reel('a', ending), next);
+      expect(played(abc).slice(-8), ending).toEqual(alone);
+      // The same through the versions heard in an analysis.
+      const heard = buildHeardSetAbc('Set', [{ label: 'a', abc: `X: 1\nM: 4/4\nL: 1/8\nK: D\n${ending}` }, { label: 'b', abc: 'X: 1\nM: 4/4\nL: 1/8\nK: D\nFGcd FGcd|]' }])!;
+      expect(played(heard).slice(-8), ending).toEqual(alone);
+    }
+    expect(fused(reel('a', 'FGcd|]\nM: 6/8\nFGc|]'), next)).toContain('[M:4/4]');
+    // Back in the header's by its own end: nothing to restate.
+    expect(fused(reel('a', 'FGcd|]\nK: G\nFGcd|]\nK: D\nFGcd|]'), next)).not.toContain('[K:');
+  });
+
+  it('a tune in another unit at its own speed, its L: written or not', () => {
+    const inSixteenths = reel('b', 'A2B2c2d2|', 'M: 4/4\nL: 1/16\nK: D');
+    expect(played(fused(reel('a', 'ABcd|'), inSixteenths)).slice(-4)).toEqual(played(fused(inSixteenths)));
+    // No L: under 3/4 is a sixteenth (ABC 2.1 §3.1.7).
+    const polka = 'X: 1\nR: polka\nM: 2/4\nK: D\nA2B2 c2d2|';
+    expect(played(fused(tune('p', 'p', [polka])))).toEqual(played(polka));
+    const asReel = polka.replace('polka', 'reel');
+    expect(played(fused(reel('a', 'ABcd|'), tune('p', 'p', [asReel]))).slice(-4)).toEqual(played(polka));
+  });
+
+  it('a tune with no metre free, not in the last one\'s', () => {
+    expect(fused(reel('a', 'ABcd|'), reel('b', 'ABcd|', 'L: 1/8\nK: D'))).toContain('[M:none]');
+  });
 });
 
 describe('the default number of repeats', () => {
@@ -576,6 +615,15 @@ describe('abcIncipit — ce que la partition garde', () => {
     expect(out.trim().split('\n').at(-1)).toBe('E2 E GFE B3 B2 c | dcB edc dcB AGF |');
   });
 
+  it('retire un commentaire de fin de ligne, sans quoi il cache toute la suite', () => {
+    const incipit = (music: string) => abcIncipit(`X: 1\nT: T\nM: 4/4\nL: 1/8\nK: D\n${music}`).trim().split('\n').at(-1);
+    expect(incipit('|:D2FA d2fd| % A part\nc2ec d4|')).toBe('D2FA d2fd | c2ec d4 |');
+    // A % that is escaped, or in an annotation, is no comment.
+    expect(incipit('|:"^50%"D2FA d2fd|\nc2ec d4|')).toBe('"^50%"D2FA d2fd | c2ec d4 |');
+    // Nor does one hide the opening fields.
+    expect(abcIncipit('X: 1\nT: T\nM: 3/4\nL: 1/8\nK: D\nM:12/8 % as played\nD3 F3 A3 d3|')).toMatch(/^M: 12\/8$/m);
+  });
+
   it('lit un champ colle a la reprise qui ouvre la musique', () => {
     const glued = full.replace('D2|EBBA', '|:P:A\nK:G\nD2|EBBA');
     const out = abcIncipit(glued);
@@ -646,5 +694,12 @@ describe('locateAbcWarning / abcWarningRange', () => {
     expect(abcWarningRange('ab cd|ef', 0, 2)).toEqual([2, 3]);
     expect(abcWarningRange('ab cd|ef', 0, 5)).toEqual([5, 6]);
     expect(abcWarningRange('x\nab cd|ef', 1, 4)).toEqual([5, 7]);
+  });
+});
+
+describe('encodeAbc', () => {
+  it('takes a whole tune book', () => {
+    const text = 'X:1\nT:Si Bheag, Si Mhór\n' + 'abc|'.repeat(50_000);
+    expect(decodeAbc({ name: 'a.abc', mimeType: 'text/vnd.abc', data: encodeAbc(text) })).toBe(text);
   });
 });

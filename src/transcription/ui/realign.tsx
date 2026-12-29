@@ -1,5 +1,6 @@
 import { signal } from '@preact/signals';
 import { t } from '../../services/i18nService';
+import { holdUpdateDuring } from '../../services/updateRequired';
 import { appState } from '../../store';
 import { showModal, closeModalOf, renderModalBody, alertModal, MODAL_W } from '../../components/modal';
 import { transcribeAudio } from '../../session/scoreFollowClient';
@@ -42,7 +43,7 @@ export function runRealign(id: string, audio: Blob, abc: string, rank: number, o
   showModal(t('transcription.align.title'), el, [
     { label: t('common.cancel'), onClick: () => { stop.abort(); done(); } },
   ], { maxWidth: MODAL_W.m, dismissable: false });
-  void (async () => {
+  void holdUpdateDuring(async () => {
     try {
       const result = await transcribeAudio(audio, (x) => { ratio.value = x * 0.95; }, stop.signal, {
         from: r.from, to: r.to, realign: { draft: abc, symbol: rank },
@@ -62,11 +63,13 @@ export function runRealign(id: string, audio: Blob, abc: string, rank: number, o
         return;
       }
       onDone();
+      // no instant: the bars are a bar's length apart from the note tapped, whatever is played
+      if (result.downbeat === undefined) alertModal(t('transcription.align.title'), t('transcription.align.untimed'));
     } catch (e) {
       if (stop.signal.aborted) return;
       console.warn('[transcription] bars not aligned', e);
       done();
       alertModal(t('transcription.align.title'), t('transcribe.failed'));
     }
-  })();
+  });
 }

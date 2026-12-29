@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import type { AudioPreset, FileEntry, ScoreFace } from '../types';
 import { generateId } from '../utils';
 import { t } from '../services/i18nService';
+import { describeFailure } from '../services/networkRequest';
+import { alertModal } from './modal';
 import { voiceVolumePercent, setVoiceVolumePercent } from '../services/playbackVolume';
 import { playIcon, pauseIcon, stopIcon, repeatIcon, boundIcon, crossIcon, noteIcon, skipIcon } from './playbackIcons';
 import { unlockAbcjsAudio } from '../services/audioSession';
@@ -21,6 +23,7 @@ import {
   AUDIO_LIMITS, MIN_REGION_S, SKIP_S, fmtTime, neutralSettings, fitSettings, sameSettings, settingsOf, suggestedPresetName,
   neutralEffects, skipSeconds, skipTarget, type AudioSettings, type AudioPresetsBinding,
 } from '../services/audioPresets';
+import { PRESSABLE } from './pressable';
 
 export { stopCurrentAudio } from './audioEngine';
 
@@ -223,6 +226,7 @@ function Slider({ label, min, max, step, def, fmt, value, onChange }: {
       <div class="flex items-center gap-2 min-w-0">
         <input
           type="range"
+          aria-label={label}
           class="cad-range flex-1 min-w-0"
           min={min} max={max} step={step} value={value}
           style={{ '--pct': `${((value - min) / (max - min)) * 100}%` }}
@@ -231,12 +235,14 @@ function Slider({ label, min, max, step, def, fmt, value, onChange }: {
         {editing === null ? (
           <span
             class="shrink-0 text-2xs font-mono font-medium text-accent cursor-pointer whitespace-nowrap"
+            {...PRESSABLE}
             onClick={() => setEditing(String(value))}
           >{fmt(value)}</span>
         ) : (
           <input
             ref={inputRef}
             type="text"
+            aria-label={label}
             value={editing}
             class="shrink-0 text-2xs font-mono font-medium text-accent bg-transparent border-0 border-b border-accent outline-none w-10 text-right p-0"
             onInput={(e) => setEditing((e.target as HTMLInputElement).value.replace(/[^\d\-.]/g, ''))}
@@ -496,10 +502,10 @@ export interface PlayerScore {
    *  a card recording's own; absent, an alignment's. */
   quality?: QualityScale;
   /** Semitones the score is drawn moved by, before the player's own
-   *  transposition: the score viewer's (fileViewer.ts). */
+   *  transposition: the score viewer's (abcViewer.ts). */
   keyShift?: number;
   /** Put between the score and the player: the score viewer's source tabs,
-   *  just above what plays (fileViewer.ts, 2026-11-20). */
+   *  just above what plays (abcViewer.ts, 2026-11-20). */
   below?: HTMLElement;
   /** The score viewer's text box, written in on the "both" face
    *  (SyncedScoreProps.editor). */
@@ -772,7 +778,7 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
       e.stopImmediatePropagation();
       // Space held down: one toggle, not one per repeat.
       if (e.repeat && e.key === ' ') return;
-      if (e.key === ' ') { if (engine.isPlaying()) engine.pause(); else void engine.play(); }
+      if (e.key === ' ') engine.toggle();
       else skip((e.key === 'ArrowRight' ? 1 : -1) * skipSeconds(e, IS_MAC));
     };
     // A focused button acts on Space's keyup: that one is swallowed too.
@@ -1018,7 +1024,10 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
         engine.seek(!applied && wasAt >= r.start && wasAt <= r.end ? wasAt : r.start);
         updateMoving();
       },
-    }); }, () => { editorOpenRef.current = false; });
+    }); }, (e: unknown) => {
+      editorOpenRef.current = false;
+      alertModal(t('audioPlayer.loopEditor.title'), describeFailure(e, m => m));
+    });
   };
 
   if (status.kind !== 'ready') {
@@ -1175,11 +1184,10 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
               class="inline-flex items-center gap-1 bg-transparent border-0 p-0 font-mono text-2xs text-dim cursor-pointer hover:text-primary"
               title={t('audioPlayer.loopEditor.open')}
               aria-label={t('audioPlayer.loopEditor.open')}
-              // Blurred: left focused under the dialog, Space pressed it again.
-              onClick={(e) => { e.currentTarget.blur(); openLoopEditor(); }}
+              onClick={openLoopEditor}
             >
               {`${fmtTime(origin + region.start)} → ${fmtTime(origin + region.end)}`}
-              <PencilIcon size={10} />
+              <PencilIcon size={12} />
             </button>
           ) : (
             <span class="text-center">{`${fmtTime(origin + region.start)} → ${fmtTime(origin + region.end)}`}</span>
@@ -1209,7 +1217,7 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
             // The keys said here, where a computer's hover finds them: no
             // button there shows them any more.
             title={t(IS_MAC ? 'audioPlayer.playKeyMac' : 'audioPlayer.playKey')}
-            onClick={() => { if (engine.isPlaying()) engine.pause(); else void engine.play(); }}
+            onClick={() => engine.toggle()}
           />
           {touchSkips && (
             <TransportButton html={skipIcon('forward')} title={t('audioPlayer.skipForward.title')} onClick={() => skip(SKIP_S)} />
@@ -1258,7 +1266,7 @@ export function AudioPlayer({ entry, binding, hooks, score, handle }: {
               onClick={() => setSlidersOpen(o => !o)}
             >
               <TuningForkIcon size={14} />
-              <span class={`inline-flex transition-transform ${slidersOpen ? 'rotate-180' : ''}`}><ChevronDownIcon size={10} /></span>
+              <span class={`inline-flex transition-transform ${slidersOpen ? 'rotate-180' : ''}`}><ChevronDownIcon size={12} /></span>
             </button>
           )}
           {/* Last, at the right. */}

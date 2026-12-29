@@ -1,3 +1,6 @@
+
+import { BadFileError } from './badFile';
+
 // ── Minimal ZIP writer (STORE only, no compression) ─────────────────────────
 // Exists for the recovery screen's "download all session audio" button: the
 // entries are already-compressed audio (webm/opus, mp3…), so deflate would buy
@@ -122,51 +125,8 @@ export function buildZip(entries: ZipEntry[], now: Date = new Date()): Uint8Arra
 // deflated is refused by name rather than silently skipped — a backup that
 // quietly restores nine files out of ten is worse than one that fails.
 
-export interface ZipReadEntry { name: string; data: Uint8Array }
-
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
-
-export function readZip(buf: Uint8Array): ZipReadEntry[] {
-  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  const dec = new TextDecoder();
-
-  // The end-of-central-directory record sits last, but a trailing comment may
-  // follow it, so it is searched for backwards over the 64 KB it can hide in.
-  let eocd = -1;
-  const from = Math.max(0, buf.length - 22 - 0xffff);
-  for (let i = buf.length - 22; i >= from; i--) {
-    if (view.getUint32(i, true) === EOCD_SIG) { eocd = i; break; }
-  }
-  if (eocd < 0) throw new Error('not_a_zip');
-
-  const count = view.getUint16(eocd + 10, true);
-  let pos = view.getUint32(eocd + 16, true);
-
-  const out: ZipReadEntry[] = [];
-  for (let i = 0; i < count; i++) {
-    if (view.getUint32(pos, true) !== CENTRAL_SIG) throw new Error('zip_central_corrupt');
-    const method = view.getUint16(pos + 10, true);
-    const size = view.getUint32(pos + 24, true);
-    const nameLen = view.getUint16(pos + 28, true);
-    const extraLen = view.getUint16(pos + 30, true);
-    const commentLen = view.getUint16(pos + 32, true);
-    const localOff = view.getUint32(pos + 42, true);
-    const name = dec.decode(buf.subarray(pos + 46, pos + 46 + nameLen));
-    if (method !== 0) throw new Error('zip_compressed_unsupported:' + name);
-
-    // The local header repeats the name and carries its own extra field, whose
-    // length routinely differs from the central one — so the data offset has
-    // to be computed from the LOCAL header, never from the central copy.
-    const lNameLen = view.getUint16(localOff + 26, true);
-    const lExtraLen = view.getUint16(localOff + 28, true);
-    const start = localOff + 30 + lNameLen + lExtraLen;
-    out.push({ name, data: buf.subarray(start, start + size) });
-
-    pos += 46 + nameLen + extraLen + commentLen;
-  }
-  return out;
-}
 
 // ── Blob writer and reader (2026-11-15) ──────────────────────────────────────
 // The same STORE archive, never held whole. The writer reads each entry once,
@@ -174,7 +134,7 @@ export function readZip(buf: Uint8Array): ZipReadEntry[] {
 // 3-hour recording is pointed at, not copied. The reader takes the central
 // directory from the end of the file and gives entries that are read only
 // when asked for. Cadence's own files are all made this way: .cds, .cdc, .cdb,
-// .cdbf. buildZip/readZip above remain for the small, in-memory archives
+// .cdbf. buildZip above remains for the small, in-memory archives
 // (clips, the recovery screen).
 //
 // ZIP32: no entry, and no archive, past 4 GiB. Nothing Cadence writes comes
@@ -274,6 +234,11 @@ export async function buildZipBlob(entries: ZipBlobEntry[], now: Date = new Date
 export interface ZipBlobItem {
   name: string;
   size: number;
+  /** Whether the bytes last read by text() or copy() are not the ones written:
+   *  their CRC is not the archive's (a copy gone bad on a card or a stick, a
+   *  file saved over a longer one). Handed over all the same — a recording with
+   *  a few wrong bytes still plays — for the caller to say so. */
+  damaged: boolean;
   text(): Promise<string>;
   /** The entry's bytes as a Blob of their OWN, copied in pieces. Never a slice
    *  of the archive: WebKit stores a sliced Blob in IndexedDB without its
@@ -296,7 +261,7 @@ export async function readZipBlob(blob: Blob): Promise<ZipBlobItem[]> {
   for (let i = tail.length - 22; i >= 0; i--) {
     if (tv.getUint32(i, true) === EOCD_SIG) { eocd = i; break; }
   }
-  if (eocd < 0) throw new Error('not_a_zip');
+  if (eocd < 0) throw new BadFileError('unreadable', 'not_a_zip');
 
   const count = tv.getUint16(eocd + 10, true);
   const cdSize = tv.getUint32(eocd + 12, true);
@@ -308,39 +273,53 @@ export async function readZipBlob(blob: Blob): Promise<ZipBlobItem[]> {
   const out: ZipBlobItem[] = [];
   let pos = 0;
   for (let i = 0; i < count; i++) {
-    if (pos + 46 > cd.length || view.getUint32(pos, true) !== CENTRAL_SIG) throw new Error('zip_central_corrupt');
+    if (pos + 46 > cd.length || view.getUint32(pos, true) !== CENTRAL_SIG) throw new BadFileError('unreadable', 'zip_central_corrupt');
     const method = view.getUint16(pos + 10, true);
+    const crc = view.getUint32(pos + 16, true);
     const size = view.getUint32(pos + 24, true);
     const nameLen = view.getUint16(pos + 28, true);
     const extraLen = view.getUint16(pos + 30, true);
     const commentLen = view.getUint16(pos + 32, true);
     const localOff = view.getUint32(pos + 42, true);
     const name = dec.decode(cd.subarray(pos + 46, pos + 46 + nameLen));
-    if (method !== 0) throw new Error('zip_compressed_unsupported:' + name);
+    if (method !== 0) throw new BadFileError('recompressed', 'zip_compressed_unsupported:' + name);
     pos += 46 + nameLen + extraLen + commentLen;
 
-    // Same rule as readZip: the data starts after the LOCAL header's own name
-    // and extra field, read only when the entry is.
+    // The local header repeats the name and carries its own extra field, whose
+    // length routinely differs from the central one: where the data starts comes
+    // from the LOCAL header, never from the central copy — read only when the
+    // entry is.
     const start = async () => {
       const lv = new DataView(await blob.slice(localOff, localOff + 30).arrayBuffer());
-      if (lv.byteLength < 30 || lv.getUint32(0, true) !== LOCAL_SIG) throw new Error('zip_local_corrupt:' + name);
+      if (lv.byteLength < 30 || lv.getUint32(0, true) !== LOCAL_SIG) throw new BadFileError('unreadable', 'zip_local_corrupt:' + name);
       const begin = localOff + 30 + lv.getUint16(26, true) + lv.getUint16(28, true);
-      if (begin + size > blob.size) throw new Error('zip_truncated:' + name);
+      if (begin + size > blob.size) throw new BadFileError('unreadable', 'zip_truncated:' + name);
       return begin;
     };
-    out.push({
+    const item: ZipBlobItem = {
       name,
       size,
-      text: async () => { const at = await start(); return blob.slice(at, at + size).text(); },
+      damaged: false,
+      text: async () => {
+        const at = await start();
+        const bytes = new Uint8Array(await blob.slice(at, at + size).arrayBuffer());
+        item.damaged = crc32(bytes) !== crc;
+        return dec.decode(bytes);
+      },
       copy: async (type?: string) => {
         const at = await start();
         const pieces: Uint8Array<ArrayBuffer>[] = [];
+        let c = 0xffffffff;
         for (let p = at; p < at + size; p += PIECE_BYTES) {
-          pieces.push(new Uint8Array(await blob.slice(p, Math.min(p + PIECE_BYTES, at + size)).arrayBuffer()));
+          const piece = new Uint8Array(await blob.slice(p, Math.min(p + PIECE_BYTES, at + size)).arrayBuffer());
+          c = crcUpdate(c, piece);
+          pieces.push(piece);
         }
+        item.damaged = ((c ^ 0xffffffff) >>> 0) !== crc;
         return new Blob(pieces, type ? { type } : {});
       },
-    });
+    };
+    out.push(item);
   }
   return out;
 }

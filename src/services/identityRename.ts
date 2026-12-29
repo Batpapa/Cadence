@@ -6,6 +6,7 @@ import { userDbName, legacySessionDbName } from '../session/db';
 import { attachmentDbName } from './attachmentDb';
 import { transcriptionDbName } from '../transcription/audioDb';
 import { isValidUserId } from './identityPolicy';
+import { isQuotaError } from './saveHealth';
 
 // ── A local user takes the id the Drive carries ──────────────────────────────
 // Since 2026-12 a user's id is the same on all their devices (identityPolicy.ts).
@@ -205,9 +206,6 @@ export async function runRename(run: RenameRun): Promise<RenameOutcome> {
   if (!first) return 'none';
   return withUserLock(first.from, run.onWaitingForOtherWindows, () => renameLocked(run));
 }
-
-const isQuotaError = (e: unknown) =>
-  e instanceof DOMException && (e.name === 'QuotaExceededError' || /quota/i.test(e.message));
 
 async function renameLocked(run: RenameRun): Promise<RenameOutcome> {
   // Read again under the lock: another window may have moved it on while this

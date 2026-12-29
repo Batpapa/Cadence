@@ -13,6 +13,10 @@
 // snapshots; only when that file cannot be had (first deploy) does it replay
 // the whole history.
 //
+// GitHub or its LFS storage failing does not hold a deploy back (2026-12-29):
+// what is published already goes out again with the weeks that could be read,
+// and the next run adds the others. Only a run with nothing to start from fails.
+//
 //   node scripts/build-popularity.mjs [--out dist/data/popularity.json] [--from <url|path|none>]
 //
 // GITHUB_TOKEN, when set (the deploy workflow), lifts the API's 60 requests an
@@ -26,6 +30,8 @@ const REPO = 'TheSession-data';
 const FILE_PATH = 'json/tune_popularity.json';
 const PUBLISHED = 'https://batpapa.github.io/Cadence/data/popularity.json';
 const BATCH_SIZE = 10;
+/** A server that takes the request and says nothing must not hold the deploy either. */
+const TIMEOUT_MS = 120_000;
 
 const args = process.argv.slice(2);
 const arg = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
@@ -40,7 +46,7 @@ async function fetchAllCommits() {
   const commits = [];
   for (let page = 1; ; page++) {
     const url = `https://api.github.com/repos/${OWNER}/${REPO}/commits?path=${encodeURIComponent(FILE_PATH)}&per_page=100&page=${page}`;
-    const res = await fetch(url, { headers: apiHeaders });
+    const res = await fetch(url, { headers: apiHeaders, signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (!res.ok) throw new Error(`GitHub commits fetch failed: ${res.status}`);
     const data = await res.json();
     if (data.length === 0) break;
@@ -51,7 +57,7 @@ async function fetchAllCommits() {
 }
 
 async function snapshotText(url, sha) {
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!res.ok) throw new Error(`Snapshot fetch failed (${sha}): ${res.status}`);
   return res.text();
 }
@@ -100,18 +106,36 @@ async function loadStart() {
   return null;
 }
 
-const db = (await loadStart()) ?? { snapshots: [], tunes: {}, names: {} };
-const known = new Set(db.snapshots);
-const pending = (await fetchAllCommits()).filter(c => !known.has(c.date));
-console.log(`[popularity] ${db.snapshots.length} snapshots to start from, ${pending.length} to add`);
+const start = await loadStart();
+const db = start ?? { snapshots: [], tunes: {}, names: {} };
 
-for (let i = 0; i < pending.length; i += BATCH_SIZE) {
-  const batch = pending.slice(i, i + BATCH_SIZE);
-  const snapshots = await Promise.all(batch.map(c => fetchSnapshot(c.sha)));
-  batch.forEach((c, j) => applySnapshot(db, c.date, snapshots[j]));
-  console.log(`[popularity] ${Math.min(i + BATCH_SIZE, pending.length)}/${pending.length}`);
+try {
+  const known = new Set(db.snapshots);
+  const pending = (await fetchAllCommits()).filter(c => !known.has(c.date));
+  console.log(`[popularity] ${db.snapshots.length} snapshots to start from, ${pending.length} to add`);
+
+  for (let i = 0; i < pending.length; i += BATCH_SIZE) {
+    const batch = pending.slice(i, i + BATCH_SIZE);
+    const snapshots = await Promise.allSettled(batch.map(c => fetchSnapshot(c.sha)));
+    // In order, and no further than the first one missing: a week can only be
+    // added at the end.
+    batch.forEach((c, j) => {
+      if (snapshots[j].status === 'rejected') throw snapshots[j].reason;
+      applySnapshot(db, c.date, snapshots[j].value);
+    });
+    console.log(`[popularity] ${Math.min(i + BATCH_SIZE, pending.length)}/${pending.length}`);
+  }
+} catch (e) {
+  if (!start) throw e;
+  console.log(`::warning::[popularity] TheSession-data could not be read to the end (${e.message}): history published up to ${db.snapshots.at(-1)}`);
 }
 
 mkdirSync(dirname(out), { recursive: true });
-writeFileSync(out, JSON.stringify(db));
+// Where the figures come from, and their licence, for whoever comes across the
+// file on its own — as publish-thesession-data.mjs's meta.json says of the others.
+writeFileSync(out, JSON.stringify({
+  source: `https://github.com/${OWNER}/${REPO}`,
+  license: 'https://opendatacommons.org/licenses/odbl/1-0/',
+  snapshots: db.snapshots, tunes: db.tunes, names: db.names,
+}));
 console.log(`[popularity] ${out}: ${db.snapshots.length} snapshots, ${Object.keys(db.tunes).length} tunes, last ${db.snapshots.at(-1)}`);

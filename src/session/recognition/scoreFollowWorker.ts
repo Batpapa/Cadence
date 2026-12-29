@@ -18,7 +18,7 @@ import { notesScanner, notesOfPcm, rollOf, locate, TempoNovelty, LONG_S, SYNC_FP
 // drawing the cursor meanwhile, and stuttered while the stretch was decoded
 // there (measured 2026-10-28: 4 of the 6 seconds on a throttled phone CPU).
 // Here, given the score as MIDI pitches (read off the drawn ABC on the page,
-// syncedScore.tsx's scoreContour), and the setting's contour from the cached
+// drawnScore.ts's scoreContour), and the setting's contour from the cached
 // index when the version is one of TheSession's: each is aligned, and the one
 // that fits the recording better is kept (perFrame, made for exactly that).
 // Neither alone is enough (2026-10-29): the index unfolds some settings

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import abcjs from 'abcjs';
 import { swingJigNotes, swingAudioParams, JIG_SWING_SHAPE, type SwingNote } from './jigSwing';
-import { meterCanSwing } from './abcService';
+import { meterCanSwing, tuneCanSwing } from './abcService';
 
 /** The notes abcjs would play, as its note map has them (gap left out), and
  *  where its first full bar starts. */
@@ -114,5 +114,10 @@ describe('swingAudioParams', () => {
       const swung = Object.keys(swingAudioParams(66, { num, den }, 0)).length > 0;
       expect(meterCanSwing(m), m).toBe(swung);
     }
+  });
+
+  it('is offered when any metre of the tune swings', () => {
+    expect(tuneCanSwing('M: 3/2\nK: D\nABcd efga abcd|')).toBe(false);
+    expect(tuneCanSwing('M: 3/2\nK: D\nABcd efga abcd|\nT:b\n[M:4/4] ABcd efga|')).toBe(true);
   });
 });

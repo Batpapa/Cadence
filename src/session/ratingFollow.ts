@@ -1,6 +1,6 @@
 import { getContext } from '../store';
 import { cardOfTuneId } from './detections';
-import { reviewEntryIndex, retargetedHistory } from '../services/reviewEntries';
+import { reviewEntryIndex, retargetedHistory, worksOnCard } from '../services/reviewEntries';
 import { detectionReviewId, reviewEntryTs, clockOf } from './reviewLink';
 import type { Detection } from './model';
 
@@ -22,32 +22,30 @@ import type { Detection } from './model';
 
 type SessionRef = { id: string; date: string | null; pauses?: readonly number[]; pauseDurations?: readonly (number | null)[] };
 
-interface Move { key: string; id: string; next: { id: string; ts: number } | null }
+interface Move { cardId: string; id: string; next: { id: string; ts: number } | null }
 
-/** Where `ann`'s rating is, if it has one: the card's key in cardWorks. */
-function ratedAt(ann: Detection, id: string): string | null {
+/** The card `ann`'s rating is on, if it has one — under any profile: the
+ *  analysis is common to all of them. */
+function ratedOn(ann: Detection, id: string): string | null {
   const user = getContext().user;
   const card = cardOfTuneId(ann.tuneId, user.cards);
-  if (!card) return null;
-  const key = `${user.currentProfileId}:${card.id}`;
-  const history = user.cardWorks[key]?.history;
-  return history && reviewEntryIndex(history, id, null) !== -1 ? key : null;
+  return card && worksOnCard(user, card.id).some(w => reviewEntryIndex(w.history, id, null) !== -1) ? card.id : null;
 }
 
 /** Whether a detection of `sessionId` holds a rating — what a re-analysis
  *  reads as a confirmation (rating confirms, 2026-10-10). */
 export function isRated(sessionId: string, ann: Detection): boolean {
-  return ratedAt(ann, detectionReviewId(sessionId, ann.id)) !== null;
+  return ratedOn(ann, detectionReviewId(sessionId, ann.id)) !== null;
 }
 
 async function apply(moves: Move[]): Promise<void> {
   if (moves.length === 0) return;
   await getContext().mutate(s => {
     for (const m of moves) {
-      const work = s.cardWorks[m.key];
-      if (!work) continue;
-      const history = retargetedHistory(work.history, m.id, null, m.next);
-      if (history) work.history = history;
+      for (const work of worksOnCard(s, m.cardId)) {
+        const history = retargetedHistory(work.history, m.id, null, m.next);
+        if (history) work.history = history;
+      }
     }
   });
 }
@@ -60,8 +58,8 @@ export async function repinSettledRatings(session: SessionRef, settled: readonly
   for (const ann of settled) {
     if (ann.end === null) continue;
     const id = detectionReviewId(session.id, ann.id);
-    const key = ratedAt(ann, id);
-    if (key) moves.push({ key, id, next: { id, ts: reviewEntryTs(clock, ann.end) } });
+    const cardId = ratedOn(ann, id);
+    if (cardId) moves.push({ cardId, id, next: { id, ts: reviewEntryTs(clock, ann.end) } });
   }
   await apply(moves);
 }
@@ -75,12 +73,12 @@ export async function settleDominatedRatings(
   const moves: Move[] = [];
   for (const { loser, winner } of dominated) {
     const id = detectionReviewId(session.id, loser.id);
-    const key = ratedAt(loser, id);
-    if (!key) continue;
-    if (loser.tuneId !== winner.tuneId) { moves.push({ key, id, next: null }); continue; }
+    const cardId = ratedOn(loser, id);
+    if (!cardId) continue;
+    if (loser.tuneId !== winner.tuneId) { moves.push({ cardId, id, next: null }); continue; }
     // Without a date there is no instant to move it to: it stays as it is.
     if (clock === null || winner.end === null) continue;
-    moves.push({ key, id, next: { id: detectionReviewId(session.id, winner.id), ts: reviewEntryTs(clock, winner.end) } });
+    moves.push({ cardId, id, next: { id: detectionReviewId(session.id, winner.id), ts: reviewEntryTs(clock, winner.end) } });
   }
   await apply(moves);
 }

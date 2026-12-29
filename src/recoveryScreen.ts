@@ -7,11 +7,14 @@ import { WelcomePrefs } from './components/welcomePrefs';
 import { setLanguage, t } from './services/i18nService';
 import { listAllSnapshots, getSnapshotState, type SnapshotMeta } from './services/snapshotService';
 import { collectUserSessionAudio, userDbName, localSessionAudioStats } from './session/db';
+import { collectTranscriptionAudio, localTranscriptionAudioStats, transcriptionDbName } from './transcription/audioDb';
 import { rawAttachmentBlobs } from './services/attachmentDb';
 import { buildZip, audioExtension } from './services/zip';
 import { applyTheme } from './services/themeService';
 import { companionIds } from './services/identityRename';
 import { updateScreenSuppressed } from './services/updateRequired';
+import { versionLabel } from './services/updateService';
+import { CONTACT_EMAIL } from './config';
 
 // ── The recovery screen ──────────────────────────────────────────────────────
 // Plain markup, before any Preact root: what is left when the app cannot
@@ -53,12 +56,12 @@ export async function showRecoveryScreen(root: HTMLElement, err?: unknown): Prom
         ? `<p class="text-danger font-mono text-sm text-center">${escapeHtml(t('recovery.failed', { message }))}</p>
            <p class="text-xs text-muted text-center">${escapeHtml(t('recovery.failedHint'))}</p>
            <div class="flex justify-center"><button id="recovery-retry" class="btn-primary text-sm">${escapeHtml(t('recovery.retry'))}</button></div>`
-        : `<p class="text-xs text-muted text-center">${escapeHtml(t('recovery.intro'))}</p>`}
+        : `<p class="text-xs text-muted text-center">${escapeHtml(t('recovery.intro', { email: CONTACT_EMAIL }))}</p>`}
       <div id="recovery-users" class="space-y-2 overflow-x-auto"></div>
       <div id="recovery-snapshots" class="space-y-2"></div>
       <div class="flex flex-wrap gap-2 justify-center pt-2 border-t border-border">
         <button id="recovery-raw" class="btn-ghost text-sm">${escapeHtml(t('recovery.rawDump'))}</button>
-        <button id="recovery-report" class="btn-ghost text-sm">${escapeHtml(t('recovery.report'))}</button>
+        <a id="recovery-report" class="btn-ghost text-sm" href="${escapeHtml(reportMail(message))}">${escapeHtml(t('recovery.report', { email: CONTACT_EMAIL }))}</a>
       </div>
     </div>`;
 
@@ -71,7 +74,6 @@ export async function showRecoveryScreen(root: HTMLElement, err?: unknown): Prom
   document.getElementById('recovery-retry')?.addEventListener('click', () => location.reload());
   const rawBtn = document.getElementById('recovery-raw') as HTMLButtonElement | null;
   rawBtn?.addEventListener('click', () => { void runDownload(rawBtn, t('recovery.rawDump'), () => downloadRawDump(message), false); });
-  document.getElementById('recovery-report')?.addEventListener('click', () => { void reportBug(message); });
 
   const usersEl = document.getElementById('recovery-users')!;
   try {
@@ -80,9 +82,9 @@ export async function showRecoveryScreen(root: HTMLElement, err?: unknown): Prom
     // failed, so skip straight to listing (which will itself throw below).
     if (!message) await initDb();
     const ids = await getAllUserIds();
+    // Said, and on to the snapshots: with no user left, they may be all there is.
     if (ids.length === 0) {
       usersEl.innerHTML = `<p class="text-xs text-muted text-center">${escapeHtml(t('recovery.noUsers'))}</p>`;
-      return;
     }
     // One batched lookup instead of a per-user existence check — tells us
     // which users actually have a session database on this device, so the
@@ -127,7 +129,8 @@ export async function showRecoveryScreen(root: HTMLElement, err?: unknown): Prom
       // `?.has` may be true, false, or unknown (Safari lacks databases()) —
       // when unknown, still offer the button and let the click itself
       // discover there's nothing there (collectUserSessionAudio returns null).
-      if (sessionDbNames === null || [id, ...companionIds(id)].some(i => sessionDbNames.has(userDbName(i)))) {
+      if (sessionDbNames === null
+          || [id, ...companionIds(id)].some(i => sessionDbNames.has(userDbName(i)) || sessionDbNames.has(transcriptionDbName(i)))) {
         const audioBtn = document.createElement('button');
         audioBtn.className = 'btn-ghost text-xs shrink-0 inline-flex items-center gap-1.5';
         let audioLabel = t('recovery.audio');
@@ -140,9 +143,10 @@ export async function showRecoveryScreen(root: HTMLElement, err?: unknown): Prom
         // purpose and assuming it has hung. Fire-and-forget — the button is
         // usable while the figure is still being counted, and stays usable if
         // it never arrives.
-        void localSessionAudioStats(id).then(stats => {
-          if (!stats) return;
-          audioLabel = t('recovery.audioSized', { size: formatBytes(stats.bytes) });
+        void Promise.all([localSessionAudioStats(id), localTranscriptionAudioStats(id)]).then(([sessions, transcriptions]) => {
+          const bytes = (sessions?.bytes ?? 0) + (transcriptions?.bytes ?? 0);
+          if (!bytes) return;
+          audioLabel = t('recovery.audioSized', { size: formatBytes(bytes) });
           if (!audioBtn.disabled) audioBtn.innerHTML = EXPORT_SVG + escapeHtml(audioLabel);
         }).catch(() => { /* the plain label is already correct */ });
       }
@@ -309,7 +313,8 @@ async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 /** Every audio this user has on this device, zipped: finalized sessions,
- *  imports, and crash-orphaned recordings reassembled from their chunks. A
+ *  imports, crash-orphaned recordings reassembled from their chunks, and the
+ *  recordings transcribed, the take still waiting to be included. A
  *  raw DB dump was useless here — Blobs JSON-serialize to {} — where actual
  *  files play anywhere. Session names come from AppState metadata when
  *  available, from the local draft otherwise, from the id as a last resort. */
@@ -317,8 +322,15 @@ async function downloadSessionAudioZip(id: string, safeName: string, user: Await
   try {
     // Halfway through a rename of this user's id (services/identityRename.ts),
     // its recordings sit under both ids: both, together.
-    const collected = await collectUserSessionAudio(id, companionIds(id));
-    if (!collected || (collected.audio.length === 0 && collected.orphans.length === 0)) {
+    const collected = await collectUserSessionAudio(id, companionIds(id))
+      ?? { audio: [], orphans: [], draftNames: {}, draftMimes: {} };
+    const transcribed: Array<{ id: string; blob: Blob; label?: string }> = [];
+    for (const i of [id, ...companionIds(id)]) {
+      // One database that cannot be read does not cost the other's recordings.
+      const held = await collectTranscriptionAudio(i).catch(e => { console.warn('Recovery: transcriptions unreadable', e); return null; });
+      for (const a of held ?? []) if (!transcribed.some(x => x.id === a.id)) transcribed.push(a);
+    }
+    if (collected.audio.length === 0 && collected.orphans.length === 0 && transcribed.length === 0) {
       alert(t('recovery.noAudio')); // ui-ok: the recovery screen has no ModalHost (plain DOM, before any Preact root)
       return false;
     }
@@ -355,6 +367,13 @@ async function downloadSessionAudioZip(id: string, safeName: string, user: Await
       const data = await read(blob);
       if (data) entries.push({ name: `recovered-${unique(nice)}.${ext}`, data });
     }
+    const transcriptions = ((user?.modules?.['transcription'] as { transcriptions?: Record<string, { name?: string; mimeType?: string }> } | undefined)?.transcriptions) ?? {};
+    for (const { id: transcriptionId, blob, label } of transcribed) {
+      const meta = transcriptions[transcriptionId];
+      const nice = clean(meta?.name ?? label ?? transcriptionId);
+      const data = await read(blob);
+      if (data) entries.push({ name: `transcription-${unique(nice)}.${audioExtension(blob.type || meta?.mimeType)}`, data });
+    }
     if (entries.length) {
       const zip = buildZip(entries);
       downloadBlob(new Blob([zip.buffer as ArrayBuffer], { type: 'application/zip' }), `cadence-audio-${safeName}-${id}.zip`);
@@ -368,7 +387,7 @@ async function downloadSessionAudioZip(id: string, safeName: string, user: Await
   }
 }
 
-// Same icon as the "Export" button in settingsModal.ts, for the same action.
+// Same icon as the "Export" button in settingsModal.tsx, for the same action.
 const EXPORT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`;
 
 /** Every download on the recovery screen says that it happened. A user pressed
@@ -410,18 +429,18 @@ async function downloadRawDump(message: string | null): Promise<boolean> {
   }
 }
 
-/** Opens a prefilled GitHub issue; the user still needs to manually drag in
- *  whichever downloaded file(s) apply. */
-function reportBug(message: string | null): void {
-  const title = message ? `Boot crash: ${message}` : 'Bug report';
-  const body =
-    `Please drag in the file(s) you downloaded from the Recovery screen.\n\n` +
-    (message ? `Technical error:\n\`\`\`\n${message}\n\`\`\`\n\n` : '') +
-    `What were you doing right before this happened?\n`;
-  window.open(
-    `https://github.com/Batpapa/Cadence/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`,
-    '_blank', 'noopener'
-  );
+/** A mail to the author, prefilled as the rename's screen does
+ *  (identityRenameScreen.tsx) — the files are the user's to attach, a link
+ *  cannot. A mail and not the GitHub issue this opened until 2026-12-29: an
+ *  issue is public, and what this screen hands over is the whole library,
+ *  notes and recordings of other people included. */
+function reportMail(message: string | null): string {
+  const body = [
+    t('recovery.mailBody'), '',
+    ...(message ? [message] : []), versionLabel(), navigator.userAgent, '',
+    t('recovery.mailQuestion'), '',
+  ].join('\n');
+  return `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(t('recovery.mailSubject'))}&body=${encodeURIComponent(body)}`;
 }
 
 function downloadJson(data: unknown, filename: string): void {

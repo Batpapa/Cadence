@@ -566,7 +566,7 @@ const NOTE_OF_QUAVERS: Record<number, Beat['unit']> = { 1: 'quaver', 2: 'crotche
  *  `Q:1/4 1/8=…`, add up) — a reel written in 4/4 is felt in minims, which
  *  only that field can say. Else the metre's: the denominator's note — a
  *  minim in 2/2, a crotchet in 4/4 — except in a compound metre, counted in
- *  dotted crotchets as the viewer's metronome counts it (fileViewer's
+ *  dotted crotchets as the viewer's metronome counts it (abcPlayer.ts's
  *  beatsPerBar): a jig is two beats a bar, not six. `meter` as meterOf gives
  *  it ("C" already 4/4); `tempo`: the Q: field's text, if any. */
 export function beatOf(meter: string, tempo?: string): Beat {

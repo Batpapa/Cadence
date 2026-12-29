@@ -293,9 +293,9 @@ export function positionAt(r: FollowResult, t: number): { quaver: number; pass: 
 }
 
 // ── From a quaver of the contour to a moment of the drawn score ──────────────
-// The index's contour was made by abc2midi plus a quantiser (FolkFriend's
-// index builder, midi.py `to_midi_contour`; a card's, by Cadence's reader with
-// the same quantiser, abcContour.ts): notes only, rests dropped, each
+// The contour, the index's as a card's, is made by Cadence's ABC reader plus a
+// quantiser (abcContour.ts; until 2026-12-18 the index's came from FolkFriend's
+// builder, abc2midi and the same quantiser): notes only, rests dropped, each
 // note a whole number of quavers, a note shorter than a quaver given one and
 // the next one skipped while the real time lags behind. The same rule run on
 // abcjs's timeline of the same ABC gives the moment each contour quaver is

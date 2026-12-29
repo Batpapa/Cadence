@@ -14,6 +14,7 @@ import { MusicNoteIcon, CheckIcon, RatingIcon } from './icons';
 import { ratingWord } from './ratingLabel';
 import { Segmented } from './ui';
 import { offeredScenarios, scenarioDone, anyScenarioPending, type Scenario } from '../walkthrough/scenarios';
+import { isNative } from '../native/platform';
 
 type SectionStyle = 'definition' | 'logic' | 'metrics';
 /** The lines of a section that an extension brings: drawn apart, in a box
@@ -168,7 +169,10 @@ function getInfoContent(ctx: AppContext): { title: string; sections: HelpSection
           // what a module is and where to get one is left.
           { style: 'definition', heading: t('help.modules.what.heading'), items: [t('help.modules.what.1'), ...(offeredModules().length > 0 ? [t('help.modules.what.2')] : [])] },
           { style: 'logic',      heading: t('help.modules.list.heading'), items: [],
-            extension: irish(tuneAnalyserOffered() && t('help.modules.list.1'), trendingOffered() && t('help.modules.list.2'), tuneAnalyserOffered() && t('help.modules.list.3')) },
+            extension: [
+              irish(tuneAnalyserOffered() && t('help.modules.list.1'), trendingOffered() && t('help.modules.list.2'), tuneAnalyserOffered() && t('help.modules.list.3')),
+              music(transcriptionOffered() && t('help.modules.list.transcription')),
+            ] },
           ...(offeredModules().length > 0 ? [{ style: 'logic' as const, heading: t('help.modules.pin.heading'), items: [t('help.modules.pin.1'), t('help.modules.pin.2')] }] : []),
         ],
       };
@@ -195,7 +199,7 @@ function getInfoContent(ctx: AppContext): { title: string; sections: HelpSection
         return {
           title: t('help.context.sessionsLive'),
           sections: [
-            { style: 'definition', heading: t('help.sessionsLive.during.heading'), items: [t('help.sessionsLive.during.1'), t('help.sessionsLive.during.2'), t('help.sessionsLive.during.3'), t('help.sessionsLive.during.4'), t('help.sessionsLive.during.5')] },
+            { style: 'definition', heading: t('help.sessionsLive.during.heading'), items: [t('help.sessionsLive.during.1'), t('help.sessionsLive.during.2'), t(isNative() ? 'help.sessionsLive.during.3app' : 'help.sessionsLive.during.3'), t('help.sessionsLive.during.4'), t('help.sessionsLive.during.5')] },
             detectionSection(),
           ],
         };

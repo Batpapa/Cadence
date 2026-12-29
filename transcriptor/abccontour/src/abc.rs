@@ -92,6 +92,10 @@ pub const PEDAL_OFF: i32 = 75;
 pub const EFFECT: i32 = 76;
 
 pub const MAX_VOICES: usize = 30;
+/// A P: order unfolded and a Z of many bars stop here: far past any tune's, where a slip of the keyboard (Z10000000)
+/// took gigabytes, which a WebAssembly memory never gives back.
+pub const MAX_PARTS: usize = 1000;
+pub const MAX_REST_BARS: i32 = 1000;
 pub const QSIZE: usize = 50;
 pub const DIV: i32 = 480;
 
@@ -265,9 +269,6 @@ pub struct Abc {
     pub headerpartlabel: i32,
     pub dotune: i32,
     pub pastheader: i32,
-    pub hornpipe: i32,
-    pub last_num: i32,
-    pub last_denom: i32,
     pub timesigset: i32,
     pub ratio_a: i32,
     pub ratio_b: i32,
@@ -429,9 +430,6 @@ impl Abc {
             headerpartlabel: 0,
             dotune: 0,
             pastheader: 0,
-            hornpipe: 0,
-            last_num: 0,
-            last_denom: 0,
             timesigset: 0,
             ratio_a: 0,
             ratio_b: 0,

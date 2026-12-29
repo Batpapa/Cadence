@@ -235,6 +235,18 @@ function minDelay(front: StreamFront, gap: number): number {
 
 const ROWS = 48;
 
+/** The samples with anything that is not a number (NaN, infinite: a float WAV can hold some) read as
+ *  silence — a copy, only when there is one. A single one left in would spread through the running
+ *  sums (levels, tuning, noise floor) and leave the whole recording without a note. */
+function finite(pcm: Float32Array): Float32Array {
+  let i = 0;
+  while (i < pcm.length && Number.isFinite(pcm[i]!)) i++;
+  if (i === pcm.length) return pcm;
+  const x = pcm.slice();
+  for (; i < x.length; i++) if (!Number.isFinite(x[i]!)) x[i] = 0;
+  return x;
+}
+
 export function createUnifiedDecoder(cfg: UnifiedConfig = {}): UnifiedDecoder {
   const rate = cfg.rate ?? RATE, keepSeconds = cfg.keepSeconds ?? 30;
   const play = !!cfg.play, bpm = !!cfg.bpm;
@@ -333,7 +345,8 @@ export function createUnifiedDecoder(cfg: UnifiedConfig = {}): UnifiedDecoder {
   return {
     push(pcm) {
       if (finished) throw new Error('UnifiedDecoder: push after finish');
-      feed(resampler ? resampler.push(pcm) : pcm);
+      const x = finite(pcm);
+      feed(resampler ? resampler.push(x) : x);
       clocks(samples);
       tr.settle();
       // (the long rows: read again only by the Play-along feed)

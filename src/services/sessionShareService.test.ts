@@ -18,7 +18,6 @@ const { saved, downloads, tree, failAudio } = vi.hoisted(() => ({
 vi.mock('../session/db', async () => {
   const { emptyTree } = await import('../session/sessionTree');
   return {
-    saveSessionMeta: async (s: Analysis) => { saved.meta.push(s); },
     saveSessionAudio: async (id: string, blob: Blob) => {
       if (saved.audio.length === failAudio.at) throw new Error('disk full');
       saved.audio.push({ id, blob });
@@ -84,7 +83,8 @@ describe('session package', () => {
     // two differ by the type's length in the JSON, and nothing else.
     expect(file.size).toBe(packageSize(singleContent(session, null), [bytes.length]) - session.mimeType.length + 'audio/webm'.length);
 
-    const [imported] = await importSessionFile(file, true, null);
+    // Whatever the case of its extension, which a phone or a mailer may change.
+    const { sessions: [imported] } = await importSessionFile(new File([file], 'RECEIVED.CDS'), true, null);
     expect(imported!.id).not.toBe('original-id');
     expect(imported!.name).toBe('Mardi au pub');
     expect(saved.audio).toHaveLength(1);
@@ -106,7 +106,7 @@ describe('session package', () => {
   it('works without audio', async () => {
     const file = await exported(null);
     expect(file.size).toBe(packageSize(singleContent(session, null), [null]));
-    const [imported] = await importSessionFile(file, true, null);
+    const { sessions: [imported] } = await importSessionFile(file, true, null);
     expect(imported!.duration).toBe(12_600);
     expect(saved.audio).toHaveLength(0);
   });
@@ -130,7 +130,7 @@ describe('session package', () => {
     const { createFolder, emptyTree } = await import('../session/sessionTree');
     tree.current = emptyTree();
     createFolder(tree.current, 'here', 'Here', null);
-    const [imported] = await importSessionFile(new File([zip], 'two.cds'), true, 'here');
+    const { sessions: [imported] } = await importSessionFile(new File([zip], 'two.cds'), true, 'here');
     expect(imported!.name).toBe('Mardi au pub');
     expect(Array.from(new Uint8Array(await saved.audio[0]!.blob.arrayBuffer()))).toEqual([4, 5, 6]);
     expect(tree.current.folders.here!.sessionIds).toEqual([imported!.id]);
@@ -145,7 +145,7 @@ describe('session package', () => {
       annotations: [{ ...pick, id: 'd', viterbiPick: pick, alternates: [{ ...pick, tuneId: '7', settingId: '77' }], evidence: [] }],
     } as unknown as Analysis;
     const file = await exportedContent(singleContent(withCard, null));
-    const [imported] = await importSessionFile(file, false, null);
+    const { sessions: [imported] } = await importSessionFile(file, false, null);
     expect(imported!.cardVersions).toEqual({ 'card:g:h': 'X:1\nT:Mine\nK:D\nDEFG|' });
     expect(withCard.cardVersions).toBeUndefined();
   });
@@ -180,7 +180,7 @@ describe('session package', () => {
     // Weighed from the analyses' own mime types, made with the recordings':
     // a few bytes apart, no more (packageSize).
     expect(Math.abs(file.size - packageSize(set, [1, null, 1]))).toBeLessThan(64);
-    const imported = await importSessionFile(file, true, 'here');
+    const { sessions: imported } = await importSessionFile(file, true, 'here');
     expect(imported.map(s => s.name)).toEqual(['Mardi au pub', 'Jeudi', 'Samedi']);
     expect(new Set(imported.map(s => s.id)).size).toBe(3);
     expect(imported.some(s => ['original-id', 'b', 'c'].includes(s.id))).toBe(false);
@@ -208,6 +208,37 @@ describe('session package', () => {
     expect(saved.undone).toHaveLength(1);
     expect(saved.undone[0]!.sessions).toEqual(saved.meta.map(s => s.id));
     expect(saved.undone[0]!.folders).toHaveLength(2);
+  });
+
+  // ── A recording the file does not hold as announced (2026-12-29) ──
+
+  it('imports the detections and says which recordings the file lacked, an empty one included', async () => {
+    const { buildZipBlob } = await import('./zip');
+    const { id: _id, ...rest } = session;
+    const one = (name: string, audio: string | null) => ({ session: { ...rest, name }, folderId: null, audio, audioMimeType: audio && 'audio/webm' });
+    const zip = await buildZipBlob([
+      { name: 'analyses.json', data: JSON.stringify({ schemaVersion: 3, stateSchemaVersion: 13, folders: [], analyses: [
+        one('Whole', 'audio/0.webm'), one('Gone', 'audio/1.webm'), one('Empty', 'audio/2.webm'), one('Never had one', null),
+      ] }) },
+      { name: 'audio/0.webm', data: new Uint8Array([1]) },
+      { name: 'audio/2.webm', data: new Uint8Array(0) },
+    ]);
+    const done = await importSessionFile(new File([zip], 'x.cds'), true, null);
+    expect(done.sessions.map(s => s.name)).toEqual(['Whole', 'Gone', 'Empty', 'Never had one']);
+    expect(done.soundless).toEqual(['Gone', 'Empty']);
+    expect(saved.audio).toHaveLength(1);
+    // Not asked for, its absence is nothing to say.
+    expect((await importSessionFile(new File([zip], 'x.cds'), false, null)).soundless).toEqual([]);
+  });
+
+  it('keeps a recording whose bytes were altered, and says so', async () => {
+    const file = await exported(new Blob([new Uint8Array(1000).fill(7)], { type: 'audio/webm' }));
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    bytes[bytes.lastIndexOf(7) - 10] = 8;
+    const done = await importSessionFile(new File([bytes], 'x.cds'), true, null);
+    expect(done.damagedSounds).toEqual(['Mardi au pub']);
+    expect(done.damaged).toBe(false);
+    expect(saved.audio[0]!.blob.size).toBe(1000);
   });
 
   it('puts a folder naming itself as its parent at the top, never inside itself', async () => {

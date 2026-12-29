@@ -73,6 +73,32 @@ describe('i18n keys', () => {
     expect(Object.keys(enKeys).filter(k => !(k in frKeys))).toEqual([]);
   });
 
+  // The other way round: screens that went had left some eighty texts, which
+  // the next language would have had translated for nobody. A key counts as
+  // asked for when it is written whole somewhere (a table, an attribute of an
+  // HTML page), when a template of the source can build it, or when it is the
+  // plural of one that is (`${confirmKey}Plural`, batchEdit.tsx).
+  it('every key is asked for somewhere', () => {
+    const pages = (readdirSync(SRC, { recursive: true }) as string[]).filter(f => f.endsWith('.html')).map(f => path.join(SRC, f));
+    expect(pages.length).toBeGreaterThan(0);
+    const text = [...sourceFiles(SRC), ...pages].map(f => readFileSync(f, 'utf8')).join('\n');
+    const literals = new Set([...text.matchAll(/(['"`])([\w-]+(?:\.[\w-]+)+)\1/g)].map(m => m[2]!));
+    const templates = [...new Set([...text.matchAll(/`([a-z][\w-]*\.[\w.-]*\$\{[^`]*)`/g)].map(m => m[1]!))]
+      .map(s => new RegExp(`^${s.split(/\$\{[^}]*\}/).map(part => part.replace(/[.-]/g, '\\$&')).join('.+')}$`));
+    const asked = (k: string) => literals.has(k) || templates.some(re => re.test(k));
+    const unused = Object.keys(frKeys).filter(k => !asked(k) && !(k.endsWith('Plural') && asked(k.slice(0, -'Plural'.length))));
+    expect(unused).toEqual([]);
+  });
+
+  // CLAUDE.md: only the help and the walkthroughs speak to the reader; the
+  // rest is impersonal. « assez », « chez » and « nez » are no verbs.
+  it('no French interface text says « vous »', () => {
+    const vous = Object.entries(frKeys)
+      .filter(([k]) => !k.startsWith('help.') && !k.startsWith('walkthrough.'))
+      .filter(([, v]) => (v.match(/(?<!\p{L})(?:vous|votre|vos|\p{L}+ez)(?!\p{L})/giu) ?? []).some(w => !/^(assez|chez|nez)$/i.test(w)));
+    expect(vous).toEqual([]);
+  });
+
   // Not a failure — a reminder of what the check above cannot see. Keep the
   // count honest so a new dynamic key is a deliberate act rather than a way to
   // slip past the test.

@@ -10,7 +10,7 @@ import { isTouchPrimaryDevice } from '../services/device';
 import {
   contextWindow, waveformFitsContext, clampBound, findSnap,
   LOUPE_HALF_S, SNAP_TOLERANCE_S, CTX_SNAP_PX, type SnapMark,
-} from '../session/ui/boundEditorModel';
+} from '../session/boundEditorModel';
 import { fmtFine, fmtShort, fmtDelta, cssVar, fitCanvas, drawWave } from '../session/ui/waveCanvas';
 import type { PeakBuffer } from '../session/audio/localWaveform';
 import type { AudioEngine } from './audioEngine';
@@ -144,7 +144,10 @@ function LoopEditor({ engine, peaks, duration, origin, opening, passStarts, join
     setDraft(clampBound(bound, target, draftRef.current, reach));
   };
 
-  const win = contextWindow(draft.start, draft.end, duration);
+  /** Held while a handle is dragged, so the strip keeps the scale the finger
+   *  is read through (BoundEditor). */
+  const [heldWin, setHeldWin] = useState<[number, number] | null>(null);
+  const win = heldWin ?? contextWindow(draft.start, draft.end, duration);
   /** For the frame loop, registered once (BoundEditor, winRef). */
   const winRef = useRef(win);
   winRef.current = win;
@@ -194,7 +197,7 @@ function LoopEditor({ engine, peaks, duration, origin, opening, passStarts, join
   const stop = () => engine.pause();
   /** A bound moved: whatever was playing was about the old one — again from
    *  the lead-in, but only if something was playing (BoundEditor). */
-  const rearm = () => { if (engine.isPlaying()) start(); };
+  const rearm = () => { if (engine.isOn()) start(); };
   /** A switch flipped while it plays changes what is heard at once;
    *  stopped, it only says what Play will play. */
   const toggleJoin = () => { setJoin(!joinRef.current); rearm(); };
@@ -357,7 +360,7 @@ function LoopEditor({ engine, peaks, duration, origin, opening, passStarts, join
         // player's, focused under it) is not to be pressed.
         e.preventDefault();
         if (e.repeat) return;
-        if (engine.isPlaying()) stop(); else start();
+        if (engine.isOn()) stop(); else start();
       }
     };
     document.addEventListener('keydown', onKey);
@@ -376,6 +379,7 @@ function LoopEditor({ engine, peaks, duration, origin, opening, passStarts, join
     e.preventDefault();
     e.stopPropagation();
     setBound(which);
+    setHeldWin(win);
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
     // The magnet's reach in pixels here (BoundEditor).
@@ -390,6 +394,7 @@ function LoopEditor({ engine, peaks, duration, origin, opening, passStarts, join
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
+      setHeldWin(null);
       rearm();
     };
     el.addEventListener('pointermove', move);
@@ -552,7 +557,7 @@ function LoopEditor({ engine, peaks, duration, origin, opening, passStarts, join
           label={t(playing ? 'sessions.bounds.pause' : 'sessions.bounds.play')}
           size="md"
           class="hover:bg-transparent"
-          onClick={() => { if (playing) stop(); else start(); }}
+          onClick={() => { if (engine.isOn()) stop(); else start(); }}
         >
           <span class="icon-disc w-9 h-9">{playing ? <PauseIcon size={12} /> : <PlayIcon size={12} />}</span>
         </IconButton>

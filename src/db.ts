@@ -1,6 +1,7 @@
-import { openDB, type IDBPDatabase } from 'idb';
 import type { User } from './types';
 import { withTimeout } from './utils';
+import { idbConnection } from './services/idbConnection';
+import { userWindowLost, leaveToOtherWindow } from './services/userWindow';
 
 const DB_NAME    = 'cadence';
 const DB_VERSION = 3;
@@ -20,29 +21,21 @@ const LS_USER_ORDER = 'cadence_user_order';
  *  into the boot error screen (main.ts) instead. */
 const DB_OPEN_TIMEOUT_MS = 8000;
 
-let _db: IDBPDatabase;
+const _db = idbConnection(DB_NAME, DB_VERSION, {
+  timeoutMs: DB_OPEN_TIMEOUT_MS,
+  upgrade(db, oldVersion) {
+    if (oldVersion < 2) db.createObjectStore(USER_STORE);
+    // v2→v3: drop empty legacy store if still present (migration already cleared its data)
+    if (oldVersion === 2 && db.objectStoreNames.contains(LEGACY_STORE)) {
+      db.deleteObjectStore(LEGACY_STORE);
+    }
+  },
+});
 
+/** Opens the database at once, so that one that will not open is said by the
+ *  boot error screen and not by whatever reads it first. */
 export async function initDb(): Promise<void> {
-  const dbPromise = openDB(DB_NAME, DB_VERSION, {
-    upgrade(db, oldVersion) {
-      if (oldVersion < 2) db.createObjectStore(USER_STORE);
-      // v2→v3: drop empty legacy store if still present (migration already cleared its data)
-      if (oldVersion === 2 && db.objectStoreNames.contains(LEGACY_STORE)) {
-        db.deleteObjectStore(LEGACY_STORE);
-      }
-    },
-    // Another open connection (this tab or another) refused to yield the
-    // version-change lock — doesn't reject on its own, just explains why the
-    // timeout below is about to fire.
-    blocked() { console.warn('[db] IndexedDB open blocked by another open connection'); },
-    // This tab is the OLD connection blocking a newer one (e.g. a second tab
-    // opened after a deploy bumped DB_VERSION) — close ourselves so the other
-    // side can proceed instead of both tabs deadlocking on each other.
-    blocking() { _db?.close(); },
-  });
-  dbPromise.catch(() => {}); // avoid an unhandled-rejection if we time out below and this settles later
-
-  _db = await withTimeout(dbPromise, DB_OPEN_TIMEOUT_MS, 'indexeddb_timeout');
+  await _db.run(() => Promise.resolve());
 }
 
 /** Best-effort raw dump of every object store, keyed by store name — used
@@ -90,7 +83,13 @@ export async function loadUser(id: string): Promise<User | undefined> {
 }
 
 export async function saveUser(user: User): Promise<void> {
-  await _db.put(USER_STORE, user, user.id);
+  await _db.run<unknown>(db => {
+    // The whole library is written at once: from a window another has taken this
+    // user from, it would put an older one back over the newer. Asked right
+    // before each write, the second try on a reopened database included.
+    if (userWindowLost(user.id)) return leaveToOtherWindow();
+    return db.put(USER_STORE, user, user.id);
+  });
 }
 
 export async function getAllUserIds(): Promise<string[]> {
@@ -105,13 +104,15 @@ export async function deleteUser(id: string): Promise<void> {
  *  the new id and gone from the old one in ONE transaction, so that no crash
  *  can leave both, or neither. False when there is no `from` to rename. */
 export async function renameUserRecord(from: string, to: string): Promise<boolean> {
-  const tx = _db.transaction(USER_STORE, 'readwrite');
-  const user = await tx.store.get(from) as User | undefined;
-  if (!user) { await tx.done; return false; }
-  await tx.store.put({ ...user, id: to }, to);
-  await tx.store.delete(from);
-  await tx.done;
-  return true;
+  return _db.run(async db => {
+    const tx = db.transaction(USER_STORE, 'readwrite');
+    const user = await tx.store.get(from) as User | undefined;
+    if (!user) { await tx.done; return false; }
+    await tx.store.put({ ...user, id: to }, to);
+    await tx.store.delete(from);
+    await tx.done;
+    return true;
+  });
 }
 
 /** `from` replaced by `to` in the last-used id and the welcome screen's order. */
@@ -125,8 +126,14 @@ export function getLastUserId(): string | null {
   return localStorage.getItem(LS_LAST_USER);
 }
 
+/** Which user to open and the order of the welcome screen: conveniences. A
+ *  browser refusing to keep them must not stop a user from opening. */
+function remember(key: string, value: string): void {
+  try { localStorage.setItem(key, value); } catch (e) { console.warn('[db] could not remember ' + key, e); }
+}
+
 export function setLastUserId(id: string): void {
-  localStorage.setItem(LS_LAST_USER, id);
+  remember(LS_LAST_USER, id);
 }
 
 export function clearLastUserId(): void {
@@ -141,7 +148,7 @@ function readUserOrder(): string[] {
 export function touchUserOrder(id: string): void {
   const order = readUserOrder().filter(x => x !== id);
   order.unshift(id);
-  localStorage.setItem(LS_USER_ORDER, JSON.stringify(order));
+  remember(LS_USER_ORDER, JSON.stringify(order));
 }
 
 /** Remove userId from the usage-order list (on delete). */

@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals';
-import { LiveSession } from '../liveSession';
-import { ImportSession } from '../importSession';
-import type { WindowResult } from '../model';
+import { LiveSession } from './liveSession';
+import { ImportSession } from './importSession';
+import type { WindowResult } from './model';
 
 // ── Long-lived session store ──────────────────────────────────────────────────
 // LiveSession / ImportSession are NOT tied to any component's lifecycle: a
@@ -12,13 +12,7 @@ import type { WindowResult } from '../model';
 // recording on every navigation. Components read and write this store; they
 // never own the objects in it.
 //
-// Step 1 of the Preact migration (2026-08-24): this file exists purely to
-// hold what used to be sessionModule.ts's own module-level variables, with
-// the exact same read/write semantics — no UI behavior changes here. The
-// live detection feed / import progress become their own signals in a later
-// step, once something actually consumes them reactively (wiring them now,
-// unconsumed, would be dead code carrying real risk for a checkpoint whose
-// entire point is "verify nothing changed").
+// They were sessionModule's own module-level variables until 2026-08-24.
 
 export const activeLive = signal<LiveSession | null>(null);
 export const activeImport = signal<ImportSession | null>(null);
@@ -32,6 +26,13 @@ export const bulkReanalysisRunning = signal(false);
  *  page): this one dedicated boolean is what lets them update live without
  *  the user having to reopen the sessions view. */
 export const sessionRecordingSignal = signal(false);
+
+/** What leaving the page would cut now, if anything: a recording, which its
+ *  draft brings back, or an analysis of files, which nothing does. */
+export function workUnderWay(): 'live' | 'import' | null {
+  if (!sessionRecordingSignal.value) return null;
+  return activeLive.value ? 'live' : 'import';
+}
 
 function syncRecordingSignal(): void {
   sessionRecordingSignal.value = activeLive.value !== null || activeImport.value !== null || bulkReanalysisRunning.value;

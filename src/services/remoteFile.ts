@@ -666,19 +666,26 @@ async function fetchNative(url: string, opts: {
   if (!worthReading(declared)) throw new RemoteFileError({ why: 'unsupported' });
   const firstBytes = decodeBase64(first.base64);
   const head = firstBytes.subarray(0, SNIFF_BYTES);
-  const builder = blobBuilder();
+  let builder = blobBuilder();
   builder.add(firstBytes);
   let received = firstBytes.length;
   let last = received;
   // Unknown when a ranged answer gives no total: then a short piece is the end.
   const total = first.ranged ? first.total : received;
+  let whole = !first.ranged;
   opts.onProgress?.(received, total || null);
   while (first.ranged && (total ? received < total : last === CHUNK_BYTES)) {
     const next = await openNative(url, opts.signal, opts.maxBytes, { Range: `bytes=${received}-${received + CHUNK_BYTES - 1}` });
-    // Nothing more, or the server has stopped honouring Range: what is
-    // already here is all there will be.
-    if (!next.ranged) break;
     const piece = decodeBase64(next.base64);
+    // The server has stopped honouring Range: this is the whole file, in the
+    // place of the pieces.
+    if (!next.ranged) {
+      builder = blobBuilder();
+      builder.add(piece);
+      received = piece.length;
+      whole = true;
+      break;
+    }
     last = piece.length;
     if (last === 0) break;
     builder.add(piece);
@@ -688,6 +695,10 @@ async function fetchNative(url: string, opts: {
     opts.onProgress?.(received, total || null);
   }
   if (received > opts.maxBytes) throw new RemoteFileError({ why: 'too-big', bytes: received });
+  // An empty piece before the length announced: not the file, but its
+  // beginning — as a connection lost on the way, not a recording cut short
+  // with nothing said (2026-12-29). With no length known, it is the end.
+  if (!whole && received < total) throw new RemoteFileError(unreachable());
   const mimeType = finalType(declared, head);
   if (!mimeType) throw new RemoteFileError({ why: 'unsupported' });
   return { blob: builder.done(mimeType), name: fileNameOf(first.facts, url), lastModified: lastModifiedOf(first.facts) };

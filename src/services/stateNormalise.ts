@@ -1,8 +1,9 @@
 import type { AppState, Card, CardRef } from '../types';
 import { resolveCardRef } from './cardRefService';
+import { breakFolderLoops } from './deckService';
 import { isTuneset } from './cardTypeService';
 import { stripSourceTag } from './cardSourceService';
-import { groupImportTags } from './tagGroups';
+import { groupImportTags, settleTagTexts } from './tagGroups';
 import { convertAnalyserModule } from '../session/analysisIds';
 import { realignCardGuids, mirrorCardGuids } from './cardGuid';
 import { takeAllTextNotes } from './notes';
@@ -61,6 +62,14 @@ function cardRefsOf(card: Card): CardRef[] {
  *     better, and the historical name is never what you want. */
 export function normaliseState(state: AppState): void {
   const cards = state.cards ?? {};
+
+  // Before anything walks the folders. Not derived: damage the sidebar did
+  // until 2026-12-29, already on some devices and in their Drive copies.
+  if (state.folders && state.rootFolderIds) breakFolderLoops(state);
+
+  // Not derived either: a tag that is not a text, let in by an import of
+  // before 2026-12-29. Before anything reads the tags as texts, just below.
+  for (const card of Object.values(cards)) settleTagTexts(card);
 
   // Not derived, but the same need for a choke point: the tag naming a card's
   // source, which its externalId carries alone since 2026-11-09, and the type

@@ -2,6 +2,7 @@ import type { FileEntry } from '../types';
 import { entryToObjectUrl, entryToBytes, arrayBufferToBase64 } from '../services/fileTransfer';
 import { iconElement, ExternalLinkIcon, GearIcon, TranscribeIcon } from './icons';
 import { t } from '../services/i18nService';
+import { describeFailure } from '../services/networkRequest';
 import { isAbcFile } from '../services/abcService';
 import { modalMaxH, modalMaxW } from '../services/zoomService';
 import { signal, computed } from '@preact/signals';
@@ -11,7 +12,7 @@ import { registerOverlay } from './overlayStack';
 import { viewMimeType, isHeif, heifToJpeg } from '../services/heic';
 import { showAbcPrefsModal } from './abcPlaybackPrefs';
 import {
-  BOTH_FACES_WIDTH, isText, modalWidth,
+  BOTH_FACES_WIDTH, isText, modalWidth, untilClosed,
   type PreviewModalOpts, type PreviewSaveResult, type ViewerContext, type ViewerHooks, type ViewerSaveOutcome,
 } from './viewerShared';
 import { mountPdfViewer } from './pdfViewer';
@@ -105,6 +106,13 @@ export function showPreviewModal(
       // The sound first, then the screen: a Preact tree since 2026-10-10,
       // whose effects (its animation frame, its resize watch) end with it.
       whenClosed(() => { stopCurrentAudio(); unmountAudioPlayer(player); });
+    }).catch((e: unknown) => {
+      // The player itself could not be downloaded: said, not an empty window.
+      if (closed) return;
+      const failed = document.createElement('p');
+      failed.className = 'text-sm text-danger py-8';
+      failed.textContent = describeFailure(e, m => m);
+      body.appendChild(failed);
     });
 
   } else if (m.startsWith('video/')) {
@@ -112,12 +120,15 @@ export function showPreviewModal(
     // In the dialog, not taken over to full screen the moment it plays (iPhone).
     video.playsInline = true;
     video.style.maxHeight = mediaMaxH;
-    video.src = entryToObjectUrl(entry);
+    // The decoder too, without waiting for the element to be collected —
+    // before the address goes.
+    whenClosed(() => { video.pause(); video.removeAttribute('src'); video.load(); });
+    video.src = untilClosed(ctx, entryToObjectUrl(entry));
     body.appendChild(video);
     filmNow = video;
 
   } else if (m.startsWith('image/')) {
-    const img = document.createElement('img'); img.src = entryToObjectUrl(entry); img.alt = entry.name;
+    const img = document.createElement('img'); img.src = untilClosed(ctx, entryToObjectUrl(entry)); img.alt = entry.name;
     img.className = 'max-w-full object-contain rounded';
     img.style.maxHeight = mediaMaxH;
     img.style.cursor = 'zoom-in';
@@ -137,7 +148,7 @@ export function showPreviewModal(
         heifToJpeg(new Blob([entryToBytes(entry)]))
           .then((jpeg) => {
             if (closed) return;
-            img.src = URL.createObjectURL(jpeg);
+            img.src = untilClosed(ctx, URL.createObjectURL(jpeg));
             img.style.display = '';
             status.remove();
           })

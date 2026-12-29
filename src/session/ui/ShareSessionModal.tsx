@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
-import { showModal, closeModal, updateTopModal, renderModalBody } from '../../components/modal';
+import { showModal, closeModalOf, updateTopModal, renderModalBody } from '../../components/modal';
 import type { ComponentType } from 'preact';
 import { ArrowRightIcon, UploadIcon, ShareIcon, CsvIcon, NotesIcon, CopyIcon, ScissorsIcon } from '../../components/icons';
 import { ChoiceCard, InlineStatus } from '../../components/ui';
@@ -18,9 +18,8 @@ import { getContext } from '../../store';
 
 // ── Share a session (annotations + optionally the audio) via a short key —
 // same mechanism as card sharing (shareService.ts). showModal/closeModal are
-// the shared modal shell (components/modal.ts) — out of scope for this
-// migration, used as-is; everything INSIDE the modal body below is this
-// component's own content.
+// the shared modal shell (components/modal.tsx); what is inside it is this
+// component's own.
 
 // The export windows' icons: icons.tsx's, at the size every dialog's choice
 // rows use, and the same the card library's export window shows (library.tsx's
@@ -57,9 +56,13 @@ export function ShareChoiceCard({ icon: Icon, label, desc, onClick, disabled = f
 
 export function ShareKeyResult({ keyValue, secondsRemaining }: { keyValue: string; secondsRemaining: number }) {
   const [copied, setCopied] = useState(false);
+  // The key takes the place of the progress line: a screen reader says it only
+  // if the focus goes to it.
+  const keyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { keyRef.current?.focus({ preventScroll: true }); }, []);
   return (
     <>
-      <div class="text-center font-mono text-3xl font-bold tracking-[0.3em] text-primary py-2">{keyValue}</div>
+      <div ref={keyRef} tabIndex={-1} class="outline-none text-center font-mono text-3xl font-bold tracking-[0.3em] text-primary py-2">{keyValue}</div>
       <button
         class="btn-primary w-full text-sm"
         onClick={() => {
@@ -96,7 +99,10 @@ type ClipsState =
   | { phase: 'cutting'; done: number; total: number }
   | { phase: 'error'; message: string };
 
-function ShareSessionModal({ session }: { session: Analysis }) {
+/** `close`: this window, wherever it stands — never "the top one", which is
+ *  another by the time a recording has come down from Drive, or 900 ms after a
+ *  copy (2026-12-29). */
+function ShareSessionModal({ session, close }: { session: Analysis; close: () => void }) {
   const [audioBlob, setAudioBlob] = useState<Blob | null | undefined>(undefined); // undefined = still checking
   // When the recording is not on this device: what Drive ACTUALLY says about
   // its copy, asked when the modal opens. The record of an upload is a belief
@@ -105,17 +111,26 @@ function ShareSessionModal({ session }: { session: Analysis }) {
   // anything else is said as it is.
   const [remote, setRemote] = useState<SyncedAudioProbe | null>(null);
   const [probing, setProbing] = useState(false);
+  /** Why the recording kept here could not be read: said as such, never as
+   *  "no recording", and the formats that need no sound stay offered. */
+  const [audioError, setAudioError] = useState<string | null>(null);
   const [includeAudio, setIncludeAudio] = useState(false);
   const [upload, setUpload] = useState<UploadState>({ phase: 'idle' });
   const [clips, setClips] = useState<ClipsState>({ phase: 'idle' });
   const [view, setView] = useState<'root' | 'package' | 'txt'>('root');
   const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
   const [detailed, setDetailed] = useState(false);
-  // The wait in the queue and the upload after it: cancelled by the button,
-  // and by the window closing — a key nobody will see is not worth the room
-  // it takes from the next in line.
+  // Everything started from here, from the recording's download on — then the
+  // wait in the queue and the upload after it: cancelled by the button, and by
+  // the window closing — a key nobody will see is not worth the room it takes
+  // from the next in line.
   const uploadCtrl = useRef<AbortController | null>(null);
   useEffect(() => () => uploadCtrl.current?.abort(), []);
+  const begin = (): AbortSignal => {
+    const ctrl = new AbortController();
+    uploadCtrl.current = ctrl;
+    return ctrl.signal;
+  };
   // The names as the screen shows them, not the recogniser's lower case. The
   // name index is primed here because nothing guarantees a screen that lists
   // detections ran first (a share from the analysis browser does not).
@@ -154,8 +169,10 @@ function ShareSessionModal({ session }: { session: Analysis }) {
 
   useEffect(() => {
     void (async () => {
-      const blob = (await loadSessionAudio(session.id)) ?? null;
-      const probe = blob ? null : await probeSyncedAudio(session.id);
+      const blob = await loadSessionAudio(session.id).catch((e: unknown) => {
+        setAudioError(e instanceof Error ? e.message : String(e));
+      }) ?? null;
+      const probe = blob ? null : await probeSyncedAudio(session.id).catch(() => null);
       setRemote(probe);
       setAudioBlob(blob);
       const bytes = blob?.size ?? (probe?.status === 'ok' ? probe.bytes : null);
@@ -218,13 +235,11 @@ function ShareSessionModal({ session }: { session: Analysis }) {
     return <InlineStatus tone="error" class="justify-center py-2">{clips.message}</InlineStatus>;
   }
 
-  const doUpload = async (withAudio: Blob | null) => {
+  const doUpload = async (withAudio: Blob | null, signal: AbortSignal) => {
     setUpload({ phase: 'uploading' });
-    const ctrl = new AbortController();
-    uploadCtrl.current = ctrl;
     try {
       const { key, secondsRemaining } = await shareAnalyses(singleContent(session, withAudio), {
-        signal: ctrl.signal,
+        signal,
         onWaiting: position => setUpload({ phase: 'waiting', position }),
         onProgress: (sent, total) => setUpload({ phase: 'uploading', sent, total }),
       });
@@ -240,6 +255,15 @@ function ShareSessionModal({ session }: { session: Analysis }) {
     }
   };
 
+  const toFile = async (audio: Blob | null) => {
+    try {
+      await exportAnalysesFile(singleContent(session, audio), session.name);
+      close();
+    } catch (e) {
+      setUpload({ phase: 'error', message: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
   const remoteBytes = remote?.status === 'ok' ? remote.bytes : null;
   const audioBytes = audioBlob?.size ?? remoteBytes;
   // What the key would send — said if the server refuses it as too large.
@@ -247,19 +271,22 @@ function ShareSessionModal({ session }: { session: Analysis }) {
 
   /** The audio to send, fetched from Drive at the moment it is needed when it
    *  is not here. A failure says so and sends nothing: an analysis quietly
-   *  shared without the sound the box promised is the defect this replaced. */
-  const withAudio = async (send: (audio: Blob | null) => Promise<void> | void) => {
-    if (!includeAudio) { await send(null); return; }
-    if (audioBlob) { await send(audioBlob); return; }
+   *  shared without the sound the box promised is the defect this replaced.
+   *  The window closed meanwhile sends nothing either. */
+  const withAudio = async (send: (audio: Blob | null, signal: AbortSignal) => Promise<void> | void) => {
+    const signal = begin();
+    if (!includeAudio) { await send(null, signal); return; }
+    if (audioBlob) { await send(audioBlob, signal); return; }
     setUpload({ phase: 'fetchingAudio' });
     let fetched: Blob | null = null;
-    try { fetched = await downloadSyncedAudioOnce(session.id); } catch { /* reported below */ }
+    try { fetched = await downloadSyncedAudioOnce(session.id, undefined, signal); } catch { /* reported below */ }
+    if (signal.aborted) return;
     if (!fetched) {
       setUpload({ phase: 'error', message: t('sessions.share.fetchAudioFailed') });
       return;
     }
     setUpload({ phase: 'idle' });
-    await send(fetched);
+    await send(fetched, signal);
   };
 
   /** Every clip, in one zip — the recording fetched from Drive first when it
@@ -267,10 +294,12 @@ function ShareSessionModal({ session }: { session: Analysis }) {
    *  a recording that cannot be had, or a clip that cannot be cut, says so and
    *  downloads nothing. */
   const exportClips = async () => {
+    const signal = begin();
     let audio = audioBlob;
     if (!audio) {
       setClips({ phase: 'fetchingAudio' });
-      try { audio = await downloadSyncedAudioOnce(session.id); } catch { /* reported below */ }
+      try { audio = await downloadSyncedAudioOnce(session.id, undefined, signal); } catch { /* reported below */ }
+      if (signal.aborted) return;
       if (!audio) {
         setClips({ phase: 'error', message: t('sessions.export.clipsFetchFailed') });
         return;
@@ -279,9 +308,14 @@ function ShareSessionModal({ session }: { session: Analysis }) {
     const total = session.annotations.length;
     setClips({ phase: 'cutting', done: 0, total });
     try {
-      await exportAnalysisClipsZip(session, audio, clipPadding(getContext().user), nameOf, (done, n) => setClips({ phase: 'cutting', done, total: n }));
-      closeModal();
+      await exportAnalysisClipsZip(session, audio, clipPadding(getContext().user), nameOf, (done, n) => {
+        // Between two clips, the one place to stop: nothing is downloaded yet.
+        if (signal.aborted) throw new Error('aborted');
+        setClips({ phase: 'cutting', done, total: n });
+      });
+      close();
     } catch (e) {
+      if (signal.aborted) return;
       const msg = e instanceof Error ? e.message : String(e);
       // Worded as the clip window words it (extractClipModal.tsx).
       const shown = msg.startsWith('clip_format_unsupported') || msg.startsWith('clip_cannot_copy') ? t('audioPlayer.clip.unsupported') : msg;
@@ -310,7 +344,7 @@ function ShareSessionModal({ session }: { session: Analysis }) {
             icon={SHARE_ICON_TXT}
             label={t('library.export.file')}
             desc={t('sessions.export.txtDesc')}
-            onClick={() => { exportAnalysisTXT(session, { detailed, nameOf, setBreaks }); closeModal(); }}
+            onClick={() => { exportAnalysisTXT(session, { detailed, nameOf, setBreaks }); close(); }}
           />
           <ShareChoiceCard
             icon={SHARE_ICON_CLIPBOARD}
@@ -322,7 +356,7 @@ function ShareSessionModal({ session }: { session: Analysis }) {
                 // Long enough to read the confirmation, short enough not to
                 // feel stuck. A failure keeps the modal open: there is nothing
                 // in the clipboard, so closing would look like success.
-                if (ok) setTimeout(closeModal, 900);
+                if (ok) setTimeout(close, 900);
               });
             }}
           />
@@ -369,6 +403,8 @@ function ShareSessionModal({ session }: { session: Analysis }) {
               </button>
             )}
           </>
+        ) : audioError ? (
+          <p class="text-xs text-dim">{t('sessions.audioReadFailed', { error: audioError })}</p>
         ) : remote?.status === 'gone' ? (
           <p class="text-xs text-dim">{t('sessions.share.audioGone')}</p>
         ) : (
@@ -380,7 +416,7 @@ function ShareSessionModal({ session }: { session: Analysis }) {
             icon={SHARE_ICON_FILE_UP}
             label={t('library.export.file')}
             desc={t('sessions.share.fileDesc')}
-            onClick={() => { void withAudio(async audio => { await exportAnalysesFile(singleContent(session, audio), session.name); closeModal(); }); }}
+            onClick={() => { void withAudio(toFile); }}
           />
           <ShareChoiceCard
             icon={SHARE_ICON_SHARE}
@@ -406,7 +442,7 @@ function ShareSessionModal({ session }: { session: Analysis }) {
         icon={SHARE_ICON_CSV}
         label="CSV"
         desc={t('sessions.export.csvDesc')}
-        onClick={() => { exportAnalysisCSV(session, nameOf, { setBreaks }); closeModal(); }}
+        onClick={() => { exportAnalysisCSV(session, nameOf, { setBreaks }); close(); }}
       />
       <ShareChoiceCard
         icon={SHARE_ICON_TXT}
@@ -431,7 +467,8 @@ function ShareSessionModal({ session }: { session: Analysis }) {
           <p class="text-xs text-dim">
             {t(remote?.status === 'needsAuth' ? 'sessions.share.audioNeedsAuth'
               : remote && remote.status !== 'gone' ? 'sessions.share.audioOffline'
-              : 'sessions.export.clipsNoAudio')}
+              : audioError ? 'sessions.audioReadFailed'
+              : 'sessions.export.clipsNoAudio', { error: audioError ?? '' })}
           </p>
           {remote?.status === 'needsAuth' && (
             <button class="btn-ghost text-xs" disabled={probing} onClick={probeAgain}>
@@ -450,6 +487,6 @@ function ShareSessionModal({ session }: { session: Analysis }) {
 export function showShareSessionModal(session: Analysis): void {
   // Unmounted on dismissal: a wait in the share queue, or an upload, stops
   // with the window rather than going on behind it.
-  const { el, cleanup } = renderModalBody(<ShareSessionModal session={session} />);
+  const { el, cleanup } = renderModalBody(<ShareSessionModal session={session} close={() => { closeModalOf(el); cleanup(); }} />);
   showModal(t('sessions.export.title'), el, [], { onDismiss: cleanup });
 }

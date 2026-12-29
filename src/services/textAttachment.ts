@@ -56,11 +56,7 @@ export function suggestedTextName(text: string, format: TextFormatId): string {
  *
  *  Line endings are normalised on the way in: a paste from a web page carries
  *  CRLF on Windows, while splitAbcTunes splits on '\n' alone and would leave a
- *  stray carriage return at the end of every ABC line.
- *
- *  Base64 through arrayBufferToBase64 rather than abcService's encodeAbc: that
- *  one spreads the whole byte array into a call and blows the stack on a long
- *  paste, which a generated score is never big enough to reach. */
+ *  stray carriage return at the end of every ABC line. */
 export function textAttachment(base: string, text: string, format: TextFormatId): FileAttachment {
   const { ext, mimeType } = TEXT_FORMATS[format];
   const body = text.replace(/\r\n?/g, '\n');

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import abcjs from 'abcjs';
-import { tappedNote, tapTracks, secondsPerWhole, tapPlaysNote, TAP_MIN_SECONDS, TAP_MAX_SECONDS, TAP_GRACE_SECONDS } from './abcTapNote';
+import { tappedNote, tapTracks, secondsPerWhole, tapPlaysNote, shiftedPitches, TAP_MIN_SECONDS, TAP_MAX_SECONDS, TAP_GRACE_SECONDS } from './abcTapNote';
 
 const SOURCE = 'X:1\nT:t\nM:6/8\nL:1/8\nQ:3/8=120\nK:D\n|:{g}A2B [DF]2 d|e3 z2 f:|\nf8|\n';
 const at = (s: string) => SOURCE.indexOf(s);
@@ -67,6 +67,12 @@ describe('what a tap plays', () => {
     const graced = tappedNote(tune, at('{g}'))!;
     const tracks = tapTracks(graced.pitches, graced.graces, whole, undefined);
     expect(tracks[0]!.notes.map(n => [n.pitch, n.seconds])).toEqual([[79, TAP_GRACE_SECONDS], [69, TAP_MIN_SECONDS]]);
+  });
+
+  it('is heard in the key of a stave drawn transposed, the length kept', () => {
+    const up = shiftedPitches(tappedNote(tune, at('[DF]'))!.pitches, 2);
+    expect(tapTracks(up, null, whole, undefined).map(t => t.notes[0]!.pitch)).toEqual([64, 68]);
+    expect(tappedNote(tune, at('[DF]'))!.pitches.map(p => p.pitch)).toEqual([62, 66]);
   });
 
   it('is played on the instrument chosen in the viewer', () => {

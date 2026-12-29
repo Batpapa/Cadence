@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
 import { t } from '../services/i18nService';
 import { modalMaxW, modalMaxH } from '../services/zoomService';
-import { showModal, closeModal, renderModalBody, useBackdropClose, MODAL_W, MODAL_BACKDROP, MODAL_TITLE_CLASS } from './modal';
+import { showModal, closeModal, renderModalBody, useBackdropClose, useDialogFrame, MODAL_W, MODAL_BACKDROP, MODAL_TITLE_CLASS } from './modal';
 import { PinIcon, PlusIcon, CrossIcon } from './icons';
 import { IconButton } from './ui';
 import { appState, mutate } from '../store';
@@ -159,10 +159,15 @@ export function NewDeckField({ onCreated }: { onCreated: (deckId: string, name: 
   const [addingNew, setAddingNew] = useState(false);
   const [newName, setNewName] = useState('');
   const addInputRef = useRef<HTMLInputElement>(null);
+  // Chrome blurs the field as it is removed: without this, Escape created the
+  // deck it was cancelling (same as AddProfileRow, settingsModal.tsx).
+  const settled = useRef(false);
 
-  useEffect(() => { if (addingNew) addInputRef.current?.focus(); }, [addingNew]);
+  useEffect(() => { if (addingNew) { settled.current = false; addInputRef.current?.focus(); } }, [addingNew]);
 
   const commitAdd = () => {
+    if (settled.current) return;
+    settled.current = true;
     const name = newName.trim();
     setAddingNew(false);
     setNewName('');
@@ -186,7 +191,7 @@ export function NewDeckField({ onCreated }: { onCreated: (deckId: string, name: 
       onBlur={commitAdd}
       onKeyDown={(e) => {
         if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-        if (e.key === 'Escape') { e.stopPropagation(); setNewName(''); setAddingNew(false); }
+        if (e.key === 'Escape') { e.stopPropagation(); settled.current = true; setNewName(''); setAddingNew(false); }
       }}
     />
   ) : (
@@ -321,6 +326,9 @@ function closePicker(): void {
 function DeckPickerPopover({ selected, onChange }: { selected: Set<string>; onChange: () => void }) {
   const [, bump] = useState(0);
   const backdrop = useBackdropClose(closePicker);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const frame = useDialogFrame(overlayRef, dialogRef, t('newCard.selectDecks'));
 
   // Escape: see main.ts. This picker registers itself as an overlay, so the
   // single listener there closes it when it is the topmost thing — and leaves
@@ -341,10 +349,13 @@ function DeckPickerPopover({ selected, onChange }: { selected: Set<string>; onCh
 
   return (
     <div
+      ref={overlayRef}
       class={`fixed inset-0 z-50 flex items-center justify-center ${MODAL_BACKDROP}`}
       {...backdrop}
     >
       <div
+        ref={dialogRef}
+        {...frame}
         class="bg-elevated border border-border rounded-xl shadow-2xl w-full mx-4 flex flex-col overflow-hidden"
         style={{ maxWidth: `min(${MODAL_W.s}, ${modalMaxW(0.9)})`, maxHeight: modalMaxH(0.65) }}
       >

@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { CharRange, ScoreEditor } from './scoreEditor';
 import type { AudioEngine } from './audioEngine';
-import { positionAt, passStarts, slotNotes, alignContour, quaverToMs, msToQuaver, type FollowResult } from '../session/scoreFollow';
-import { abcPaper, ABC_PAPERS, stripForRender, abcMinNotePercent } from '../services/abcService';
+import { positionAt, passStarts, alignContour, quaverToMs, msToQuaver, type FollowResult } from '../session/scoreFollow';
+import { abcPaper, ABC_PAPERS, abcMinNotePercent } from '../services/abcService';
 import { engraveScore, type ScoreMeasure } from '../services/abcLineBreaks';
 import { ENGRAVE_HYSTERESIS, engraveOptions, engraveWidthOf, cropToInk } from './scoreEngraving';
 import { getZoom } from '../services/zoomService';
@@ -10,9 +10,11 @@ import { appState } from '../store';
 import { WakeLockManager } from '../services/wakeLock';
 import type { ScoreFace } from '../types';
 import { bindFaceSplit, type FaceSplit } from './faceSplit';
-import { playTap, stopTap, tapTracks, preloadTap, type MidiPitch } from '../services/abcTapNote';
+import { playTap, shiftedPitches, stopTap, tapTracks, preloadTap } from '../services/abcTapNote';
 import { voiceGain } from '../services/playbackVolume';
 import { outputLag } from '../services/audioOutputLag';
+import { scrollMotion } from './motion';
+import { timelineOf, type NoteEvent, type Scored, type Timeline } from '../session/drawnScore';
 
 /** The voice's notes, written lengths at this pace — a quaver half a second,
  *  clamped by tapTracks — and each cut short by the next one heard: the
@@ -50,25 +52,6 @@ function voiceLead(abcjs: any): number {
 // drawn in that key. The player's region is drawn too, in the score viewer's
 // colours for a passage's bounds. abcjs's own timer is never started.
 
-interface NoteEvent {
-  milliseconds: number; millisecondsPerMeasure: number;
-  left: number; top: number; height: number; elements?: Element[][];
-  midiPitches?: MidiPitch[];
-  /** Where the note is in the ABC text — every note of a chord. */
-  startCharArray?: number[]; endCharArray?: number[];
-}
-interface Timeline {
-  events: NoteEvent[]; lastMoment: number;
-  /** The drawing's quaver slots, with their pitches (slotNotes). */
-  notes: { ms: number[]; pitch: (number | undefined)[] };
-  /** The moment of each quaver of the alignment's score, for `slotsFor`. */
-  slots: number[]; slotsFor: Scored | null;
-}
-
-/** What places a quaver on the drawing: the score aligned or followed, one
- *  MIDI pitch per quaver — an alignment's, or a live clock's. */
-type Scored = Pick<FollowResult, 'pitches'>;
-
 /** A score followed live instead of along a recording — the Play-along
  *  (session/liveFollow.ts, 2026-10-31): what it is followed on, and where the
  *  music is now. */
@@ -90,63 +73,6 @@ function slotsOf(tl: Timeline, f: Scored): number[] {
     tl.slotsFor = f;
   }
   return tl.slots;
-}
-
-/** The drawn notes of an engraved tune on abcjs's timeline: its events, and
- *  the quaver slots they fill with the pitch drawn there (slotNotes). What the
- *  cursor walks — and what the alignment reads (scoreContour). */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function timelineOf(abcjs: typeof import('abcjs'), visual: any, meter: string): Timeline {
-  // What gives the timeline's events their pitches (`midiPitches`). No sound
-  // is made: it only builds the note sequence.
-  try { visual.setUpAudio(); } catch { /* no pitches: the slots are then stretched */ }
-  const timer = new abcjs.TimingCallbacks(visual, {});
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const events = (timer.noteTimings as any[]).filter(e => e.type === 'event') as NoteEvent[];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const lastMoment = (timer as any).lastMoment as number;
-  const isNote = (ev: NoteEvent) => (ev.elements ?? []).some(g => g.some(el => el.classList?.contains('abcjs-note')));
-  const notes = slotNotes(events.map(ev => ({
-    milliseconds: ev.milliseconds, millisecondsPerMeasure: ev.millisecondsPerMeasure, isNote: isNote(ev),
-    pitch: ev.midiPitches?.length ? Math.min(...ev.midiPitches.map(p => p.pitch)) : undefined,
-  })), lastMoment, meter);
-  return { events, lastMoment, notes, slots: notes.ms, slotsFor: null };
-}
-
-/** The score to align a recording on, from the ABC that is drawn: one MIDI
- *  pitch per quaver, repeats played out as abcjs plays them (2026-10-29). It
- *  was the recognition index's contour alone, which the index builder unfolds
- *  its own way — setting 16960 of Mick O'Connor's came out A A B for a tune
- *  played A A B B, and the cursor lost a part every pass (the user). The two
- *  now compete, the better fit kept (scoreFollowWorker.ts); with this one any
- *  version can be followed, in the index or not, and its quavers are the
- *  cursor's slots one to one. A tied note's continuation carries no pitch: it
- *  keeps the one before. Null when there are no notes. */
-export async function scoreContour(abc: string, meter: string): Promise<number[] | null> {
-  const abcjs = await import('abcjs');
-  // Engraved out of sight ("*"): the timeline needs a drawing, not a screen.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const visual: any = abcjs.renderAbc('*', abc, { add_classes: true })[0];
-  if (!visual) return null;
-  const { pitch } = timelineOf(abcjs, visual, meter).notes;
-  const first = pitch.find(p => p !== undefined);
-  if (first === undefined || pitch.length < 2) return null;
-  let last = first;
-  return pitch.map(p => (last = p ?? last));
-}
-
-/** A version as a synced score draws it: what the score viewer draws
- *  (stripForRender — no `Z:` transcriber under the last line, 2026-10-30),
- *  less what it only silences: the dialog's header already names the tune,
- *  and title and R: would only push the music down. */
-export function bareScore(abc: string): string {
-  return stripForRender(abc).split('\n').filter(l => !/^(T|R):/.test(l)).join('\n');
-}
-
-/** A version's meter, as slotNotes wants it: "C" is 4/4, "C|" 2/2. */
-export function meterOf(abc: string): string {
-  const m = /^M:\s*(\S+)/m.exec(abc)?.[1];
-  return m === 'C' ? '4/4' : m === 'C|' ? '2/2' : m && /^\d+\/\d+$/.test(m) ? m : '4/4';
 }
 
 /** Where an event's notes are in the text — all of a chord, first to last. */
@@ -256,7 +182,7 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
    *  only by the cursor, which scrolls from code (2026-10-29, the user). */
   const drawingRef = useRef<HTMLDivElement>(null);
   // The text face: the ABC with the score viewer's own marks on its source
-  // face (fileViewer.ts's paintText) — the cursor's bar against the note
+  // face (abcViewer.ts's paintText) — the cursor's bar against the note
   // heard, the region as [ … ] in the bounds' colours (2026-10-29, the user:
   // not a tint of its own). Rewritten only when a mark moves. Plain DOM,
   // never Preact's: it moves at the animation frame's pace.
@@ -275,8 +201,11 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
   const lit = useRef<Element[]>([]);
   const lastTop = useRef<number | null>(null);
   // What the animation frame reads: never a render's copy.
-  const live = useRef({ follow, engine, region, clock, playing, voice });
-  live.current = { follow, engine, region, clock, playing, voice };
+  // `shift` for the voice alone: it plays in the key of the recording and of
+  // the stave, while the alignment reads the notes as they are written.
+  const shift = Math.round(transpose);
+  const live = useRef({ follow, engine, region, clock, playing, voice, shift });
+  live.current = { follow, engine, region, clock, playing, voice, shift };
   /** abcjs, once loaded for the drawing: what the voice plays with. */
   const abcjsRef = useRef<typeof import('abcjs') | null>(null);
   // The voice off, or the music stopped: the note sounding is cut.
@@ -287,7 +216,6 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
   const colours = ABC_PAPERS[abcPaper(appState.value)];
   // Drawn like the viewer's score: smaller rather than cut, down to this.
   const minNotePercent = abcMinNotePercent(appState.value);
-  const shift = Math.round(transpose);
 
   useEffect(() => { dirty.current = true; }, [follow, region?.start, region?.end, face, clock]);
 
@@ -535,7 +463,7 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
       if (cursorEl) {
         const top = cursorEl.offsetTop, h = cursorEl.offsetHeight;
         if (top < pre.scrollTop || top + h > pre.scrollTop + pre.clientHeight) {
-          pre.scrollTo({ top: top + h / 2 - pre.clientHeight / 2, behavior: 'smooth' });
+          pre.scrollTo({ top: top + h / 2 - pre.clientHeight / 2, behavior: scrollMotion() });
         }
       }
     };
@@ -557,7 +485,7 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
         if (note) {
           const z = getZoom() / 100;
           const n = note.getBoundingClientRect(), p = paper.getBoundingClientRect();
-          paper.scrollBy({ top: (n.top + n.height / 2 - p.top) / z - paper.clientHeight / 2, behavior: 'smooth' });
+          paper.scrollBy({ top: (n.top + n.height / 2 - p.top) / z - paper.clientHeight / 2, behavior: scrollMotion() });
         }
       }
     };
@@ -610,13 +538,13 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
       // The voice: the note about to be heard, sounded once — its pitches as
       // drawn, cut short by the next (abcTapNote.ts's playTap). Started ahead
       // by what it takes to come out (voiceLead), not on the cursor's note.
-      const { voice: on, playing: going } = live.current;
+      const { voice: on, playing: going, shift: up } = live.current;
       const lib = abcjsRef.current;
       // Its samples fetched once per score drawn, all at once, before they
       // are needed (abcTapNote.ts's preloadTap).
       if (on && lib && preloaded !== tl) {
         preloaded = tl;
-        const pitches = tl.events.flatMap(e => e.midiPitches ?? []);
+        const pitches = shiftedPitches(tl.events.flatMap(e => e.midiPitches ?? []), up);
         // the instrument tapTracks will play them on
         preloadTap(lib, pitches.map(p => p.pitch), appState.value.abcInstrument ?? pitches[0]?.instrument ?? 0);
       }
@@ -626,7 +554,7 @@ export function SyncedScore({ abc, meter, follow, engine, region, transpose, pla
         if (ev?.midiPitches?.length) {
           // at the voice's level against the recording (playbackVolume.ts)
           const gain = voiceGain();
-          const tracks = tapTracks(ev.midiPitches, null, VOICE_SECONDS_PER_WHOLE, appState.value.abcInstrument)
+          const tracks = tapTracks(shiftedPitches(ev.midiPitches, up), null, VOICE_SECONDS_PER_WHOLE, appState.value.abcInstrument)
             .map(tr => ({ ...tr, notes: tr.notes.map(n => ({ ...n, volume: Math.round(n.volume * gain) })) }));
           if (gain > 0) playTap(lib, tracks);
         }

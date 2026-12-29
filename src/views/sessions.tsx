@@ -3,7 +3,7 @@ import { t } from '../services/i18nService';
 import type { AppContext, Route } from '../types';
 import { analysisWithDefaults } from '../session/db';
 import { sessionsOf } from '../session/detections';
-import { activeLive, activeImport } from '../session/ui/sessionStore';
+import { activeLive, activeImport } from '../session/sessionStore';
 import { SessionLibrary } from '../session/ui/SessionLibrary';
 import { DetectionsLibrary } from '../session/ui/DetectionsLibrary';
 import { LiveSessionScreen } from '../session/ui/LiveSession';

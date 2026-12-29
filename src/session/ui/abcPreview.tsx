@@ -4,7 +4,7 @@ import { cardIdOf, isCardId } from '../recognition/cardIndex';
 import { theSessionNumberOf } from '../recognition/indexedId';
 import { tuneLinkOf } from '../recognition/externalIndex';
 import { theSessionKeyToAbc, findSettingInScore } from '../../services/theSessionService';
-import { cardScoreIndex, decodeAbc, isAbcFile, isAbcLink, splitAbcTunes, buildHeardSetAbc, tunesetAbcFileName } from '../../services/abcService';
+import { cardScoreIndex, decodeAbc, encodeAbc, isAbcFile, isAbcLink, splitAbcTunes, buildHeardSetAbc, tunesetAbcFileName } from '../../services/abcService';
 import { fetchAbcLink, peekAbcLink } from '../../services/abcLink';
 import { hydratedEntry } from '../../services/attachmentStore';
 import { showResolveFailure } from '../../components/resolveFailure';
@@ -14,6 +14,7 @@ import { showPreviewModal } from '../../components/fileViewer';
 import type { AudioSyncBinding, AudioSyncCarry } from '../../components/viewerShared';
 import { theSessionEditGate } from '../../components/theSessionCopy';
 import { updateCardFile } from '../../services/cardFiles';
+import { placeOf } from '../../services/attachmentIds';
 import { getContext } from '../../store';
 import type { AppContext, Attachment, Card, FileEntry } from '../../types';
 import { MusicNoteIcon } from '../../components/icons';
@@ -25,12 +26,7 @@ import { t } from '../../services/i18nService';
 // Builds a complete ABC tune (headers + body from the cached recognition index)
 // and opens the existing file viewer, which renders the sheet AND plays it via
 // the abcjs synth — ideal to compare a candidate against the session audio.
-// showPreviewModal (components/fileViewer.ts) is shared, imperative, and out
-// of scope for this migration — called as-is, same as modal.ts's helpers.
-
-function toBase64(text: string): string {
-  return btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-}
+// showPreviewModal (components/fileViewer.ts) is the card's own viewer.
 
 /** A whole ABC tune for a setting of a downloaded index. A card's version
  *  (cardIndex.ts) already is one: the tune as its file has it. */
@@ -55,12 +51,12 @@ export function settingAbcText(name: string, settingId: string, meta: SettingAbc
 /** The index's rendition of the setting, in the key it was played in
  *  (`keyOffset`, see abcTranspose.ts). */
 async function showAbcPreview(name: string, settingId: string, meta: SettingAbcMeta, audioSync?: AudioSyncBinding, keyOffset?: number | null): Promise<void> {
-  const abc = await transposeAbcText(settingAbcText(name, settingId, meta), keyOffset ?? 0);
+  const { abc, moved } = await transposeAbcText(settingAbcText(name, settingId, meta), keyOffset ?? 0);
   showPreviewModal({
     name: `${name}.abc`,
     mimeType: 'text/vnd.abc',
-    data: toBase64(abc),
-  }, undefined, { audioSync });
+    data: encodeAbc(abc),
+  }, undefined, { audioSync, notice: moved ? undefined : t('sessions.abcNotTransposed') });
 }
 
 /** The score of a set heard in an analysis: its tunes fused into one, each in
@@ -76,14 +72,19 @@ export function HeardSetAbc({ title, tunes, size = 12 }: {
 }) {
   const key = tunes.map(x => x.settingId ?? '-').join(',');
   const [metas, setMetas] = useState<{ key: string; list: Array<SettingAbcMeta | null> } | null>(null);
+  const list = metas?.key === key ? metas.list : null;
+  // Asked again once a recognition has brought the index in, as long as a
+  // score is missing (useSettingMeta).
+  const missing = !list || tunes.some((x, i) => x.settingId && !list[i]?.abc);
+  const [indexArrivals, setIndexArrivals] = useState(0);
+  useEffect(() => (missing ? onTuneIndexCached(() => setIndexArrivals(n => n + 1)) : undefined), [missing]);
   useEffect(() => {
     let cancelled = false;
     void Promise.all(tunes.map(x => (x.settingId ? getSettingAbcMeta(x.settingId) : Promise.resolve(null))))
       .then(list => { if (!cancelled) setMetas({ key, list }); });
     return () => { cancelled = true; };
     // eslint-disable-next-line
-  }, [key]);
-  const list = metas?.key === key ? metas.list : null;
+  }, [key, indexArrivals]);
   const playable = !!list && list.some(m => !!m?.abc);
 
   // A 24 px disc inside a 32 px target (styles.css, .icon-disc); greyed out
@@ -109,9 +110,12 @@ export function HeardSetAbc({ title, tunes, size = 12 }: {
             ? transposeAbcText(settingAbcText(x.label, x.settingId, meta), x.keyOffset ?? 0)
             : Promise.resolve(null);
         })).then(texts => {
-          const abc = buildHeardSetAbc(title, tunes.map((x, i) => ({ label: x.label, abc: texts[i] ?? null })));
+          const abc = buildHeardSetAbc(title, tunes.map((x, i) => ({ label: x.label, abc: texts[i]?.abc ?? null })));
           if (!abc) return;
-          showPreviewModal({ name: `${tunesetAbcFileName(title)}`, mimeType: 'text/vnd.abc', data: toBase64(abc) });
+          const asWritten = tunes.filter((_, i) => texts[i]?.moved === false).map(x => x.label);
+          showPreviewModal({ name: `${tunesetAbcFileName(title)}`, mimeType: 'text/vnd.abc', data: encodeAbc(abc) }, undefined, {
+            notice: asWritten.length ? t('sessions.abcNotTransposedIn', { tunes: asWritten.join(', ') }) : undefined,
+          });
         });
       }}
     >
@@ -137,9 +141,11 @@ export function useSettingMeta(settingId: string): SettingAbcMeta | null | undef
   const [loaded, setLoaded] = useState<{ settingId: string; meta: SettingAbcMeta | null } | null>(null);
   const pending = sync === undefined;
   // The map stays unloaded when the device has no index yet: asked again once
-  // a recognition has brought it in (indexStore.ts's noteTuneIndexCached).
+  // a recognition has brought it in (indexStore.ts's noteTuneIndexCached). A
+  // setting the index does not hold may come with its next version.
   const [indexArrivals, setIndexArrivals] = useState(0);
-  useEffect(() => (pending ? onTuneIndexCached(() => setIndexArrivals(n => n + 1)) : undefined), [pending]);
+  const missing = !sync;
+  useEffect(() => (missing ? onTuneIndexCached(() => setIndexArrivals(n => n + 1)) : undefined), [missing]);
   useEffect(() => {
     if (!pending) return;
     let cancelled = false;
@@ -247,9 +253,12 @@ async function cardScorePreview(settingId: string, givenCardId: string | undefin
     const att = getContext().user.cards[cardId]?.content.attachments[at];
     // None on a link: it keeps nothing but its URL.
     const isFile = att?.type === 'file';
+    /** Where that file is by the time something is written: its list may
+     *  have moved under the open viewer (placeOf). */
+    const now = () => (att ? placeOf(getContext().user.cards[cardId]?.content.attachments, att, at) : -1);
     const fromTheSession = isFile && att.generatedBy === 'thesession';
     const writable = isFile && !fromTheSession && att.generatedBy !== 'tuneset';
-    showPreviewModal(shown, writable ? (data) => updateCardFile(cardId, at, data) : undefined, {
+    showPreviewModal(shown, writable ? (data) => updateCardFile(cardId, at, data, att.itemId) : undefined, {
       audioSync,
       audioSyncCarry: carry,
       initialIndex: version,
@@ -261,13 +270,13 @@ async function cardScorePreview(settingId: string, givenCardId: string | undefin
       favoriteIndex: favourite,
       onSetPreferredIndex: !isFile ? undefined : (index) => {
         void ctx.mutate(s => {
-          const a = s.cards[cardId]?.content.attachments[at];
+          const a = s.cards[cardId]?.content.attachments[now()];
           if (a && a.type === 'file') {
             if (index === undefined) delete a.preferredIndex; else a.preferredIndex = index;
           }
         });
       },
-      editGate: fromTheSession ? (v, c) => void theSessionEditGate(cardId, at, v, (to, tv, tc) => void showCopy(to, tv, tc), c) : undefined,
+      editGate: fromTheSession ? (v, c) => void theSessionEditGate(cardId, now(), v, (to, tv, tc) => void showCopy(to, tv, tc), c) : undefined,
     });
   };
   /** The copy of TheSession's score, just made or found, on its editor. */
@@ -278,7 +287,10 @@ async function cardScorePreview(settingId: string, givenCardId: string | undefin
     try { shown = await hydratedEntry(att, true); } catch (e) { showResolveFailure(e, att.name); return; }
     show(shown, at, version, att.preferredIndex, true, carry);
   };
-  return () => show(entry, target.attachmentIndex, target.blockIndex, target.preferredIndex, false);
+  return () => show(
+    entry, placeOf(getContext().user.cards[cardId]?.content.attachments, entry, target.attachmentIndex),
+    target.blockIndex, target.preferredIndex, false,
+  );
 }
 
 /** findSettingInScore for a card's own version: the ABC file holding a block

@@ -2,13 +2,17 @@ import { WORKLET_CHUNK_SAMPLES, DEBUG_LIVE_AUDIO } from '../sessionConfig';
 
 // ── PCM forwarding AudioWorklet ───────────────────────────────────────────────
 // The processor does NO computation: it accumulates 128-sample render quanta
-// and posts transferable Float32Array chunks straight to the recognition
+// and posts transferable Float32Array chunks, each with the moment it was
+// captured (CapturedChunk), straight to the recognition
 // worker through a dedicated MessagePort — the main thread stays out of the
 // hot loop. Each processor is a file of its own, loaded by URL — never from a
 // Blob URL, which /e/OS's Chromium refuses for a worklet (2026-12-09: no
 // recording could start there; pcmForwarder.worklet.js has the details).
 
 const PROCESSOR_NAME = 'cadence-pcm-forwarder';
+
+/** What it posts: float samples, and `Date.now()` once the last was in. */
+export interface CapturedChunk { buffer: ArrayBuffer; at: number }
 
 /** The processor's file (pcmForwarder.worklet.js): emitted as is by webpack,
  *  under a name that changes with its content. Read here, at import: tests
@@ -56,7 +60,7 @@ export async function attachPcmWorklet(
 // follower frame (1024 samples, 21 ms at 48 kHz) and say when it ends on
 // the context's clock (`end`, in sample frames) — what lets the page carry
 // the score's position to the moment it draws. A processor of its own: the
-// recognition's worker reads the chunks above as bare buffers.
+// recognition's worker takes the chunks above, stamped on the wall clock.
 
 const STAMPED_NAME = 'cadence-pcm-stamped';
 
