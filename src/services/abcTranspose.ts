@@ -19,6 +19,17 @@ export interface TransposedAbc {
   moved: boolean;
 }
 
+/** The text as strTranspose can work on it. It replaces notes by their position
+ *  in the text it is given, but takes those positions from abcjs's parse, which
+ *  turns \r\n into \n first: every note after the first line was off, on all
+ *  but two of TheSession's 55 838 settings (2026-12-29). And it knows a mode by
+ *  its three letters only: "K: Edorian" moved up a tone was written "Gbdorian". */
+function transposable(abc: string): string {
+  return abc
+    .replace(/\r\n?/g, '\n')
+    .replace(/(^K:|\[K:)(\s*[A-G][#b]?\s*)(maj|min|ion|dor|phr|lyd|mix|aeo|loc)[a-z]+/gim, '$1$2$3');
+}
+
 export async function transposeAbcText(abc: string, semitones: number): Promise<TransposedAbc> {
   const steps = Math.round(semitones);
   if (steps === 0) return { abc, moved: true };
@@ -30,8 +41,9 @@ export async function transposeAbcText(abc: string, semitones: number): Promise<
       const { tracks } = (tune as unknown as { setUpAudio: (o: object) => { tracks: MidiCommand[][] } }).setUpAudio({ chordsOff: true });
       return melodyPitches(tracks);
     };
-    const before = pitchesOf(abc);
-    const moved = abcjs.strTranspose(abc, abcjs.renderAbc('*', abc), steps);
+    const text = transposable(abc);
+    const before = pitchesOf(text);
+    const moved = abcjs.strTranspose(text, abcjs.renderAbc('*', text), steps);
     const after = pitchesOf(moved);
     const whole = before.length === after.length && before.every((p, i) => after[i] === p + steps);
     return whole ? { abc: moved, moved: true } : { abc, moved: false };

@@ -1,4 +1,4 @@
-import type { Card, FileEntry, FileAttachment, Attachment } from '../types';
+import type { Card, CardRef, FileEntry, FileAttachment, Attachment } from '../types';
 import { generateId } from '../utils';
 import { TuneUnavailableError, withTuneIdentity, skippableTune, type SkippedTune } from './tuneFetchError';
 import { HttpError, fetchWithin, readJson, isNetworkError, throwIfStopped } from './networkRequest';
@@ -746,16 +746,21 @@ export async function buildSetCards(
 
   // What a refresh must NOT trample: how many times the user decided each tune
   // goes round. TheSession says which tunes are in the set; how they are played
-  // is the user's own reading of it.
-  const keptRepeats = new Map((previous?.tunes ?? []).map(ref => [ref.id, ref.repeat]));
+  // is the user's own reading of it. Place by place: a tune listed twice keeps
+  // each place's own number, first for first. A place there before keeps what
+  // it says even when it says nothing, which is once (CardRef.repeat); only a
+  // place the set has gained gets the reader's convention.
+  const keptPlaces = new Map<string, CardRef[]>();
+  for (const ref of previous?.tunes ?? []) keptPlaces.set(ref.id, [...(keptPlaces.get(ref.id) ?? []), ref]);
 
   const tunes = set.settings
     .map(s => byTuneId.get(s.tuneId))
     .filter((c): c is Card => !!c)
-    .map(c => ({
-      id: c.id, externalId: c.externalId, title: c.name,
-      repeat: keptRepeats.get(c.id) ?? defaultRepeat,
-    }));
+    .map((c): CardRef => {
+      const kept = keptPlaces.get(c.id)?.shift();
+      const repeat = kept ? kept.repeat : defaultRepeat;
+      return { id: c.id, externalId: c.externalId, title: c.name, ...(repeat !== undefined ? { repeat } : {}) };
+    });
 
   const setCard: Card = {
     id: previous?.id ?? generateId(),

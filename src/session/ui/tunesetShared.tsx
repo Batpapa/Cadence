@@ -300,7 +300,8 @@ export function TunesetDeckButton({ tuneIds, setCard, settled, ctx, getPinnedDec
   }
 
   const byTune = givenByTune ?? cardsByTuneId(getContext().user.cards);
-  const missing = tuneIds.filter(id => !byTune.has(id));
+  // Each once: a set can play the same tune twice.
+  const missing = [...new Set(tuneIds)].filter(id => !byTune.has(id));
   const ready = settled && missing.length === 0;
 
   const create = (deckIds: string[]) => {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { setExternalId, parseSetExternalId } from './theSessionService';
+import { setExternalId, parseSetExternalId, buildSetCards, type SetResult } from './theSessionService';
+import type { Card, CardRef } from '../types';
 import { externalSourceLink } from '../utils';
 
 describe('a set is identified by (member, set), not by set alone', () => {
@@ -49,5 +50,34 @@ describe('the set pin', () => {
     const link = externalSourceLink('thesession:1197');
     expect(link?.url).toBe('https://thesession.org/tunes/1197');
     expect(link?.id).toBe('1197');
+  });
+});
+
+describe('a refresh keeps how many times each tune goes round', () => {
+  const tune = (n: number): Card => ({
+    id: `c${n}`, name: `Tune ${n}`, externalId: `thesession:${n}`, type: 'tune',
+    defaultImportance: 1, tags: [], content: { notes: '', attachments: [] },
+  });
+  const setOf = (...tuneIds: number[]): SetResult => ({
+    id: 9, memberId: 1, name: 'Set', tags: [],
+    settings: tuneIds.map(tuneId => ({ id: tuneId * 10, tuneId, name: `Tune ${tuneId}`, type: 'reel', key: 'Dmajor' })),
+  });
+  const refreshed = async (before: Array<[number, number?]>, set: SetResult) => {
+    const tunes = before.map(([n, repeat]): CardRef => ({ id: `c${n}`, title: `Tune ${n}`, ...(repeat ? { repeat } : {}) }));
+    const previous: Card = { ...tune(0), id: 'set', type: 'tuneset', externalId: setExternalId(1, 9), tunes };
+    const { setCard } = await buildSetCards(set, { set: previous, c1: tune(1), c2: tune(2) }, 3);
+    return setCard.tunes!.map(ref => [ref.id, ref.repeat]);
+  };
+
+  it('place by place, for a tune the set plays twice', async () => {
+    expect(await refreshed([[1, 2], [1, 4]], setOf(1, 1))).toEqual([['c1', 2], ['c1', 4]]);
+  });
+
+  it('once stays once, though it is stored as nothing', async () => {
+    expect(await refreshed([[1], [2, 2]], setOf(1, 2))).toEqual([['c1', undefined], ['c2', 2]]);
+  });
+
+  it('gives the user\'s number to a place the set has gained, and follows a new order', async () => {
+    expect(await refreshed([[1, 2]], setOf(2, 1, 1))).toEqual([['c2', 3], ['c1', 2], ['c1', 3]]);
   });
 });
