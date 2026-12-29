@@ -28,7 +28,7 @@ const MIN_NATIVE_BUILD = 1;
  *  offers the store's update, in the header's menu and on the welcome screen
  *  (native/otaUpdate.ts). Raise it only once Google has published the release
  *  — before, people would be sent to an update the store does not have. */
-const LATEST_NATIVE_BUILD = 4;
+const LATEST_NATIVE_BUILD = 5;
 if (LATEST_NATIVE_BUILD < MIN_NATIVE_BUILD) throw new Error('LATEST_NATIVE_BUILD is below MIN_NATIVE_BUILD');
 
 const DIST = path.join(__dirname, '..', 'dist');
