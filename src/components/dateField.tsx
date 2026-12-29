@@ -5,6 +5,7 @@ import {
   dateFormatPref, dateOrder, dateSeparator, uses12Hour, fieldValueText, parseFieldText, type DateFormat,
 } from '../services/dateFormat';
 import { CalendarFieldIcon } from './icons';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── A date field that writes dates the way the setting says ─────────────────
 // A native <input type="date"> shows dates in the BROWSER's convention, and
@@ -143,7 +144,7 @@ export function DateField({ value, onChange, withTime = false, min, max, allowEm
         // width, measured beside it (155 px against 158).
         size={Math.max(placeholder.length, shown.length) + 2}
         spellcheck={false}
-        autocomplete="off"
+        autocomplete={NO_AUTOFILL}
         onInput={(e) => { typing.current = true; setText((e.target as HTMLInputElement).value); }}
         onBlur={commit}
         onKeyDown={(e) => {

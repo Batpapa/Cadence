@@ -9,6 +9,7 @@ import { tagDisplay } from '../services/tagGroups';
 import { getZoom } from '../services/zoomService';
 import { MODAL_BACKDROP, useBackdropClose, useDialogFrame } from './modal';
 import { SearchIcon } from './icons';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -185,6 +186,7 @@ function CommandPalette({ getCtx }: { getCtx: () => AppContext }) {
         <div class="flex items-center gap-3 px-4 py-3 border-b border-border">
           <span class="text-dim shrink-0 flex"><SearchIcon size={16} /></span>
           <input
+            autocomplete={NO_AUTOFILL}
             ref={inputRef}
             type="text"
             role="combobox"

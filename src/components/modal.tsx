@@ -10,6 +10,7 @@ import { ExpandIcon, CollapseIcon, ArrowLeftIcon, CrossIcon } from './icons';
 import { registerOverlay } from './overlayStack';
 import { openDialogLayer } from './dialogLayer';
 import { PRESSABLE } from './pressable';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── Modal infrastructure (Preact — 2026-08-26) ──────────────────────────────────
 // The shell (overlay, dialog frame, header, footer, stacking, outside-click
@@ -446,6 +447,7 @@ export function promptModal(title: string, label: string, defaultValue: string, 
   const input = document.createElement('input');
   input.id = 'prompt-field';
   input.type = 'text';
+  input.autocomplete = NO_AUTOFILL;
   input.value = defaultValue;
   input.className = 'input';
   body.append(lbl, input);
@@ -633,6 +635,7 @@ function ModalTitle({ title, titleEdit, nameTitle }: { title: string; titleEdit?
   return (
     <div class="flex items-center gap-1 min-w-0 flex-1">
       <input
+        autocomplete={NO_AUTOFILL}
         ref={inputRef}
         aria-label={t('fileViewer.rename')}
         class="input text-sm py-0.5 min-w-0 flex-1"

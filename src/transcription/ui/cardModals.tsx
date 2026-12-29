@@ -14,6 +14,7 @@ import { transcriptionModuleOf, type TranscriptionRecord } from '../model';
 import { createCard, addToCard } from '../cards';
 import { placementsOf } from '../cardLinks';
 import { PRESSABLE } from '../../components/pressable';
+import { NO_AUTOFILL } from '../../components/noAutofill';
 
 // ── Into the cards ───────────────────────────────────────────────────────────
 // One way in, "Add to a card" (2026-11-28, the user: one button for both), as
@@ -135,8 +136,7 @@ function CreateStep({ record, onOpenCard }: { record: TranscriptionRecord; onOpe
         id="transcription-card-name"
         type="text"
         class="input"
-        // Not a bank card: see the same field in theSessionImport.tsx.
-        autocomplete="transaction-currency"
+        autocomplete={NO_AUTOFILL}
         placeholder={t('newCard.namePlaceholder')}
         value={name}
         onInput={(e) => setName((e.target as HTMLInputElement).value)}

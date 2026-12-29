@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../services/i18nService';
 import { PRESSABLE } from './pressable';
+import { NO_AUTOFILL } from './noAutofill';
 
 /** The name of a card, a deck, a folder, at the top of its page: a click makes
  *  it a field; Enter or leaving it saves, Escape cancels. `onSave` is told a
@@ -42,6 +43,7 @@ export function InlineTitle({ value, onSave, onEditing }: {
   }
   return (
     <input
+      autocomplete={NO_AUTOFILL}
       ref={ref}
       type="text"
       aria-label={t('fileViewer.rename')}

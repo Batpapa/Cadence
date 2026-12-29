@@ -8,6 +8,7 @@ import { t } from '../services/i18nService';
 import { removeTagEverywhere } from '../services/cardService';
 import { cleanTag, dissolveTagNode, isUnderTag, renameTagNode, tagDisplay, tagNodeExists, tagNodeHasChildren } from '../services/tagGroups';
 import { iconElement, TrashIcon } from './icons';
+import { NO_AUTOFILL } from './noAutofill';
 
 /** Every tag the library has ever been given, sorted — the suggestion pool
  *  behind each of these fields. */
@@ -73,6 +74,7 @@ export function TagPicker({ value, onChange, exclude, readout, note, onSubmit }:
           padding reserves its room so text never runs under it. */}
       <div class="relative">
         <input
+          autocomplete={NO_AUTOFILL}
           ref={inputRef}
           type="text"
           class={`input w-full ${readout ? 'pr-24' : ''}`}

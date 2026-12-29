@@ -3,6 +3,7 @@ import { t } from '../services/i18nService';
 import { focusIfDesktop } from '../services/device';
 import { CrossIcon } from './icons';
 import { IconButton } from './ui';
+import { NO_AUTOFILL } from './noAutofill';
 
 /** A list's search box, with a cross at its end to empty it once something is
  *  typed (user's call, 2026-11-01). Drawn here rather than left to
@@ -24,6 +25,7 @@ export function SearchField({ value, onInput, placeholder, tour }: {
   return (
     <div class="relative flex-1 min-w-0">
       <input
+        autocomplete={NO_AUTOFILL}
         ref={ref}
         type="text"
         placeholder={placeholder}

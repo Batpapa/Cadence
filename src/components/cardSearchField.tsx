@@ -5,6 +5,7 @@ import { appState } from '../store';
 import { focusIfDesktop } from '../services/device';
 import { rankByRelevance } from '../services/nameSearch';
 import { CheckIcon } from './icons';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── The one way to find a card of the library (2026-10-15) ──────────────────
 // Every place that asks for an existing card goes through this field: a card
@@ -109,6 +110,7 @@ export function CardSearchField(props: Props) {
         placeholder={placeholder ?? t('fileViewer.cardRef.search')}
         value={query}
         disabled={disabled}
+        autocomplete={NO_AUTOFILL}
         role="combobox"
         aria-expanded={open}
         aria-autocomplete="list"

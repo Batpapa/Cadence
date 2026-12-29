@@ -24,6 +24,7 @@ import {
   neutralEffects, skipSeconds, skipTarget, type AudioSettings, type AudioPresetsBinding,
 } from '../services/audioPresets';
 import { PRESSABLE } from './pressable';
+import { NO_AUTOFILL } from './noAutofill';
 
 export { stopCurrentAudio } from './audioEngine';
 
@@ -240,6 +241,7 @@ function Slider({ label, min, max, step, def, fmt, value, onChange }: {
           >{fmt(value)}</span>
         ) : (
           <input
+            autocomplete={NO_AUTOFILL}
             ref={inputRef}
             type="text"
             aria-label={label}
@@ -307,6 +309,7 @@ function PresetHeader({ presets, currentId, defaultId, dirty, suggestedName, nam
     return (
       <div class="flex items-center gap-1.5">
         <input
+          autocomplete={NO_AUTOFILL}
           ref={inputRef}
           type="text"
           class="flex-1 min-w-0 min-h-8 text-xs bg-bg text-primary border border-accent rounded-md px-2 py-1.5 outline-none"

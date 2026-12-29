@@ -21,6 +21,7 @@ import { PulseDot } from './pulseDot';
 import { focusIfDesktop } from '../services/device';
 import { t } from '../services/i18nService';
 import { holdUpdateWhile } from '../services/updateRequired';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── A file recorded on the spot ──────────────────────────────────────────────
 // The third source behind the attachment list's "File" entry: a tune hummed,
@@ -245,6 +246,7 @@ function TakeNameRow({ name, extension, onEnter }: { name: Signal<string>; exten
       <label class="label shrink-0">{t('fileViewer.record.name')}</label>
       <span class="flex items-center gap-1 flex-1 min-w-0">
         <input
+          autocomplete={NO_AUTOFILL}
           ref={inputRef}
           type="text"
           class="input text-sm py-1.5 min-w-0 flex-1"
@@ -361,6 +363,7 @@ function RecordBody({ take, name }: { take: Take; name: Signal<string> }) {
         <label class="label shrink-0">{t('fileViewer.record.name')}</label>
         <span class="flex items-center gap-1 flex-1 min-w-0">
           <input
+            autocomplete={NO_AUTOFILL}
             type="text"
             class="input text-sm py-1.5 min-w-0 flex-1"
             aria-label={t('fileViewer.record.name')}

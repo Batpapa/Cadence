@@ -18,6 +18,7 @@ import { irishTradEnabled } from '../../services/extensions';
 import { holdUpdateDuring } from '../../services/updateRequired';
 import type { Mode } from '../../session/recognition/transcription';
 import { setup, baseName, endSetup, type Setup } from './state';
+import { NO_AUTOFILL } from '../../components/noAutofill';
 
 // ── Setting a transcription up ───────────────────────────────────────────────
 // The recording chosen, what is transcribed of it — the passage, what the user
@@ -67,7 +68,7 @@ function MetreField({ value, ok, onInput }: { value: string | undefined; ok: boo
       <div class="min-w-0">
         <input
           id="transcription-metre"
-          type="text" autocomplete="off" spellcheck={false}
+          type="text" autocomplete={NO_AUTOFILL} spellcheck={false}
           class={`input py-1.5 text-sm font-mono ${wrong ? 'border-danger' : ''}`}
           placeholder={t('transcription.setup.metreAuto')}
           aria-invalid={wrong}

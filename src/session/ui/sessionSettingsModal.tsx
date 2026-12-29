@@ -33,6 +33,7 @@ import { indexFileHeader, type IndexFileProblem } from '../recognition/indexFile
 import { driveFileIdOf, readableUrl } from '../../services/driveLink';
 import { forgetExternalIndex } from '../recognition/indexStore';
 import { fetchWithin, effectiveStatus, readJson, HttpError, NetworkFailure } from '../../services/networkRequest';
+import { NO_AUTOFILL } from '../../components/noAutofill';
 
 // Out of sessionModule.tsx since 2026-11-26.
 
@@ -528,6 +529,7 @@ function NameTemplateBlock() {
     <div class="space-y-2">
       <BlockTitle label={t('sessions.nameTemplate.title')} hint={hint} />
       <input
+        autocomplete={NO_AUTOFILL}
         {...inputProps('main')}
         aria-label={t('sessions.nameTemplate.title')}
         ref={mainRef}
@@ -541,6 +543,7 @@ function NameTemplateBlock() {
         <>
           <label class="block text-xs text-muted">{t('sessions.nameTemplate.noFolder.label')}</label>
           <input
+            autocomplete={NO_AUTOFILL}
             {...inputProps('noFolder')}
             aria-label={t('sessions.nameTemplate.noFolder.label')}
             ref={noFolderRef}

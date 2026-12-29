@@ -13,6 +13,7 @@ import { updateReady, applyUpdate, versionLabel, storeUpdateAvailable } from './
 import { initDriveClient } from './services/driveService';
 import type { User } from './types';
 import { CadenceMark } from './components/cadenceMark';
+import { NO_AUTOFILL } from './components/noAutofill';
 
 // The welcome screen: the users of this device, a new one, one found on Drive.
 // Out of appRoot.tsx since 2026-11-26 — a Preact root of its own, which
@@ -217,6 +218,7 @@ function UserSelector({ users, onSelect, onCreate, onRecover }: {
                 )}
                 <div class="flex gap-2">
                   <input
+                    autocomplete={NO_AUTOFILL}
                     autoFocus
                     type="text"
                     value={newName}

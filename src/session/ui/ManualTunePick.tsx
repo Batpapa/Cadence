@@ -25,6 +25,7 @@ import { useDebounce, useLatestOnly } from '../../components/lookupHooks';
 import { SourceEye } from '../../components/importAtoms';
 import { externalSourceLink } from '../../utils';
 import type { DetectionAlternate } from '../model';
+import { NO_AUTOFILL } from '../../components/noAutofill';
 
 // ── Naming a tune by hand ─────────────────────────────────────────────────────
 // Two users of one field:
@@ -383,6 +384,7 @@ export function TuneLookupField({ onResolved, trailing, onSubmit, autoFocus = tr
       <div class="flex gap-2">
         <div class="relative flex-1 min-w-0">
           <input
+            autocomplete={NO_AUTOFILL}
             ref={inputRef}
             type="text"
             class={`input w-full text-sm ${pending?.link ? 'pr-10' : ''}`}

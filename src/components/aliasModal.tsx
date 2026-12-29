@@ -9,6 +9,7 @@ import {
   cardAliases, aliasProblem, addAlias, renameAlias, removeAlias, promoteAliasToName, type AliasProblem,
 } from '../services/aliasService';
 import type { Card } from '../types';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── Managing a card's aliases ─────────────────────────────────────────────────
 // One dialog for the whole list, the way the user asked for it (2026-09-17):
@@ -82,6 +83,7 @@ function AliasRow({ cardId, alias, index, editing, onEdit, onDone }: {
       <div class="flex items-center gap-1">
         {editing ? (
           <input
+            autocomplete={NO_AUTOFILL}
             ref={inputRef}
             type="text"
             aria-label={t('card.aliases.rename')}
@@ -184,6 +186,7 @@ function AliasManager({ cardId }: { cardId: string }) {
       <div class="space-y-1">
         <div class="flex gap-2">
           <input
+            autocomplete={NO_AUTOFILL}
             ref={addRef}
             type="text"
             class="input flex-1 min-w-0 text-sm"

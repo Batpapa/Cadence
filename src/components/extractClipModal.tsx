@@ -11,6 +11,7 @@ import {
 import { attachmentFor, uploadAttachmentSoon } from '../services/attachmentStore';
 import { generateId } from '../utils';
 import { base64ToBlob, fileToEntry } from '../services/fileTransfer';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── A clip cut from the audio player (2026-10-15) ────────────────────────────
 // The region on screen, copied packet for packet into a file of its own (the
@@ -120,6 +121,7 @@ export function showExtractClipModal(req: ClipRequest & {
         <div class="space-y-1.5">
           <label class="label" for="clip-name">{t('audioPlayer.clip.name')}</label>
           <input
+            autocomplete={NO_AUTOFILL}
             id="clip-name"
             type="text"
             class="input text-sm"

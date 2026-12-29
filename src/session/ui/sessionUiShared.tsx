@@ -10,6 +10,7 @@ import type { Detection } from '../model';
 import { DateField } from '../../components/dateField';
 import { fieldValueToDate } from '../../services/dateFormat';
 import { PRESSABLE } from '../../components/pressable';
+import { NO_AUTOFILL } from '../../components/noAutofill';
 
 // ── A recording's Drive copy, at a glance ────────────────────────────────────
 // An analysis's (SessionSummary.tsx) and, since 2026-11-28, a transcription's.
@@ -291,6 +292,7 @@ export function TitleRow({ getName, getDefaultName, onRename, onDelete, menu, on
     <div class="flex items-start gap-2">
       {editing ? (
         <input
+          autocomplete={NO_AUTOFILL}
           ref={inputRef}
           type="text"
           aria-label={t('fileViewer.rename')}

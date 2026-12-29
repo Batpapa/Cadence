@@ -17,6 +17,7 @@ import {
   TEXT_FORMAT_IDS, TEXT_FORMATS, detectTextFormat, suggestedTextName, textAttachment,
   type TextFormatId,
 } from '../services/textAttachment';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── Where a file comes from ──────────────────────────────────────────────────
 // Three sources behind the attachment list's "File" entry: the device's own
@@ -164,6 +165,7 @@ function PasteTextBody({ draft, disabled }: { draft: Draft; disabled: Signal<boo
         <label class="label shrink-0">{t('fileViewer.paste.name')}</label>
         <span class="flex items-center gap-1 flex-1 min-w-0">
           <input
+            autocomplete={NO_AUTOFILL}
             type="text"
             class="input text-sm py-1.5 min-w-0 flex-1"
             aria-label={t('fileViewer.paste.name')}

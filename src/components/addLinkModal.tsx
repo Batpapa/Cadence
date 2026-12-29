@@ -8,6 +8,7 @@ import { Segmented } from './ui';
 import { t } from '../services/i18nService';
 import { checkEmbed, checkLink, detectPlatform, safeExternalUrl, linkMode, embedAutoTitle, type LinkCheck, type EmbedPlatform } from '../services/embedService';
 import { refusalMessage, type RemoteRefusal } from '../services/remoteFile';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── Adding, and editing, a link attachment ───────────────────────────────────
 // A link does one of two things when it is opened, and until 2026-09-22 it
@@ -264,6 +265,7 @@ function LinkBody({ draft, initial, state, known, saved, lookup, disabled, busy,
             describes what will be there, the second IS what will be there,
             and the slant is what tells them apart at a glance. */}
         <input
+          autocomplete={NO_AUTOFILL}
           type="text"
           class={`input text-xs ${mode === 'embed' && !auto ? 'placeholder:italic' : ''}`}
           aria-label={t('embed.name')}

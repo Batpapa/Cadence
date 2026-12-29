@@ -9,6 +9,7 @@ import { IconButton } from './ui';
 import { appState, mutate } from '../store';
 import { generateId } from '../utils';
 import { registerOverlay } from './overlayStack';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── Deck choice ──────────────────────────────────────────────────────────────
 // One modal for every "this card is about to land somewhere" moment: adding a
@@ -182,6 +183,7 @@ export function NewDeckField({ onCreated }: { onCreated: (deckId: string, name: 
 
   return addingNew ? (
     <input
+      autocomplete={NO_AUTOFILL}
       ref={addInputRef}
       type="text"
       class="input text-sm"

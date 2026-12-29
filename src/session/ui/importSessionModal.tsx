@@ -10,6 +10,7 @@ import { keepRecordings } from '../keepRecordings';
 import { ArrowRightIcon } from '../../components/icons';
 import { showBlockingProgress } from './batchRunner';
 import { describeFailure } from '../../services/networkRequest';
+import { NO_AUTOFILL } from '../../components/noAutofill';
 
 // The "import a shared session" dialog. Out of sessionModule.tsx since 2026-11-26.
 
@@ -97,6 +98,7 @@ function KeyEntryStep({ onDownloaded }: { onDownloaded: (key: string, pkg: Blob)
     <>
       <div class="flex gap-2">
         <input
+          autocomplete={NO_AUTOFILL}
           ref={inputRef}
           type="text"
           maxLength={6}

@@ -35,6 +35,7 @@ import { ChoiceCard, InlineStatus, Segmented } from './ui';
 import { registerOverlay } from './overlayStack';
 import { usePinnedTop, useBackdropClose, useDialogFrame, confirmModal, MODAL_BACKDROP, MODAL_TITLE_CLASS, MODAL_W } from './modal';
 import { PRESSABLE } from './pressable';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── Shared: import a batch of cards from a .cdc package (file or share key) ────
 // A card already here (ownCopyOf: by id, then by externalId — two independent
@@ -1115,10 +1116,7 @@ function CreateStep({ withDeckChoice, getChosenDeckIds, onOpenCard }: {
         ref={inputRef}
         type="text"
         class="input"
-        // Chrome reads "Card name" as the name on a BANK card and offers one.
-        // It overlooks "off" there, but a standard value wins over its guess,
-        // and this one has nothing to offer.
-        autocomplete="transaction-currency"
+        autocomplete={NO_AUTOFILL}
         aria-label={t('newCard.nameLabel')}
         placeholder={t('newCard.namePlaceholder')}
         value={name}

@@ -57,6 +57,7 @@ import { formatBytes } from '../utils';
 import { registerOverlay } from './overlayStack';
 import { fmtDateTime, dateFormatOf, DATE_FORMATS, type DateFormat } from '../services/dateFormat';
 import { PRESSABLE } from './pressable';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── Profiles ──────────────────────────────────────────────────────────────────
 
@@ -85,6 +86,7 @@ function ProfileRow({ ctx, pid, name, canDelete }: { ctx: AppContext; pid: strin
       </div>
       {editing ? (
         <input
+          autocomplete={NO_AUTOFILL}
           ref={inputRef}
           type="text"
           value={draft}
@@ -169,6 +171,7 @@ function AddProfileRow({ ctx }: { ctx: AppContext }) {
         <PlusIcon size={14} />
       </div>
       <input
+        autocomplete={NO_AUTOFILL}
         ref={inputRef}
         type="text"
         placeholder={t('settings.profiles.nameLabel')}
@@ -1344,6 +1347,7 @@ function UserSection({ ctx }: { ctx: AppContext }) {
     <>
       <Row label={t('settings.username')}>
         <input
+          autocomplete={NO_AUTOFILL}
           type="text"
           class="input text-sm w-36 px-2 py-1"
           aria-label={t('settings.username')}

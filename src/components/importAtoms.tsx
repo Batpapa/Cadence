@@ -13,6 +13,7 @@ import { NewerVersionError, updateHeld } from '../services/updateRequired';
 import { sessionRecordingSignal } from '../session/sessionStore';
 import { updateReady, applyUpdate } from '../services/updateService';
 import { saveThenLeave } from './leaveSafely';
+import { NO_AUTOFILL } from './noAutofill';
 
 /** The status line under an import says how it went: an error is red and
  *  marked, a finished import is marked done. Both used to be the same grey
@@ -65,6 +66,7 @@ export function InputRow({ placeholder, value, onInput, info, eye, inputRef, tit
   return (
     <div class="input flex-1 relative flex items-center focus-within:border-accent overflow-hidden" title={title}>
       <input
+        autocomplete={NO_AUTOFILL}
         ref={inputRef}
         type="text"
         class="flex-1 min-w-0 bg-transparent outline-none text-sm text-primary placeholder:text-dim"

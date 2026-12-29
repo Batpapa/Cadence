@@ -44,6 +44,7 @@ import { attachmentListOf, type AttachmentOwner } from '../services/attachmentOw
 import { renderNotes } from './markdown';
 import { PRESSABLE } from './pressable';
 import { scrollMotion } from './motion';
+import { NO_AUTOFILL } from './noAutofill';
 
 // ── MIME helpers ──────────────────────────────────────────────────────────────
 
@@ -515,6 +516,7 @@ function FileRowContent({ entry, onRemove, editable, onSave, editGate, onRename,
       {draft !== null ? (
         <span class="flex items-center gap-1 flex-1 min-w-0">
           <input
+            autocomplete={NO_AUTOFILL}
             ref={inputRef}
             aria-label={t('fileViewer.rename')}
             class="input text-xs font-mono py-0.5 min-w-0 flex-1"
