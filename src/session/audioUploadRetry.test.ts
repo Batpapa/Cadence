@@ -73,7 +73,7 @@ vi.mock('../store', () => ({
   mutate: (fn: (s: typeof store.state) => void) => { fn(store.state); return Promise.resolve(); },
 }));
 vi.mock('../services/storageService', () => ({ refreshStorageEstimate: () => Promise.resolve() }));
-vi.mock('./liveBackup', () => ({ settleLiveBackup: () => Promise.resolve(), discardLiveBackup: () => Promise.resolve() }));
+vi.mock('./liveBackup', () => ({ settleUploaded: () => {}, discardLiveBackup: () => Promise.resolve() }));
 
 const mod = () => store.state.modules['tune-analyser'] as TuneAnalyserModuleData;
 const audio = () => new Blob(['x'], { type: 'audio/webm' });

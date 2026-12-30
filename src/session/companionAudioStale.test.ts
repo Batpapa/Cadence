@@ -9,7 +9,7 @@ import type { CompanionAudioHost } from './companionAudio';
 
 const { state, drive } = vi.hoisted(() => ({
   state: { synced: {} as Record<string, { fileId: string; mimeType: string; bytes: number }> },
-  drive: { file: null as Blob | null, calls: 0, fail: false, events: [] as string[], uploadFails: false },
+  drive: { file: null as Blob | null, calls: 0, fail: false, events: [] as string[], uploadFails: false, during: null as (() => void) | null },
 }));
 
 vi.mock('../store', () => ({ appState: { value: {} }, mutate: async (f: (u: unknown) => void) => f({}) }));
@@ -23,6 +23,7 @@ vi.mock('../services/driveService', () => ({
   uploadCompanionFile: async () => {
     if (drive.uploadFails) throw new Error('offline');
     drive.events.push('upload');
+    drive.during?.();
     return 'new';
   },
   trashCompanionFile: async (fileId: string) => { drive.events.push(`trash ${fileId}`); return true; },
@@ -143,6 +144,19 @@ describe('a repaired recording, sent over its copy on Drive', () => {
     drive.events = []; drive.uploadFails = false; store.clear();
     await companionAudio(host(local, 'u')).upload('a', false);
     expect(drive.events).toEqual([]);
+  });
+
+  it('sends it again when it is replaced here while it goes up', async () => {
+    const { companionAudio } = await import('./companionAudio');
+    const local = new Map([['a', bytes(10)]]);
+    state.synced = {};
+    drive.events = []; drive.uploadFails = false; store.clear();
+    // Taken up again, and stopped, before its first upload is over.
+    drive.during = () => { drive.during = null; local.set('a', bytes(15)); };
+    await companionAudio(host(local, 'u')).upload('a', false);
+    expect(drive.events.filter(e => e === 'upload')).toHaveLength(2);
+    expect(state.synced.a!.bytes).toBe(15);
+    expect([...store.values()].every(v => v === '[]')).toBe(true);
   });
 
   it('sends nothing when the copy on Drive is as large', async () => {

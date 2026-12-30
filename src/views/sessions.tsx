@@ -9,7 +9,7 @@ import { DetectionsLibrary } from '../session/ui/DetectionsLibrary';
 import { LiveSessionScreen } from '../session/ui/LiveSession';
 import { ImportAnalysis } from '../session/ui/ImportAnalysis';
 import { SessionSummary } from '../session/ui/SessionSummary';
-import { startLiveSession, startImport, startLinkImport, startReanalyze, liveScreenActive, importScreenActive } from '../session/ui/sessionModule';
+import { startLiveSession, resumeAnalysis, startImport, startLinkImport, startReanalyze, liveScreenActive, importScreenActive } from '../session/ui/sessionModule';
 import { showImportSessionModal } from '../session/ui/importSessionModal';
 import { showSessionSettingsModal } from '../session/ui/sessionSettingsModal';
 import { LiveTempoBar } from '../session/ui/LiveTempo';
@@ -59,6 +59,7 @@ function SessionByIdScreen({ ctx, sessionId, annotationId }: { ctx: AppContext; 
       annotationId={annotationId}
       onOpenCard={(cardId, from) => ctx.navigate({ view: 'card', cardId }, from)}
       onReanalyze={(audio) => { void startReanalyze(ctx, session, audio); }}
+      onResume={(hasAudio) => resumeAnalysis(ctx, session, hasAudio)}
     />
   );
 }
@@ -74,7 +75,8 @@ export function SessionsView(route: Extract<Route, { view: 'sessions' }>) {
   const imp = activeImport.value;
 
   let content;
-  if (sessionId) {
+  // An analysis being resumed is its live screen, wherever it is opened from.
+  if (sessionId && !(live?.analysisId === sessionId && liveScreenActive())) {
     content = <SessionByIdScreen ctx={ctx} sessionId={sessionId} annotationId={annotationId} />;
   } else if (live && liveScreenActive()) {
     content = <LiveSessionScreen live={live} ctx={ctx} onOpenCard={onOpenCard} />;

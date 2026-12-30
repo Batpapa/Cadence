@@ -1,5 +1,6 @@
 import type { Analysis, WindowResult } from './model';
 import type { DetectionConfirmation } from './detectionState';
+import type { Resumes } from './resume';
 
 // ── Live backup: the decisions, without the I/O (2026-09-17) ────────────────────
 // A live recording can be copied to Drive while it runs (liveBackup.ts does the
@@ -78,20 +79,25 @@ export interface LiveBackupMeta {
   pauses?: number[];
   pauseDurations?: (number | null)[];
   confirmations?: DetectionConfirmation[];
+  /** The analysis it goes on from (Analysis.resumes). */
+  resumes?: Resumes;
 }
 
 const isNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
 /** Only what a recovery can use: a confirmation missing its range or its tune
  *  is left out, never the whole backup with it. */
-function parseUserWord(m: Partial<LiveBackupMeta>): Pick<LiveBackupMeta, 'pauses' | 'pauseDurations' | 'confirmations'> {
+function parseUserWord(m: Partial<LiveBackupMeta>): Pick<LiveBackupMeta, 'pauses' | 'pauseDurations' | 'confirmations' | 'resumes'> {
   const pauses = Array.isArray(m.pauses) && m.pauses.every(isNumber) ? m.pauses : [];
   const durations = Array.isArray(m.pauseDurations) ? m.pauseDurations.map(d => (isNumber(d) ? d : null)) : [];
   const confirmations = (Array.isArray(m.confirmations) ? m.confirmations as Partial<DetectionConfirmation>[] : [])
     .filter((c): c is DetectionConfirmation => !!c && typeof c === 'object' && typeof c.id === 'string'
       && isNumber(c.start) && isNumber(c.end) && isNumber(c.seq)
       && typeof c.pick?.tuneId === 'string' && !!c.last && typeof c.last === 'object');
+  const r = m.resumes as Partial<Resumes> | undefined;
   return {
+    ...(r && typeof r.id === 'string' && isNumber(r.at) && isNumber(r.leadS) && isNumber(r.durationS)
+      ? { resumes: { id: r.id, at: r.at, leadS: r.leadS, durationS: r.durationS, ...(isNumber(r.bytes) ? { bytes: r.bytes } : {}) } } : {}),
     ...(pauses.length ? { pauses } : {}),
     ...(pauses.length && durations.length ? { pauseDurations: durations } : {}),
     ...(confirmations.length ? { confirmations } : {}),

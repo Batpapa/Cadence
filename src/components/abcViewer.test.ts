@@ -305,3 +305,153 @@ describe('the cursor on the stave', () => {
     expect(host.querySelector('.abcjs-cursor')).not.toBeNull();
   });
 });
+
+describe('transposing the selection', () => {
+  /** The tool started from the wrench, and its line's buttons. */
+  const start = async (host: HTMLElement) => {
+    button(host, /^Tools$/).click();
+    const entry = await vi.waitFor(() => { const b = button(document, /^Transpose the selection$/); if (!b) throw new Error('no menu'); return b; });
+    entry.click();
+    await vi.waitFor(() => { if (!button(host, /^OK$/)) throw new Error('not started'); });
+    const press = async (name: RegExp) => { button(host, name).click(); await wait(150); };
+    return {
+      up: () => press(/^One semitone up$/), down: () => press(/^One semitone down$/),
+      cancel: () => press(/^Cancel$/), ok: () => press(/^OK$/),
+      on: () => !!button(host, /^OK$/),
+      said: () => host.querySelector('.bg-accent\\/10 [role="status"]')?.textContent,
+    };
+  };
+  const select = (box: HTMLTextAreaElement, passage: string) => {
+    const at = box.value.indexOf(passage);
+    box.setSelectionRange(at, at + passage.length);
+  };
+
+  it('moves the passage a semitone a press, stays on it, and gives back what was written', async () => {
+    const { host, textarea } = await edit(ONE);
+    const was = textarea.value;
+    select(textarea, 'efga');
+    const tool = await start(host);
+    expect(tool.said()).toBe('Transpose the selection');
+    await tool.up();
+    expect(textarea.value).toContain('ABcd =fg_a_b|abcd efga|');
+    await tool.up();
+    expect(textarea.value).toContain('ABcd f^gab|abcd efga|');
+    expect(textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)).toBe('f^gab');
+    expect(Array.from(host.querySelectorAll('.abc-text-picked'), x => x.textContent).join('')).toBe('f^gab');
+    await tool.down(); await tool.down();
+    expect(textarea.value).toBe(was);
+    await tool.down();
+    await tool.cancel();
+    expect(textarea.value).toBe(was);
+    expect(tool.on()).toBe(false);
+  });
+
+  it('moves the whole tune, its key with it, when nothing is selected', async () => {
+    const { host, textarea, saved } = await edit(ONE);
+    const tool = await start(host);
+    expect(tool.said()).toBe('Transpose everything');
+    await tool.up(); await tool.up();
+    expect(textarea.value).toContain('K:E\nBcde fgab|');
+    await tool.ok();
+    expect(tool.on()).toBe(false);
+    button(host, /^Save/).click();
+    await vi.waitFor(() => expect(saved.at(-1)).toContain('X: 1\nT:A\nM:4/4\nL:1/8\nK:E\nBcde'));
+  });
+
+  it('takes two quick presses, and says when there is no note', async () => {
+    const { host, textarea } = await edit(ONE);
+    select(textarea, 'ABcd efga|');
+    const tool = await start(host);
+    button(host, /^One semitone up$/).click();
+    await tool.up();
+    expect(textarea.value).toContain('Bc^de f^gab|');
+    select(textarea, 'T:A');
+    await tool.up();
+    expect(tool.said()).toBe('No note in the selection.');
+    expect(textarea.value).toContain('Bc^de f^gab|');
+  });
+
+  it('keeps the passage to play on its notes, and Cancel gives it back', async () => {
+    const { host, textarea } = await edit(ONE);
+    const marks = () => ['in', 'out'].map(side => {
+      const el = host.querySelector(`.abc-text-${side}`);
+      return el?.textContent ?? null;
+    });
+    textarea.focus();
+    select(textarea, 'cd efg');
+    button(host, /^Set the start of the passage at the cursor$/).click();
+    button(host, /^Set the end of the passage at the cursor$/).click();
+    await wait(50);
+    const were = marks();
+    expect(were).toEqual(['c', 'g']);
+    textarea.setSelectionRange(0, 0);
+    const tool = await start(host);
+    await tool.up(); await tool.up();
+    await wait(50);
+    expect(textarea.value).toContain('Bcde fgab|');
+    expect(marks()).toEqual(['d', 'a']);
+    const moved = textarea.value;
+    await tool.cancel();
+    await wait(50);
+    expect(marks()).toEqual(were);
+    // Ctrl+Z, which jsdom has not: the browser puts a text back in the box.
+    const put = async (text: string) => {
+      textarea.value = text;
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      await wait(50);
+    };
+    const was = textarea.value;
+    await put(moved);
+    expect(marks()).toEqual(['d', 'a']);
+    await put(was);
+    expect(marks()).toEqual(were);
+  });
+
+  it('goes past a semitone it cannot write, and back from where the text is', async () => {
+    const { host, textarea } = await edit(ONE);
+    // A quarter tone in a grace note, which abcjs does not sound as one.
+    type(textarea, 'ABcd', '{^/c}Bcd');
+    const was = textarea.value;
+    select(textarea, '{^/c}B');
+    const tool = await start(host);
+    await tool.up();
+    expect(tool.said()).toBe('No exact transposition: text unchanged.');
+    expect(textarea.value).toBe(was);
+    await tool.up();
+    expect(textarea.value).toContain('{^/d}c^/c=d');
+    await tool.cancel();
+    expect(textarea.value).toBe(was);
+  });
+
+  it('gives the focus back to the button pressed with the keyboard', async () => {
+    const { host, textarea } = await edit(ONE);
+    select(textarea, 'efga');
+    const matchMedia = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ ...matchMedia?.(q), matches: q.includes('fine') })) as typeof matchMedia;
+    try {
+      const tool = await start(host);
+      button(host, /^One semitone up$/).focus();
+      await tool.up();
+      expect(textarea.value).toContain('ABcd =fg_a_b|');
+      expect(document.activeElement).toBe(button(host, /^One semitone up$/));
+    } finally { window.matchMedia = matchMedia; }
+  });
+
+  it('ends when the text is typed in, or another version shown', async () => {
+    const { host, textarea } = await edit(TWO);
+    let tool = await start(host);
+    type(textarea, 'ABcd', 'AAcd');
+    await wait(20);
+    expect(tool.on()).toBe(false);
+    type(textarea, 'AAcd', 'ABcd');
+    tool = await start(host);
+    button(host, /^Next version$/).click();
+    await wait(50);
+    expect(tool.on()).toBe(false);
+  });
+
+  it('is offered where the score can be written only', async () => {
+    const { host } = await mount(ONE);
+    expect(button(host, /^Tools$/)).toBeUndefined();
+  });
+});

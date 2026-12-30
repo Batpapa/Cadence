@@ -17,6 +17,7 @@ import {
 import { analyserModuleOf, type Analysis, type WindowResult } from './model';
 import type { LiveSession } from './liveSession';
 import { retryRecovery, type RecoveryFailure } from './recovery';
+import { alreadyIn } from './resume';
 import {
   BACKUP_META_NAME, planAudioParts, audioPartName, windowsPartName, parseBackupFileName, parseBackupMeta,
   selectAudioParts, mergeWindowParts, matchDevice, decideBackup,
@@ -171,7 +172,7 @@ async function runBackup(live: LiveSession, interactive: boolean): Promise<void>
       date: new Date(live.startedAt || Date.now()).toISOString(),
       mimeType,
       source: live.sourceKind === 'device' ? 'device' : 'live',
-      durationS: live.getElapsedMs() / 1000,
+      durationS: live.ownElapsedMs() / 1000,
       deviceId: getDeviceId(),
       deviceModel: (await deviceSignature()).model,
       device: await deviceSignature(),
@@ -448,7 +449,14 @@ async function settleFolder(
   const meta = await readMeta(files, interactive);
   const mod = analyserModuleOf(appState.value);
   const drafts = await listDraftSessions();
-  const audio = await loadSessionAudio(sessionId);
+  // One that went on from an analysis, and is in it: that one's recording is
+  // its own, wherever it is larger than before (saveResume.ts) — another device
+  // may only have the old one, and see only the old one on Drive.
+  const from = meta?.resumes && mod?.sessions?.[meta.resumes.id];
+  const heldBy = from && alreadyIn(from, meta, meta.resumes!) ? from.id : sessionId;
+  const audio = await loadSessionAudio(heldBy);
+  const synced = mod?.syncedAudio?.[heldBy];
+  const without = heldBy === sessionId ? 0 : meta?.resumes?.bytes ?? 0;
   const match = meta ? matchDevice(meta, getDeviceId(), await deviceSignature()) : null;
 
   const decision = decideBackup({
@@ -456,9 +464,9 @@ async function settleFolder(
     discarded: discardedIds().has(sessionId),
     recordingHere: sessionId === recordingHereId,
     localDraft: drafts.some(d => d.id === sessionId),
-    finalized: !!mod?.sessions?.[sessionId],
-    audioSynced: !!mod?.syncedAudio?.[sessionId],
-    audioHere: !!audio && audio.size > 0,
+    finalized: !!mod?.sessions?.[heldBy],
+    audioSynced: !!synced && (heldBy === sessionId || synced.bytes > without),
+    audioHere: !!audio && audio.size > without,
     syncByDefault: await syncAudioByDefault(),
   });
 
@@ -522,6 +530,21 @@ export function settleLiveBackup(sessionId: string): Promise<void> {
 
 const _settling = new Map<string, Promise<void>>();
 
+/** The parts put at the end of an analysis (saveResume.ts), waiting for its
+ *  recording to be on Drive. In memory: after that, the library's sweep. */
+const _resumed = new Map<string, Set<string>>();
+
+export function settleResumedBackup(partId: string, analysisId: string): void {
+  _resumed.set(analysisId, (_resumed.get(analysisId) ?? new Set()).add(partId));
+  void settleLiveBackup(partId);
+}
+
+/** An analysis's recording reached Drive. */
+export function settleUploaded(sessionId: string): void {
+  void settleLiveBackup(sessionId);
+  for (const part of _resumed.get(sessionId) ?? []) void settleLiveBackup(part);
+}
+
 async function runSettle(sessionId: string): Promise<void> {
   if (!_known.has(sessionId) && !discardedIds().has(sessionId)) return;
   if (!isDriveConnected() || !hasDriveToken()) return;
@@ -559,7 +582,7 @@ export async function restoreLiveBackup(
   await clearChunks(id);
   await deleteSessionWindows(id);
 
-  const { pauses, pauseDurations, confirmations } = offer.meta;
+  const { pauses, pauseDurations, confirmations, resumes } = offer.meta;
   const draft: Analysis = {
     id,
     name: offer.meta.name,
@@ -572,6 +595,7 @@ export async function restoreLiveBackup(
     ...(pauses ? { pauses } : {}),
     ...(pauseDurations ? { pauseDurations } : {}),
     ...(confirmations ? { confirmations } : {}),
+    ...(resumes ? { resumes } : {}),
   };
 
   try {

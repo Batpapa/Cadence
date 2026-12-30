@@ -9,6 +9,7 @@ import { generatedSessionName } from './sessionNaming';
 import { convertAnalysis, convertWindow } from './analysisIds';
 import { compareByDateThenName, deleteFolderTree, editSessionTree, forgetSession, type SessionTree } from './sessionTree';
 import { strippedReviewIds } from '../services/reviewEntries';
+import type { AppState } from '../types';
 import { ownedCopy } from '../services/ownedBlob';
 import { isAnalysisReviewId } from './reviewLink';
 
@@ -668,17 +669,24 @@ export interface SessionLeftover { sessionId: string; clear: () => Promise<void>
  *  the file in Drive with no record, which is exactly what the companion-file
  *  sweep is for (services/driveOrphans.ts) — and its name still says which
  *  analysis it was (companionName). Best-effort by design: a delete that
- *  cannot reach Drive right now must not stop the analyses from going. */
-export async function deleteSessions(sessionIds: string[], alsoInTree?: (tree: SessionTree) => void): Promise<SessionLeftover[]> {
+ *  cannot reach Drive right now must not stop the analyses from going.
+ *
+ *  `first`: written in that same write, before they go (saveMerge.ts) —
+ *  which then happens whole or not at all (mutateOrNothing).
+ */
+export async function deleteSessions(
+  sessionIds: string[], alsoInTree?: (tree: SessionTree) => void, first?: (user: AppState) => void,
+): Promise<SessionLeftover[]> {
   const doomed = new Set(sessionIds);
   const { sessions, syncedAudio: synced = {} } = await moduleData();
   /** Recorded here or elsewhere, not imported: one may still have its live
    *  backup on Drive, waiting for the recording's own copy. */
   const recorded = new Set(sessionIds.filter(id => sessions[id] && sessions[id].source !== 'import'));
   const driveFiles = new Map(sessionIds.flatMap(id => synced[id] ? [[id, synced[id]!.fileId] as const] : []));
-  const { mutate } = await storeModule();
+  const store = await storeModule();
   analyserAudio.recordsDeleted(sessionIds);
-  await mutate(user => {
+  await (first ? store.mutateOrNothing : store.mutate)(user => {
+    first?.(user);
     const mod = analyserModuleOf(user);
     if (mod) {
       for (const id of sessionIds) delete mod.sessions[id];
@@ -720,6 +728,12 @@ export async function deleteSessions(sessionIds: string[], alsoInTree?: (tree: S
       if (recorded.has(sessionId)) await (await import('./liveBackup')).discardLiveBackup(sessionId);
     },
   }));
+}
+
+/** A recording saved here for an analysis that never came to be (saveMerge.ts). */
+export async function discardSessionAudio(sessionId: string): Promise<void> {
+  await localDb().delete(AUDIO_STORE, sessionId);
+  analyserAudio.forgetMarks(sessionId);
 }
 
 /** Finalized sessions only (what the library shows) — see saveSessionMeta's
@@ -799,7 +813,7 @@ export const analyserAudio = companionAudio({
   keys: { wanted: 'audioUploadsWanted', freed: 'audioFreed', wifiOnly: 'audioUploadWifiOnly', replace: 'audioCopiesToReplace' },
   // The recording is now safe off this device, which is what its live backup
   // was waiting for (liveBackup.ts). Lazy for the same reason as storeModule.
-  onUploaded: (id) => { void import('./liveBackup').then(m => m.settleLiveBackup(id)); },
+  onUploaded: (id) => { void import('./liveBackup').then(m => m.settleUploaded(id)); },
 });
 
 /** Whether this session's recording is on Drive as well as on this device. */
@@ -935,6 +949,13 @@ export function unsyncSessionAudio(sessionId: string): Promise<void> {
  *  decision resurrected, back out of the trash. */
 export function untrashResurrectedAudio(discarded: AppStateLike): Promise<number> {
   return analyserAudio.untrashResurrected(discarded);
+}
+
+/** The same, unless the one on Drive is newer (companionAudio.ts, refreshIfStale):
+ *  nothing then, as if it were not here. For what is made from it and kept. */
+export async function loadLatestSessionAudio(sessionId: string): Promise<Blob | undefined> {
+  const blob = await analyserAudio.load(sessionId);
+  return blob && ((await analyserAudio.syncedOf(sessionId))?.bytes ?? 0) > blob.size ? undefined : blob;
 }
 
 /** The recording as held on THIS device. Never reaches for the network. */

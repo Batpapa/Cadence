@@ -10,6 +10,7 @@ import { IncrementalViterbiSegmenter } from './recognition/viterbiSegmenter';
 import { knownPauses, type RecordingPause } from './pauses';
 import type { Analysis, Detection, WindowResult } from './model';
 import { DetectionTracker, type DetectionConfirmation } from './detectionState';
+import { withoutLead } from './resume';
 
 // ── Crash/refresh recovery ─────────────────────────────────────────────────────
 // A live recording writes its audio chunks to IndexedDB continuously (see
@@ -76,10 +77,12 @@ export function recomputeDetections(
  *  (recorder.ts, flushWhenHidden), so that count runs ahead of the recording,
  *  and a guard set too far would let a pause through. */
 function surelyRecordedMs(session: Analysis, windows: readonly WindowResult[] | undefined): number | null {
+  // Its windows count from the start of its lead, which is not in its chunks.
+  const leadMs = (session.resumes?.leadS ?? 0) * 1000;
   let ms = Number.isFinite(session.duration) && session.duration > 0 ? session.duration * 1000 : 0;
   for (const w of windows ?? []) {
     const wallMs = (w as { wallMs?: unknown }).wallMs;
-    if (typeof wallMs === 'number' && Number.isFinite(wallMs)) ms = Math.max(ms, wallMs);
+    if (typeof wallMs === 'number' && Number.isFinite(wallMs)) ms = Math.max(ms, wallMs - leadMs);
   }
   return ms > 0 ? ms : null;
 }
@@ -116,9 +119,10 @@ async function orphanLengthMs(session: Analysis, chunks: readonly Blob[], type: 
   return measured ?? Math.max(chunks.length * RECORDER_TIMESLICE_MS, session.duration * 1000);
 }
 
-/** The recording put together from its chunks and saved; its length, as the
- *  chunks tell it. */
-async function saveOrphanAudio(session: Analysis, windows: readonly WindowResult[] | undefined): Promise<number> {
+/** The recording put together from its chunks — null when there is none to
+ *  keep; its length, as the chunks tell it. `session.duration`: its own, any
+ *  lead apart (resume.ts). */
+async function orphanFile(session: Analysis, windows: readonly WindowResult[] | undefined): Promise<{ file: Blob | null; durationMs: number }> {
   const mimeType = session.mimeType || 'audio/webm';
   // Its holes filled first, as a stop would have (recorder.ts) — before any
   // copy is made, so the two are never in memory together. The bounds are
@@ -141,18 +145,15 @@ async function saveOrphanAudio(session: Analysis, windows: readonly WindowResult
   //
   // Missing too when it was started not to be kept (keepRecordings.ts): the
   // chunks go below with the rest of the draft.
-  if (repaired) {
-    await saveSessionAudio(session.id, repaired);
-  } else if (chunks.length > 0 && !session.discardAudio) {
-    let blob = new Blob(chunks, { type: mimeType });
-    if (mimeType.includes('webm')) {
-      try {
-        blob = await patchWebmDuration(chunks, mimeType, durationMs);
-      } catch { /* seeking degraded but audio intact */ }
-    }
-    await saveSessionAudio(session.id, blob);
+  if (repaired) return { file: repaired, durationMs };
+  if (chunks.length === 0 || session.discardAudio) return { file: null, durationMs };
+  let blob = new Blob(chunks, { type: mimeType });
+  if (mimeType.includes('webm')) {
+    try {
+      blob = await patchWebmDuration(chunks, mimeType, durationMs);
+    } catch { /* seeking degraded but audio intact */ }
   }
-  return durationMs;
+  return { file: blob, durationMs };
 }
 
 /** A draft whose analysis is finished and in the library (2026-12-29): a stop
@@ -163,7 +164,8 @@ async function saveOrphanAudio(session: Analysis, windows: readonly WindowResult
 async function completeFinished(draft: Analysis, finished: Analysis): Promise<void> {
   const audio = await loadSessionAudio(draft.id);
   if (!audio || audio.size === 0) {
-    await saveOrphanAudio({ ...draft, duration: finished.duration }, await loadSessionWindows(draft.id));
+    const { file } = await orphanFile({ ...draft, duration: finished.duration }, await loadSessionWindows(draft.id));
+    if (file) await saveSessionAudio(draft.id, file);
   }
   // The library not written yet (store.ts tries again): on disk, the draft is
   // still all there is of the analysis.
@@ -179,9 +181,11 @@ async function dropLeftovers(sessionId: string): Promise<void> {
   await deleteDraft(sessionId);
 }
 
-async function finalizeOrphan(session: Analysis): Promise<void> {
+/** `apart`: not put at the end of the analysis it goes on from. */
+async function finalizeOrphan(session: Analysis, apart = false): Promise<void> {
   const windows = await loadSessionWindows(session.id);
-  const durationMs = await saveOrphanAudio(session, windows);
+  const leadS = session.resumes?.leadS ?? 0;
+  const { file, durationMs } = await orphanFile({ ...session, duration: session.duration - leadS }, windows);
 
   const annotations = windows
     ? recomputeDetections(windows, ANALYSIS_HOP_S, session.confirmations, knownPauses(session))
@@ -191,14 +195,22 @@ async function finalizeOrphan(session: Analysis): Promise<void> {
     // like it's still live.
     : session.annotations.map(a => ({ ...a, finalized: true }));
 
-  const { confirmations: _draftOnly, discardAudio: _draftOnlyToo, ...saved } = session;
+  const { confirmations: _draftOnly, discardAudio: _draftOnlyToo, resumes, ...saved } = session;
+  const recovered: Analysis = {
+    ...saved,
+    duration: Math.max(session.duration, leadS + durationMs / 1000),
+    status: 'done',
+    annotations,
+  };
+  // It goes on from an analysis: put at its end, as its stop would have —
+  // or, when that cannot be, one of its own.
+  if (resumes && !apart) {
+    const { saveResumed, settleResumed } = await import('./saveResume');
+    if (await saveResumed(resumes, recovered, file)) { await settleResumed(session.id, resumes.id); return; }
+  }
+  if (file) await saveSessionAudio(session.id, file);
   try {
-    await saveFinishedMeta({
-      ...saved,
-      duration: Math.max(session.duration, durationMs / 1000),
-      status: 'done',
-      annotations,
-    });
+    await saveFinishedMeta(withoutLead(recovered, leadS));
   } catch (e) {
     // The library refused, and the user told (store.ts): as completeFinished.
     if (isReportedSaveError(e)) return;
@@ -294,11 +306,13 @@ async function recoverOrphan(session: Analysis, retry: boolean): Promise<Recover
     const finished = await finishedSessionMeta(current.id);
     const shown = finished ? { ...current, name: finished.name } : current;
     const soundOnly = !!finished;
-    if (!retry && attemptMarked(current.id)) return { session: shown, kind: 'interrupted', message: '', soundOnly };
+    const died = attemptMarked(current.id);
+    if (!retry && died) return { session: shown, kind: 'interrupted', message: '', soundOnly };
     markAttempt(current.id, true);
     try {
       if (finished) await completeFinished(current, finished);
-      else await finalizeOrphan(current);
+      // The last attempt killed the tab: joining a long recording may be what did.
+      else await finalizeOrphan(current, died);
       return null;
     } catch (err) {
       console.error('[sessions] recovery failed for ' + current.id, err);
@@ -339,6 +353,14 @@ export function recoverOrphanedSessions(excludeId?: string): Promise<RecoveryFai
     return failures;
   })().finally(() => { inFlight = null; });
   return inFlight;
+}
+
+/** Those that went on from this analysis, before it is taken up again. One that
+ *  fails is left to the library's pass, which puts it before the user. */
+export async function recoverResumesOf(analysisId: string): Promise<void> {
+  for (const d of await listDraftSessions()) {
+    if (d.resumes?.id === analysisId && !awaitingDecision.has(d.id)) await recoverOrphan(d, false);
+  }
 }
 
 /** The user asked to try again. Ignores the crash marker — that is the point

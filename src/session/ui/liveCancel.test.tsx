@@ -20,7 +20,7 @@ it('keeps Cancel in its place, greyed, while the draft is erased', async () => {
   let phase = 'initializing';
   let callbacks: { onPhase?: (p: string) => void } = {};
   const live = {
-    sessionId: 'x', name: '', startedAt: 0, autoPaused: false, micLost: false, cardsUnreachable: 0, sourceKind: 'mic', windows: [], nameTemplate: null,
+    sessionId: 'x', analysisId: 'x', name: '', startedAt: 0, beganAt: 0, shownPauses: () => ({}), autoPaused: false, micLost: false, cardsUnreachable: 0, sourceKind: 'mic', windows: [], nameTemplate: null,
     look: { value: null }, getPhase: () => phase, getDetections: () => [], getElapsedMs: () => 0, getLevel: () => 0, getTunesets: () => [],
     setCallbacks: (c: typeof callbacks) => { callbacks = c; },
     // As the real one: the phase at once, then the database.

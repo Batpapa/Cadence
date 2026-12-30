@@ -16,7 +16,7 @@ const work = vi.hoisted(() => ({
 }));
 vi.mock('../db', () => ({
   loadSessionMeta: async (id: string) => ({ id, name: id }),
-  loadSessionAudio: async (id: string) => { if (id === work.unreadable) throw new Error('read failed'); return new Blob(['x']); },
+  loadLatestSessionAudio: async (id: string) => { if (id === work.unreadable) throw new Error('read failed'); return new Blob(['x']); },
   probeSyncedAudio: async () => null, downloadSyncedAudioOnce: async () => null,
 }));
 vi.mock('./sessionModule', () => ({

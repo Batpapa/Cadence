@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../services/i18nService';
 import { describeFailure } from '../../services/networkRequest';
 import { routeSignal } from '../../store';
-import { listDraftSessions } from '../db';
+import { listDraftSessions, loadSessionAudio } from '../db';
 import type { AppContext } from '../../types';
 import { isTouchPrimaryDevice, isAppleTouchDevice } from '../../services/device';
 import { isNative } from '../../native/platform';
@@ -14,6 +14,7 @@ import { alertModal } from '../../components/modal';
 import { deckPins } from '../../components/deckPins';
 import type { LiveSession as LiveSessionEngine, LiveSessionPhase } from '../liveSession';
 import type { Detection } from '../model';
+import { approxTempo } from '../tempoSummary';
 import { DetectionCard, type DetectionCardOptions } from './DetectionCard';
 import { finishingTrackerFor } from './finishingModal';
 import { TunesetDetectionCard, FeedList, feedItems, feedChains } from './TunesetDetectionCard';
@@ -63,7 +64,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
   const chronoRef = useRef<HTMLSpanElement>(null);
   const vuFillRef = useRef<HTMLDivElement>(null);
 
-  const effectiveDate = () => new Date(live.startedAt || Date.now()).toISOString();
+  const effectiveDate = () => new Date(live.beganAt).toISOString();
 
   const [phase, setPhase] = useState<LiveSessionPhase>(() => live.getPhase());
   const [dateText, setDateText] = useState(() => fmtDateTime(effectiveDate(), { seconds: true }));
@@ -82,6 +83,8 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
   // Apart from the status line, cleared once recording: it holds for the
   // whole recording.
   const [cardsUnreachable, setCardsUnreachable] = useState(() => live.cardsUnreachable);
+  /** It goes on from a finished analysis (resumedSession.ts). */
+  const resumed = live.analysisId !== live.sessionId;
 
 
   // Declared above the callback registration below, which needs it: the
@@ -94,6 +97,8 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
       lastLiveDump.value = { sessionId: session.id, windows: [...live.windows] };
       setActiveLive(null);
       ctx.navigate({ view: 'sessions', sessionId: session.id });
+      // A resumed one that could not be put at the end of its analysis.
+      if (resumed && session.id !== live.analysisId) alertModal(t('sessions.resumeAnalysis.apart.title'), t('sessions.resumeAnalysis.apart.message'));
     } catch (err) {
       // Read before the library is on screen: its recovery pass takes the draft.
       const recoverable = await listDraftSessions().then(all => all.some(d => d.id === live.sessionId), () => false);
@@ -118,6 +123,8 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
       alertModal(t('sessions.cancelFailed.title'), t('sessions.cancelFailed.message', { reason: describeFailure(err, words => words) }));
     }
     setActiveLive(null);
+    // Back to the analysis, as it was.
+    if (resumed) ctx.navigate({ view: 'sessions', sessionId: live.analysisId });
   };
 
   useEffect(() => {
@@ -263,9 +270,17 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
     // The trackers' evidence bars and the provisional name (in memory only).
     liveLook: ann => live.lookFor(ann),
     // Shown with the "BPM" switch (DetectionCard reads it).
-    tempoOf: ann => live.tempoCache.get(ann, live.novelty),
-    onTempo: ann => showDetectionTempo(ann, { novelty: () => live.novelty, cache: live.tempoCache }),
+    tempoOf: ann => {
+      const own = live.ownOf(ann);
+      return own ? live.tempoCache.get(own, live.novelty) : ann.quaverRate ? { rate: ann.quaverRate, approx: approxTempo(ann) } : null;
+    },
+    onTempo: ann => {
+      const own = live.ownOf(ann);
+      if (own) showDetectionTempo(own, { novelty: () => live.novelty, cache: live.tempoCache });
+      else if (live.keepAudio) showDetectionTempo(ann, { audio: () => loadSessionAudio(live.analysisId) });
+    },
   };
+  const optsOf = (ann: Detection): DetectionCardOptions => ({ ...cardOpts, sessionId: live.ratedIn(ann.id) });
 
   // Not in the Focus view: one card, which a scroll to the bottom would only
   // push up under the pinned bar.
@@ -288,18 +303,23 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
       <TitleRow
         getName={() => live.name}
         getDefaultName={() => generatedSessionName(live.sourceKind === 'device' ? 'device' : 'live', effectiveDate(), live.nameTemplate)}
-        onRename={(val) => { live.name = val; }}
+        onRename={(val) => live.rename(val)}
         // No explicit "go back to the library" call needed: sessions.tsx
         // reads activeLive reactively, so clearing it alone switches the
         // screen on its own.
         onDelete={() => { void onDelete(); }}
+        // Only what was added since: the analysis stays.
+        deleteTexts={resumed ? {
+          label: t('sessions.resumeAnalysis.drop.label'), title: t('sessions.resumeAnalysis.drop.title'),
+          message: t('sessions.resumeAnalysis.drop.message'), confirm: t('sessions.resumeAnalysis.drop.confirm'),
+        } : undefined}
       />
       {/* Where it will be filed, decided while it records. The tree only holds
           the id, so pointing it at a recording that has not been saved yet is
           harmless: every read filters against the analyses that actually exist
           (sessionTree.ts), and the entry comes to life the moment this one is
           finalized. */}
-      <AnalysisFolderPicker ctx={ctx} sessionId={live.sessionId} />
+      <AnalysisFolderPicker ctx={ctx} sessionId={live.analysisId} />
       <p class="text-sm text-primary mt-2">{dateText}</p>
 
       {/* Pinned the way the finished analysis pins its transport: full-bleed
@@ -317,7 +337,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         {phase === 'error' ? (
           <div class="flex items-center gap-3 p-3 mt-3 rounded-lg border border-border bg-bg">
             <span class="flex-1 text-sm text-muted">{t('sessions.liveNotRecording')}</span>
-            <button class="btn-primary shrink-0" onClick={() => { void live.cancel().catch(() => { /* nothing was recorded */ }).finally(() => setActiveLive(null)); }}>
+            <button class="btn-primary shrink-0" onClick={() => { void live.cancel().catch(() => { /* nothing was recorded */ }).finally(() => { setActiveLive(null); if (resumed) ctx.navigate({ view: 'sessions', sessionId: live.analysisId }); }); }}>
               {t('common.close')}
             </button>
           </div>
@@ -396,22 +416,23 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
         {(() => {
           // The sets as they form: readable and playable-as-a-score only — the
           // feed keeps no table, so nothing that needs the set's identity.
-          const feed = feedItems(annotations, live);
+          const feed = feedItems(annotations, live.shownPauses());
           // The table only when there is a set to show: never asked, nothing
           // is saved with the analysis (the sets off).
           const table = feed.items.some(x => x.kind === 'chain') ? live.getTunesets() : [];
           // The list's sets and the Focus view's, one card.
-          const renderSet = (chain: Detection[], children: ComponentChild, position?: { at: number; of: number }) => (
-            <TunesetDetectionCard
+          const renderSet = (chain: Detection[], children: ComponentChild, position?: { at: number; of: number }) => {
+            const record = recordOf(table, chain);
+            return <TunesetDetectionCard
               key={`set-${chain[0]!.id}`}
               chain={chain}
               opts={{
                 ctx,
-                session: { id: live.sessionId, name: '', date: null, duration: feed.duration },
+                session: { id: record ? live.ratedIn(record.id) : live.sessionId, name: '', date: null, duration: feed.duration },
                 onOpenCard,
                 getPinnedDeckIds: () => deckPins('analyser'),
                 onChanged: () => setDetections(live.getDetections()),
-                record: recordOf(table, chain),
+                record,
                 onToggleLike: (r) => { live.toggleSetLike(r.id); setDetections(live.getDetections()); },
                 onEditNotes: (r, notes) => { live.setSetNotes(r.id, notes); setDetections(live.getDetections()); },
                 showNotes: cardNotes,
@@ -422,15 +443,15 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
               }}
             >
               {children}
-            </TunesetDetectionCard>
-          );
+            </TunesetDetectionCard>;
+          };
           if (showsFocus(view)) {
             return (
               <FocusView
                 anns={annotations}
                 spot={focus.spot}
                 chains={feedChains(feed)}
-                renderCard={(ann, note) => <DetectionCard key={ann.id} ann={ann} opts={{ ...cardOpts, focus: true, focusNote: note }} />}
+                renderCard={(ann, note) => <DetectionCard key={ann.id} ann={ann} opts={{ ...optsOf(ann), focus: true, focusNote: note }} />}
                 renderSet={renderSet}
                 onGo={focus.onGo}
                 feed={{ kind: 'live', latest: focus.latest, onBack: focus.onBack }}
@@ -440,7 +461,7 @@ export function LiveSessionScreen({ live, ctx, onOpenCard }: LiveSessionScreenPr
           return (
             <FeedList
               feed={feed}
-              renderAnn={ann => <DetectionCard key={ann.id} ann={ann} opts={cardOpts} />}
+              renderAnn={ann => <DetectionCard key={ann.id} ann={ann} opts={optsOf(ann)} />}
               renderSet={renderSet}
               onSetOpens={editing ? (id, opens) => { live.setOpensSet(id, opens); setDetections(live.getDetections()); } : undefined}
             />

@@ -9,8 +9,9 @@
  *  bounds put on their passes with it. `check`, then `repair` or `copy`: the
  *  recording's file, only when it is kept — its holes filled, or (none) its
  *  chunks copied. `drive`: what another device wrote, taken in first (only
- *  with Drive). */
-export type FinishingStepKey = 'last' | 'check' | 'repair' | 'copy' | 'write' | 'drive' | 'save';
+ *  with Drive). `join`: put at the end of the recording it goes on from
+ *  (resume.ts). */
+export type FinishingStepKey = 'last' | 'check' | 'repair' | 'copy' | 'write' | 'join' | 'drive' | 'save';
 
 export interface FinishingStep {
   key: FinishingStepKey;

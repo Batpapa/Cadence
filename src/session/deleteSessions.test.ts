@@ -44,7 +44,7 @@ vi.mock('../store', () => ({
 vi.mock('../services/storageService', () => ({ refreshStorageEstimate: () => Promise.resolve() }));
 const discarded = vi.hoisted(() => [] as string[]);
 vi.mock('./liveBackup', () => ({
-  settleLiveBackup: () => Promise.resolve(),
+  settleUploaded: () => Promise.resolve(),
   discardLiveBackup: (id: string) => { discarded.push(id); return Promise.resolve('deleted'); },
 }));
 

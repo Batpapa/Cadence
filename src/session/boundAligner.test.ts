@@ -4,7 +4,9 @@ import type { AlignJob } from './boundSuggestClient';
 // The BoundAligner's queue. The alignment itself is not what is tested: each
 // run is recorded by the audio it read, and answers nothing.
 
-const { runs, gates, ratios } = vi.hoisted(() => ({
+const { runs, spans, gates, ratios } = vi.hoisted(() => ({
+  /** Where each run read, in its audio. */
+  spans: [] as Array<[number, number]>,
   runs: [] as Array<{ settingId: string; size: number; key?: string; worker?: object; bpm?: number }>,
   gates: new Map<string, Promise<void>>(),
   /** What a tune's run says of how far it is, before its gate. */
@@ -13,9 +15,10 @@ const { runs, gates, ratios } = vi.hoisted(() => ({
 
 vi.mock('./scoreFollowClient', () => ({
   followSpan: async (
-    audio: Blob, _score: number[], settingId: string, _from: number, _to: number,
+    audio: Blob, _score: number[], settingId: string, from: number, to: number,
     _signal?: AbortSignal, onRatio?: (r: number) => void, kept?: { worker: object; key: string }, bpm?: number,
   ) => {
+    spans.push([from, to]);
     runs.push({ settingId, size: audio.size, ...(kept ? { key: kept.key, worker: kept.worker } : {}), ...(bpm ? { bpm } : {}) });
     const r = ratios.get(settingId);
     if (r !== undefined) onRatio?.(r);
@@ -44,6 +47,22 @@ function jobsRun(from = 0): string[] {
 
 /** A gate that never opens: the run of that tune never settles by itself. */
 const never = () => new Promise<void>(() => {});
+
+describe('BoundAligner of a resumed analysis', () => {
+  it('reads a tune where its recording has it, and none that is before it', async () => {
+    const { BoundAligner } = await import('./boundSuggestClient');
+    const read = async (leadS: number, jobs: AlignJob[], pauses: number[], duration: number) => {
+      const from = spans.length;
+      const aligner = new BoundAligner(async () => audioOf(50), () => duration, () => pauses, () => {}, () => {}, () => null, false, leadS);
+      aligner.offer(jobs);
+      await aligner.drain();
+      return spans.slice(from);
+    };
+    const itself = await read(0, [job('l1', 60)], [70], 400);
+    expect(itself.length).toBeGreaterThan(0);
+    expect(await read(100, [job('l0', 20), job('l2', 160)], [100, 170], 500)).toEqual(itself);
+  });
+});
 
 describe('BoundAligner at the end of an analysis', () => {
   it('tells which tune is in hand, of how many, and how far its work is', async () => {

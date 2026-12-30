@@ -13,10 +13,11 @@ const drive = vi.hoisted(() => ({
   /** Downloads answered before the network goes. */
   downloads: Infinity,
   deleted: [] as string[],
+  device: 'd',
   pending: null as null | { resume: () => void },
 }));
 vi.mock('../services/driveService', () => ({
-  isDriveConnected: () => true, hasDriveToken: () => true, getDeviceId: () => 'd',
+  isDriveConnected: () => true, hasDriveToken: () => true, getDeviceId: () => drive.device,
   registerDrivePendingWork: (w: { resume: () => void }) => { drive.pending = w; },
   companionPathId: async () => 'folder', findCompanionPath: async () => 'folder', forgetCompanionPath: () => {},
   listCompanionChildren: async (id: string) => id === 'folder' && drive.files.size === 0
@@ -41,6 +42,7 @@ const local = vi.hoisted(() => ({
   windows: [] as string[],
   drafts: [] as Array<{ id: string }>,
   finished: [] as string[],
+  audio: new Map<string, Blob>(),
 }));
 vi.mock('./db', () => ({
   collectChunkRecords: async () => [{ seq: 0, blob: new Blob(['a']) }, { seq: 1, blob: new Blob(['b']) }],
@@ -51,7 +53,7 @@ vi.mock('./db', () => ({
   listDraftSessions: async () => local.drafts,
   saveSessionMeta: async (s: Analysis) => { local.drafts.push(s); },
   finishedSessionMeta: async (id: string) => (local.finished.includes(id) ? { id } : undefined),
-  loadSessionAudio: async () => undefined,
+  loadSessionAudio: async (id: string) => local.audio.get(id),
   autoLiveBackupEnabled: () => true, syncAudioByDefault: async () => true,
 }));
 const recovered = vi.hoisted(() => ({ draft: null as Analysis | null }));
@@ -67,7 +69,7 @@ const confirmation = { id: 'c1', start: 10, end: 60, seq: 1, liked: true, pick: 
 function live(over: Record<string, unknown> = {}): LiveSession {
   return {
     sessionId: 's', keepAudio: true, windows: [{ tWindowStart: 0 }], mimeType: 'audio/webm',
-    getPhase: () => 'recording', getElapsedMs: () => 5000, draftName: () => 'Pub', startedAt: 1, sourceKind: 'mic',
+    getPhase: () => 'recording', ownElapsedMs: () => 5000, draftName: () => 'Pub', startedAt: 1, sourceKind: 'mic',
     userWord: () => ({ pauses: [120], pauseDurations: [3600], confirmations: [confirmation] }),
     ...over,
   } as unknown as LiveSession;
@@ -77,7 +79,7 @@ beforeEach(() => {
   vi.resetModules();
   kept.clear();
   Object.assign(drive, { files: new Map(), refuses: null, attempts: 0, downloads: Infinity, deleted: [] });
-  Object.assign(local, { chunks: [], windows: [], drafts: [], finished: [] });
+  Object.assign(local, { chunks: [], windows: [], drafts: [], finished: [], audio: new Map() });
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -115,6 +117,41 @@ describe('the automatic backup, Drive refusing', () => {
     expect(liveBackupStatus.value.s).toMatchObject({ error: null, needsAuth: false });
     expect(liveBackupStatus.value.s!.lastAt).not.toBeNull();
     stopAutoBackup('s');
+  });
+});
+
+describe('the backup of a part put at the end of an analysis', () => {
+  it('stays until the recording with the part in it is on Drive', async () => {
+    const { backupLiveSession, settleResumedBackup, settleUploaded } = await import('./liveBackup');
+    const { appState } = await import('../store');
+    const startedAt = Date.parse('2026-12-20T20:10:00Z');
+    await backupLiveSession(live({ startedAt, userWord: () => ({ resumes: { id: 'a', at: 120, leadS: 0, durationS: 120, bytes: 10 } }) }), true);
+    const mod = {
+      sessions: { a: { id: 'a', date: '2026-12-20T20:00:00Z', duration: 180, pauses: [120], pauseDurations: [480], annotations: [] } },
+      syncedAudio: { a: { fileId: 'f', mimeType: '', bytes: 10 } },   // the copy from before
+    };
+    (appState as { value: unknown }).value = { modules: { 'tune-analyser': mod } };
+    local.audio.set('a', new Blob([new Uint8Array(15)]));
+    settleResumedBackup('s', 'a');
+    await new Promise(r => setTimeout(r, 20));
+    expect(drive.deleted).toEqual([]);
+    // On another device: the recording from before, or none.
+    drive.device = 'other';
+    for (const size of [10, 0]) {
+      local.audio.clear();
+      if (size) local.audio.set('a', new Blob([new Uint8Array(size)]));
+      settleUploaded('a');
+      await new Promise(r => setTimeout(r, 20));
+      expect(drive.deleted).toEqual([]);
+    }
+    drive.device = 'd';
+    local.audio.set('a', new Blob([new Uint8Array(15)]));
+    mod.syncedAudio.a.bytes = 15;
+    settleUploaded('a');
+    await new Promise(r => setTimeout(r, 20));
+    expect(drive.deleted).toEqual(['folder']);
+    (appState as { value: unknown }).value = {};
+    drive.device = 'd';
   });
 });
 

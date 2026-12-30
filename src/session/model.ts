@@ -4,6 +4,7 @@
 // TheSession card's externalId — or "card:<id>".
 
 import type { DetectionConfirmation } from './detectionState';
+import type { Resumes } from './resume';
 
 export type ConfidenceBucket = 'high' | 'medium' | 'low';
 
@@ -255,6 +256,9 @@ export interface Analysis {
    *  saving them — the choice made when it started, not the setting at the
    *  next visit. Never on a saved analysis. */
   discardAudio?: true;
+  /** A live recording's DRAFT only: the finished analysis it goes on from
+   *  (resume.ts), which it is put at the end of once stopped — or recovered. */
+  resumes?: Resumes;
   /** Where a live recording was paused and resumed, in seconds of the
    *  recording, in order (2026-11-01). A pause leaves no gap in the file:
    *  what came before and after are joined end to end, and the music on

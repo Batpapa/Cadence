@@ -80,7 +80,7 @@ export function LiveTempoBar({ live }: { live: LiveSession }) {
   // stricter rule said "no pulse" over a tune whose card said 133
   // (2026-11-02, the user).
   const from = recent[0]?.t ?? 0;
-  const detections = live.getDetections();
+  const detections = live.ownDetections();
   const near = detections.filter(d => d.end === null || d.end >= from);
   const curve = sessionCurve(recent, near, d => live.tempoCache.get(d, live.novelty)).filter(p => p.t >= from);
   const now = nowOf(recent, curve, detections);
@@ -117,7 +117,7 @@ export function showTempoModal(live: LiveSession): void {
 
 function TempoModalBody({ live }: { live: LiveSession }) {
   const readings = useTempoReadings(live);
-  const detections = live.getDetections();
+  const detections = live.ownDetections();
   const tempoOf = (d: Detection) => live.tempoCache.get(d, live.novelty);
   // Each tune drawn as its own curve: the same as a click on its card.
   const curve = sessionCurve(readings, detections, tempoOf);

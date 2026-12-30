@@ -3,7 +3,7 @@ import { t } from '../../services/i18nService';
 import { showModal, renderModalBody, closeModal, closeModalOf, alertModal } from '../../components/modal';
 import { describeFailure } from '../../services/networkRequest';
 import { holdUpdate } from '../../services/updateRequired';
-import { loadSessionMeta, loadSessionAudio, probeSyncedAudio, downloadSyncedAudioOnce } from '../db';
+import { loadSessionMeta, loadLatestSessionAudio, probeSyncedAudio, downloadSyncedAudioOnce } from '../db';
 import { IMPORT_MIN_S } from '../sessionConfig';
 import type { ImportSession } from '../importSession';
 import { reanalysisOf, recognitionRunning } from './sessionModule';
@@ -93,7 +93,7 @@ function BulkReanalyzeBody({ analyses, run, onClose, onChanged }: {
       // As it stands now, not as it stood when the window opened.
       const session = await loadSessionMeta(a.id);
       if (!session) { setRow(i, { state: 'passed', reason: t('sessions.bulkReanalyze.gone') }); return; }
-      let blob = await loadSessionAudio(a.id) ?? null;
+      let blob = await loadLatestSessionAudio(a.id) ?? null;
       const fromDrive = !blob;
       if (!blob) {
         const probe = await probeSyncedAudio(a.id);

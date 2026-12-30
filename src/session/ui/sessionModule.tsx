@@ -5,6 +5,7 @@ import { formatBytes } from '../../utils';
 import { isMobileDevice, isAppleTouchDevice } from '../../services/device';
 import { showModal, closeModal, alertModal, MODAL_W } from '../../components/modal';
 import { LiveSession } from '../liveSession';
+import { ResumedSession } from '../resumedSession';
 import { editSessionTree, placeSession, sessionTreeOf } from '../sessionTree';
 import { ImportSession } from '../importSession';
 import { probeAudioDuration, canPlayFile, type LiveSourceKind } from '../audio/sources';
@@ -15,7 +16,7 @@ import { importWarnMinutes, wholeFileDecodeBytes, IMPORT_MIN_S } from '../sessio
 import { fileStartDate } from '../fileStartDate';
 import { readRecordingStart } from '../audio/recordingDate';
 import {
-  loadSessionAudio
+  loadLatestSessionAudio, loadSessionAudio
 } from '../db';
 import { type Analysis } from '../model';
 import { appState } from '../../store';
@@ -343,8 +344,12 @@ export async function startReanalyze(ctx: AppContext, session: Analysis, audio?:
   if (recognitionBusy()) { alertModal(t('sessions.import'), t('sessions.alreadyRunning')); return; }
   importStarting.value = true;
   try {
-    const blob = audio ?? await loadSessionAudio(session.id);
-    if (!blob) return;
+    const blob = audio ?? await loadLatestSessionAudio(session.id);
+    if (!blob) {
+      // The page brings the newer one down as it opens: Drive did not answer.
+      if (await loadSessionAudio(session.id)) alertModal(t('sessions.reanalyze.title'), t('sessions.bulkReanalyze.offline'));
+      return;
+    }
     const imp = await reanalysisOf(session, blob, !!audio);
     setActiveImport(imp);
     ctx.navigate({ view: 'sessions' });
@@ -402,6 +407,23 @@ export function startLiveSession(ctx: AppContext, kind: LiveSourceKind = 'mic', 
   const folderName = folderId === null ? null : sessionTreeOf(appState.value).folders[folderId]?.name ?? null;
   live.nameTemplate = launchNameTemplate(nameTemplateSetting(appState.value), folderName);
   fileNewAnalysis(ctx, live.sessionId, folderId);
+  launchLive(live, kind);
+}
+
+/** "Resume" on a finished analysis (the user, 2026-12-29): a live recording
+ *  that goes on from it, at once — as from the click of startLiveSession.
+ *  `hasAudio`: its recording is on this device (ResumedSession). */
+export function resumeAnalysis(ctx: AppContext, analysis: Analysis, hasAudio: boolean): void {
+  if (recognitionBusy()) { alertModal(t('sessions.resume'), t('sessions.alreadyRunning')); return; }
+  if (capturing()) { alertModal(t('sessions.resume'), t('sessions.captureBusy')); return; }
+  const live = new ResumedSession(analysis, hasAudio);
+  launchLive(live, live.sourceKind, () => ctx.navigate({ view: 'sessions', sessionId: analysis.id }));
+  ctx.navigate({ view: 'sessions' });
+}
+
+/** `back`: where to go when the live screen closes at once, nothing recorded
+ *  — the library, unless said. */
+function launchLive(live: LiveSession, kind: LiveSourceKind, back: () => void = () => {}): void {
   setActiveLive(live);
   void live.start().catch((err: unknown) => {
     // Acquisition failures are handled HERE rather than through onError,
@@ -418,15 +440,18 @@ export function startLiveSession(ctx: AppContext, kind: LiveSourceKind = 'mic', 
     // in `lastError` for a screen that listens only after the failure.)
     if (kind === 'device' && (name === 'NotAllowedError' || name === 'AbortError' || name === 'NotFoundError')) {
       setActiveLive(null);
+      back();
       return;
     }
     if (err instanceof NoCapturedAudioError) {
       setActiveLive(null);
+      back();
       alertModal(t('sessions.source'), t('sessions.source.device.noAudio'));
       return;
     }
     if (err instanceof DisplayCaptureUnsupportedError) {
       setActiveLive(null);
+      back();
       alertModal(t('sessions.source'), t('sessions.source.device.unsupported'));
       return;
     }
@@ -434,6 +459,7 @@ export function startLiveSession(ctx: AppContext, kind: LiveSourceKind = 'mic', 
     // lives in a native-only module this one does not load.
     if (name === 'SystemAudioUnsupportedError') {
       setActiveLive(null);
+      back();
       alertModal(t('sessions.source'), t('sessions.source.device.unsupportedApp'));
       return;
     }

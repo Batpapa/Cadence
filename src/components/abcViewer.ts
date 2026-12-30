@@ -1,5 +1,6 @@
 import LZString from 'lz-string';
 import { mountToolsButton, ToolHint, type ToolsControl } from './viewerTools';
+import { transposeTool } from './transposeSelection';
 import { effect } from '@preact/signals';
 import { h } from 'preact';
 import { render } from 'preact';
@@ -395,11 +396,21 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   versionNav.append(prevBtn, versionLabel, nextBtn, addVersionBtn, saveBtn, deleteVersionBtn);
   versionNav.dataset.tour = 'abc-versions';
   // ── The editor's tools (2026-11-28, the user) ──
-  // A wrench right after the editor's pencil, on its face only, when the page
-  // offers tools (PreviewModalOpts.tools — viewerTools.tsx): the list, then
-  // the tool running in its place, lit, a tap stopping it. Leaving the face
-  // stops it (paintVersionNav), and so does closing the viewer.
-  const tools = opts?.tools ?? [];
+  // A wrench right after the editor's pencil, on its face only
+  // (viewerTools.tsx): the list — the page's tools (PreviewModalOpts.tools),
+  // then the editor's own — then the tool running in its place, lit, a tap
+  // stopping it. Leaving the face stops it (paintVersionNav), and so does
+  // closing the viewer.
+  const transposer = save ? transposeTool(() => textarea, () => abc.xLine(currentIndex), () => paintText()) : null;
+  // A tool of the page works on the viewer's own stave: the audio sync, whose
+  // stave stands in its place, goes when one starts (and stops it when it
+  // comes on, setAudioSync). The editor's own work on the text.
+  const tools = [
+    ...(opts?.tools ?? []).map(tool => ({
+      ...tool, start: (end: () => void) => { if (audioSyncView) setAudioSync(false); tool.start(end); },
+    })),
+    ...(transposer ? [transposer.tool] : []),
+  ];
   const toolsControl: ToolsControl = { stop: () => {}, start: () => {} };
   const toolsHolder = document.createElement('span');
   toolsHolder.className = 'flex shrink-0';
@@ -407,15 +418,12 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   toolHint.className = 'shrink-0';
   toolHint.style.display = 'none';
   if (tools.length) {
-    // A tool works on the viewer's own stave: the audio sync, whose stave
-    // stands in its place, goes when one starts (and stops it when it comes
-    // on, setAudioSync).
-    mountToolsButton(toolsHolder, tools.map(tool => ({
-      ...tool, start: (end: () => void) => { if (audioSyncView) setAudioSync(false); tool.start(end); },
-    })), toolsControl, (tool) => {
+    mountToolsButton(toolsHolder, tools, toolsControl, (tool) => {
       // its hint on the line under the row, over the score (2026-11-28, the user)
-      render(tool?.hint ? h(ToolHint, { tool, onStop: () => toolsControl.stop() }) : null, toolHint);
-      toolHint.style.display = tool?.hint ? '' : 'none';
+      const line = tool?.line ? h(tool.line, {})
+        : tool?.hint ? h(ToolHint, { tool, onStop: () => toolsControl.stop() }) : null;
+      render(line, toolHint);
+      toolHint.style.display = line ? '' : 'none';
       fitTopRow();
     });
     ctx.whenClosed(() => { toolsControl.stop(); render(null, toolsHolder); render(null, toolHint); });
@@ -1477,9 +1485,16 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   const fillBox = (value: string): void => {
     // Not rewritten when it already holds it — what a save leaves — which
     // would lose its scroll and its undo history for nothing.
-    if (textarea.value !== value) textarea.value = value;
+    const same = textarea.value === value;
+    if (!same) {
+      // The text a tool was working on is gone.
+      toolsControl.stop();
+      textarea.value = value;
+    }
     // The cursor brought up to the text first: another version drops it.
     syncBounds();
+    // Saved with a passage being transposed: it stays selected.
+    if (same && transposer?.passage()) return;
     placeCaret();
   };
   textarea.addEventListener('scroll', () => { textBackdrop.scrollTop = textarea.scrollTop; });
@@ -1541,7 +1556,8 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     const markIn = trimNote(text, sync ? sync.in : textBoundMarks.in);
     const markOut = trimNote(text, sync ? sync.out : textBoundMarks.out);
     const cuts = new Set<number>([0, text.length]);
-    for (const r of [caretNote, markIn, markOut, ...current, ...textWarnMarks]) if (r) { cuts.add(Math.min(r[0], text.length)); cuts.add(Math.min(r[1], text.length)); }
+    const picked = transposer?.passage() ?? null;
+    for (const r of [caretNote, markIn, markOut, picked, ...current, ...textWarnMarks]) if (r) { cuts.add(Math.min(r[0], text.length)); cuts.add(Math.min(r[1], text.length)); }
     const points = [...cuts].sort((a, b) => a - b);
     const parts: Node[] = [];
     for (let i = 0; i + 1 < points.length; i++) {
@@ -1552,6 +1568,7 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       if (markIn && p === markIn[0]) classes.push('abc-text-in');
       if (markOut && q === markOut[1]) classes.push('abc-text-out');
       if (textWarnMarks.some(([a, b]) => p >= a && q <= b)) classes.push('abc-text-warn');
+      if (picked && p >= picked[0] && q <= picked[1]) classes.push('abc-text-picked');
       const sounding = current.find(([a, b]) => p >= a && q <= b);
       if (sounding) {
         const mark = document.createElement('mark');
@@ -1660,7 +1677,8 @@ export function mountAbcViewer(ctx: ViewerContext): void {
       cursorAt = null;
       cursorPass = 0;
     } else {
-      const shift = (x: number | null) => (x === null ? null : shiftPosition(x, boundsBody, body));
+      const follow = transposer?.follow(boundsBody, body);
+      const shift = (x: number | null) => (x === null ? null : follow ? follow(x) : shiftPosition(x, boundsBody, body));
       bounds = { in: shift(bounds.in), out: shift(bounds.out) };
       cursorAt = shift(cursorAt);
     }
@@ -1776,8 +1794,10 @@ export function mountAbcViewer(ctx: ViewerContext): void {
   function paintVersionNav(): void {
     const editing = editsText();
     versionNav.classList.toggle('hidden', abc.count <= 1 && !editing);
-    toolsHolder.style.display = editing ? '' : 'none';
-    if (!editing) toolsControl.stop();
+    // Not under the Play-along, which has the text's place.
+    const tooled = editing && !playAlongView;
+    toolsHolder.style.display = tooled ? '' : 'none';
+    if (!tooled) toolsControl.stop();
     if (autoSave) {
       // the box only for Save after a failure
       versionNav.classList.toggle('hidden', !(editing && saveFailed));
@@ -1946,6 +1966,8 @@ export function mountAbcViewer(ctx: ViewerContext): void {
 
     textarea.addEventListener('input', () => {
       abc.type(currentIndex, textarea.value);
+      // One edit at a time: several together may be none that can be followed.
+      syncBounds();
       markDraft();
       saveBtn.disabled = !abc.pending;
       const failedBefore = saveFailed;
@@ -2765,9 +2787,10 @@ export function mountAbcViewer(ctx: ViewerContext): void {
     // A note typed is heard as a note tapped is (2026-11-28, the user: in a
     // transcription's editor and in every score's): its letter, or the octave
     // mark that moves it — the note the caret has just closed. Typed only: a
-    // paste or a deletion sounds nothing.
+    // paste or a deletion sounds nothing, nor a tool writing in the text.
     textarea.addEventListener('input', (e) => {
       const ie = e as InputEvent;
+      if (transposer?.writing()) return;
       if (ie.inputType !== 'insertText' || !ie.data || !/^[A-Ga-g',]$/.test(ie.data)) return;
       const caret = textarea.selectionStart;
       if (textarea.selectionEnd !== caret || caret < 1) return;

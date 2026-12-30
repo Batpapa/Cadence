@@ -448,6 +448,14 @@ export function companionAudio(host: CompanionAudioHost) {
     const drive = await driveModule();
     const fileId = await drive.uploadCompanionFile(host.fileName(id, mimeType), audio, interactive);
     const kept = await recordSynced(id, { fileId, mimeType, bytes: audio.size });
+    // Replaced here while it went (an analysis taken up again, 2026-12-30):
+    // sent again, the newer always the larger.
+    const now = kept ? await host.local.get(id) : undefined;
+    if (now && now.size > audio.size) {
+      markUploadWanted(id, true);
+      toReplace?.set(id, true);
+      return runUpload(id, interactive);
+    }
     markUploadWanted(id, false);
     if (kept) host.onUploaded?.(id);
     // As the deletion would have done, had the file been there. The orphans'

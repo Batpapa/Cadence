@@ -51,6 +51,27 @@ export function recorderBitrate(mime: string, channels: 1 | 2 = 1): number {
   return (mime.includes('mp4') ? 96_000 : 64_000) * channels;
 }
 
+/** How long a sample is recorded for. */
+const SAMPLE_MS = 400;
+
+/** A moment of what recording `stream` would write, kept nowhere: the kind of
+ *  file this device makes of it, for what it is to be joined to (resume.ts). */
+export async function recordedSample(stream: MediaStream, channels: 1 | 2 = 1): Promise<Blob> {
+  const mimeType = pickRecorderMime();
+  const recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: recorderBitrate(mimeType, channels) });
+  const chunks: Blob[] = [];
+  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  const stopped = new Promise<void>((resolve, reject) => {
+    recorder.onstop = () => resolve();
+    recorder.onerror = e => reject((e as { error?: Error }).error ?? new Error('MediaRecorder'));
+  });
+  recorder.start();
+  await new Promise(resolve => setTimeout(resolve, SAMPLE_MS));
+  if (recorder.state !== 'inactive') recorder.stop();
+  await stopped;
+  return new Blob(chunks, { type: recorder.mimeType || mimeType });
+}
+
 /** How long stop() waits for the recorder to say it has stopped. */
 const STOP_TIMEOUT_MS = 5000;
 

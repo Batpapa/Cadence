@@ -154,7 +154,23 @@ export class BoundAligner {
     private readonly tempoOf: (span: { start: number; end: number }) => number | null = () => null,
     /** A live recording being made (suggestBounds' lostSound). */
     private readonly lostSound = false,
+    /** Seconds at the start of the analysis that `audio` does not have (a
+     *  resumed one's lead, resume.ts). */
+    private readonly leadS = 0,
   ) {}
+
+  /** A job's bounds in `audio`, then back: a tune begun before it keeps its
+   *  start, one that is all before it both. */
+  private async suggest(blob: Blob, job: AlignJob, signal: AbortSignal, onRatio: (r: number) => void) {
+    const lead = this.leadS;
+    if (lead > 0 && job.end <= lead + 1) return null;
+    const s = await suggestBounds(
+      blob, { ...job, start: Math.max(0, job.start - lead), end: job.end - lead, quaverRate: this.tempoOf(job) ?? undefined },
+      this.duration() - lead, signal, this.pauses().flatMap(p => (p > lead || lead === 0 ? [p - lead] : [])), onRatio,
+      { worker: this.follower, key: String(blob.size) }, this.lostSound,
+    );
+    return s && { start: s.start === null || job.start < lead ? null : s.start + lead, end: s.end === null ? null : s.end + lead };
+  }
 
   offer(jobs: readonly AlignJob[]): void {
     if (this.stopped) return;
@@ -184,10 +200,10 @@ export class BoundAligner {
         const blob = await Promise.race([this.audio(), letGo]);
         if (blob === LET_GO) continue;
         const s = blob ? await Promise.race([
-          suggestBounds(blob, { ...job, quaverRate: this.tempoOf(job) ?? undefined }, this.duration(), hand.stop.signal, this.pauses(), (r) => {
+          this.suggest(blob, job, hand.stop.signal, (r) => {
             hand.ratio = r;
             if (this.current === hand) this.progress();
-          }, { worker: this.follower, key: String(blob.size) }, this.lostSound),
+          }),
           letGo,
         ]) : null;
         // Let go: no answer at all, as if never asked — its bounds stay the

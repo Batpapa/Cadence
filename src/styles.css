@@ -945,6 +945,9 @@ body > svg[style*="height: 1px"][style*="position: absolute"] {
    the same answer. A shadow, not a border: a border would move the text, and
    the layer must keep every character exactly under the box's. */
 .abc-text-start { box-shadow: -2px 0 0 0 var(--abc-cursor, #e11d48); }
+/* The passage a tool works on (transposing the selection): lit here as well,
+   a selection being drawn only while the box has the focus. */
+.abc-text-picked { background-color: rgb(var(--color-accent-ch) / 0.25); }
 /* The passage: a [ before its first note, a ] after its last, in the
    colours of the stave's flags (the user, 2026-10-15). Drawn by pseudo-
    elements taken out of the flow, so that not a character of the layer moves

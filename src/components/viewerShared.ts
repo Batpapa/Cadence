@@ -17,6 +17,9 @@ export interface ViewerTool {
   /** What to do while it runs: said on a line under the row of tools, over
    *  the score, with the way out (2026-11-28, the user). */
   hint?: string;
+  /** In the hint's place, for a tool with buttons of its own (transposing
+   *  the selection): the whole line, its way out included. */
+  line?: ComponentType;
   /** Started from the list; `end` when it is done of itself (the button
    *  then goes back to the wrench). */
   start: (end: () => void) => void;

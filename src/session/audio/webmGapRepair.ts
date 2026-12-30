@@ -52,7 +52,7 @@ const JOIN_TOLERANCE = 10 * MS;
 const END_TOLERANCE = 20 * MS;
 
 /** The repaired file is written in pages of this size (see PagedBytes). */
-const PAGE = 1 << 20;
+export const PAGE = 1 << 20;
 
 /** The repaired file as the muxer writes it: fixed pages filled in place, for
  *  it comes back to patch what it wrote (sizes, the duration, the Cues). In
@@ -62,7 +62,7 @@ const PAGE = 1 << 20;
  *  app finalizes. Here the pages hold the file once, and each is given up as
  *  soon as it is in the Blob: about the file's size at the peak (2026-12-10,
  *  the user's request). */
-class PagedBytes {
+export class PagedBytes {
   private readonly pages: (Uint8Array<ArrayBuffer> | undefined)[] = [];
   private size = 0;
 
@@ -117,7 +117,7 @@ function nextTask(): Promise<void> {
  *  on a desktop, a phone's stop minutes (incremental-decoder/calage/stop-bench,
  *  outside the repo). The same packets in the same order: packets() reads them
  *  with these very calls. */
-async function* paced(sink: EncodedPacketSink, reached?: (s: number) => void): AsyncGenerator<EncodedPacket> {
+export async function* paced(sink: EncodedPacketSink, reached?: (s: number) => void): AsyncGenerator<EncodedPacket> {
   let n = 0;
   for (let p = await sink.getFirstPacket(); p; p = await sink.getNextPacket(p)) {
     yield p;

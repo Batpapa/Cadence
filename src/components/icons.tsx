@@ -439,6 +439,18 @@ export function AlignBarIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+/** Transposing (the editor's tool): the tuning fork of the transposition,
+ *  chevrons up and down beside it (the user, 2026-12-29). */
+export function TransposeIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M1.8 2v5.5a2.5 2.5 0 0 0 5 0V2"/>
+      <path d="M4.3 10.5v3.5"/>
+      <path d="M10.2 6l2.2-2.2L14.6 6M10.2 10l2.2 2.2 2.2-2.2"/>
+    </svg>
+  );
+}
+
 export function MusicNoteIcon({ size = 12 }: { size?: number }) {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

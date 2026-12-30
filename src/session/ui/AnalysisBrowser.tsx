@@ -2,13 +2,14 @@ import type { ComponentChildren, JSX } from 'preact';
 import { t } from '../../services/i18nService';
 import { hasLibrary } from '../../services/pageMode';
 import type { AppContext } from '../../types';
-import { MicIcon, FileAudioIcon, DeviceAudioIcon, HeartIcon, UploadIcon, MoreHorizontalIcon, LibraryIcon, ResetIcon } from '../../components/icons';
+import { MicIcon, FileAudioIcon, DeviceAudioIcon, HeartIcon, UploadIcon, MoreHorizontalIcon, LibraryIcon, LinkIcon, ResetIcon } from '../../components/icons';
 import { useContextMenu, type ContextMenuEntry } from '../../components/contextMenu';
 import { isDriveConnected } from '../../services/driveService';
 import { selectionAudioEntries, useSelectionAudio, type SelectedAnalysis } from './bulkAudio';
 import { folderChipKey } from '../../components/filterChips';
 import { replaceRouteNow, routeSignal } from '../../store';
 import { showBulkReanalyze } from './bulkReanalyze';
+import { showMergeAnalyses } from './MergeAnalysesModal';
 import { IconButton } from '../../components/ui';
 import { toDateStr } from '../../utils';
 import { FolderBrowser, type FolderSource } from '../../components/folderBrowser';
@@ -35,7 +36,7 @@ import { chainsOf } from '../timelineModel';
  *  included (bulkAudio.tsx) — and, as there, only those that would do
  *  something; nothing at all, no ⋯ (the user). A component of its own, at
  *  module level, for its hooks. */
-function SelectionMore({ analyses, onReanalyze }: { analyses: SelectedAnalysis[]; onReanalyze: () => void }) {
+function SelectionMore({ analyses, onReanalyze, onMerge }: { analyses: SelectedAnalysis[]; onReanalyze: () => void; onMerge: () => void }) {
   const [audio, refreshAudio] = useSelectionAudio(analyses.map(a => a.id));
   const driveOn = isDriveConnected();
   // A recording to read, here or on a Drive this device reaches — the
@@ -44,6 +45,8 @@ function SelectionMore({ analyses, onReanalyze }: { analyses: SelectedAnalysis[]
   const entries: ContextMenuEntry[] = [
     // One after the other, in a window of its own (bulkReanalyze.tsx).
     ...(canReanalyze ? [{ label: t('sessions.menu.reanalyze'), icon: <ResetIcon size={14} />, onClick: onReanalyze }] : []),
+    // With their recordings or without: the window sees to it.
+    ...(analyses.length > 1 ? [{ label: t('sessions.menu.mergeAnalyses'), icon: <LinkIcon size={14} />, onClick: onMerge }] : []),
     ...selectionAudioEntries(analyses, audio, refreshAudio),
   ];
   const menu = useContextMenu(entries);
@@ -200,6 +203,7 @@ export function AnalysisBrowser({ ctx, sessions, query, folderId, onOpenFolder, 
         <SelectionMore
           analyses={analyses}
           onReanalyze={() => { if (analyses.length > 0) showBulkReanalyze(analyses, onSessionsChanged); }}
+          onMerge={() => showMergeAnalyses(ctx, analyses.map(a => byId.get(a.id)!), onSessionsChanged)}
         />
       </>
       );

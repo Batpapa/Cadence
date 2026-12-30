@@ -138,6 +138,12 @@ describe('parseBackupMeta, the user\'s word', () => {
     expect('pauses' in meta || 'confirmations' in meta).toBe(false);
   });
 
+  it('says which analysis it goes on from', () => {
+    const resumes = { id: 'a', at: 120.5, leadS: 30, durationS: 121, bytes: 1000 };
+    expect(parseBackupMeta({ ...base, resumes })!.resumes).toEqual(resumes);
+    expect(parseBackupMeta({ ...base, resumes: { id: 'a' } })).not.toHaveProperty('resumes');
+  });
+
   it('drops what cannot be used and keeps the rest', () => {
     const meta = parseBackupMeta({ ...base, pauses: [3, 'x'], pauseDurations: [1], confirmations: [good, { id: 'bad' }, null] })!;
     expect(meta.pauses).toBeUndefined();

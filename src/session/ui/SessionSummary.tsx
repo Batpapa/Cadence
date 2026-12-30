@@ -4,7 +4,7 @@ import { t } from '../../services/i18nService';
 import type { AppContext } from '../../types';
 import { formatBytes } from '../../utils';
 import { downloadBlob } from '../../services/fileTransfer';
-import { PlusIcon, CloudIcon, CloudUpIcon, TrashIcon, ResetIcon, UploadIcon, PlayIcon, PauseIcon, StopIcon, TranscribeIcon } from '../../components/icons';
+import { PlusIcon, CloudIcon, CloudUpIcon, TrashIcon, ResetIcon, UploadIcon, PlayIcon, PauseIcon, StopIcon, TranscribeIcon, MicIcon, DeviceAudioIcon } from '../../components/icons';
 import { downloadIcon } from '../../components/playbackIcons';
 import { IconButton, TARGET_RING } from '../../components/ui';
 import { deckPins } from '../../components/deckPins';
@@ -168,6 +168,8 @@ interface SessionSummaryProps {
   onOpenCard: (cardId: string, from?: string) => void;
   /** `audio`: a recording brought down from Drive for it, not to be stored. */
   onReanalyze: (audio?: Blob) => void;
+  /** `hasAudio`: its recording is on this device. */
+  onResume: (hasAudio: boolean) => void;
   /** One detection to arrive on, from a card's "detected in" link. Marks and
    *  scrolls to it; see `targetId` for why that is not the same as selecting. */
   annotationId?: string;
@@ -183,7 +185,7 @@ interface PlayPlace {
   targetId: string | null;
 }
 
-export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotationId }: SessionSummaryProps) {
+export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, onResume, annotationId }: SessionSummaryProps) {
   // The entry this page was drawn on: read now, at mount, because by the time
   // it is left the signal already names the next one.
   const navIdRef = useRef(navEntry.peek());
@@ -1434,6 +1436,20 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
     { destructive: false },
   );
 
+  /** Taken up again (the user, 2026-12-29): the recording goes on, as after a
+   *  pause (resumedSession.ts). Only what was recorded here, and when is known.
+   *  On its recording, which is on this device; without any, the next part's is
+   *  not kept either, and that is asked. */
+  const resumable = session.source !== 'import' && !!session.date;
+  const resume = () => {
+    if (audioUrl) { onResume(true); return; }
+    void loadSessionAudio(session.id).then(audio => {
+      if (audio?.size) onResume(true);
+      else if (synced) alertModal(t('sessions.resume'), t('sessions.resumeAnalysis.onDrive'));
+      else confirmModal(t('sessions.resume'), t('sessions.resumeAnalysis.soundless'), t('sessions.resume'), () => onResume(false), { destructive: false });
+    });
+  };
+
   const fetchForReanalysis = () => {
     const progress = signal(0);
     const abort = new AbortController();
@@ -1467,6 +1483,9 @@ export function SessionSummary({ session, ctx, onOpenCard, onReanalyze, annotati
    *  replaces the list, but not red: nothing is destroyed — red is kept for
    *  the two deletions (the UI charter, 2026-11-11). */
   const titleMenu: ContextMenuEntry[] = [
+    ...(resumable ? [{
+      label: t('sessions.resume'), icon: session.source === 'device' ? <DeviceAudioIcon size={14} /> : <MicIcon size={14} />, onClick: resume,
+    }] : []),
     { label: t('sessions.menu.export'), icon: <UploadIcon size={14} />, onClick: () => showShareSessionModal(session) },
     // Out of the audio block (the user's call): it acts on the analysis, the
     // recording is only what it reads.

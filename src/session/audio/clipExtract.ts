@@ -31,7 +31,7 @@ export const CLIP_PAD_DEFAULT_S = 3;
 
 
 /** How an audio file of a given container is labelled and written back out. */
-interface Container {
+export interface Container {
   /** Always an audio/* type, never the container's generic one: attachments are
    *  routed by mime type, and a clip labelled video/webm would open as a video. */
   mimeType: string;
@@ -39,7 +39,8 @@ interface Container {
   makeFormat: () => OutputFormat;
 }
 
-function containerOf(mb: Mediabunny, format: InputFormat): Container | null {
+/** Null for a format not written here. Exported for joinAudio.ts. */
+export function containerOf(mb: Mediabunny, format: InputFormat): Container | null {
   if (format === mb.WEBM)     return { mimeType: 'audio/webm', extension: 'webm', makeFormat: () => new mb.WebMOutputFormat() };
   if (format === mb.MATROSKA) return { mimeType: 'audio/x-matroska', extension: 'mka', makeFormat: () => new mb.MkvOutputFormat() };
   // An audio-only MP4 is what everyone calls an .m4a. A QuickTime file's

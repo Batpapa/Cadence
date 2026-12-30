@@ -31,7 +31,7 @@ vi.mock('../store', () => ({
   getContext: () => ({ user: st.state, mutate }),
 }));
 vi.mock('../services/storageService', () => ({ refreshStorageEstimate: async () => {} }));
-vi.mock('./liveBackup', () => ({ settleLiveBackup: async () => {} }));
+vi.mock('./liveBackup', () => ({ settleUploaded: async () => {} }));
 vi.mock('../services/wakeLock', () => ({ WakeLockManager: class { async start() {} stop() {} } }));
 vi.mock('./keepRecordings', () => ({ keepRecordings: { peek: () => false } }));
 vi.mock('./audio/clipExtract', () => ({ extractAudioOnly: async () => null }));

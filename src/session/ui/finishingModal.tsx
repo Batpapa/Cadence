@@ -38,6 +38,7 @@ const LABELS: Record<FinishingStepKey, string> = {
   repair: 'sessions.finishing.step.repair',
   copy: 'sessions.finishing.step.copy',
   write: 'sessions.finishing.step.write',
+  join: 'sessions.finishing.step.join',
   drive: 'sessions.finishing.step.drive',
   save: 'sessions.finishing.step.save',
 };
