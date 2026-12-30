@@ -41,7 +41,8 @@ Nothing in it is specific to one musical style.
 Since 2026-12-08 Cadence hears with the **unified decoder** (`src/unified/`): one incremental
 decoder built from these pieces, one parameter set (`src/unified/recipe.ts`), FolkFriend-free.
 It reads the sound one way for every use: nothing past the frame, every running statistic since
-the start. A live recording and the same audio imported as a file give the same notes, whatever
+the start (but the tuning, which follows the last minute, and the level music is told from silence
+by, which goes down when the music does). A live recording and the same audio imported as a file give the same notes, whatever
 the chunks they come in.
 
 `src/recognition.ts` turns a 10-second window's notes into the index search's query (FolkFriend's

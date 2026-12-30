@@ -1,5 +1,5 @@
 // The unified decoder: ONE analysis of the sound, ONE reading of it (recipe.ts: nothing read past
-// the frame, every statistic since the start but the tuning), the same for every use — Play-along,
+// the frame, every statistic since the start but the tuning and a part of the level), the same for every use — Play-along,
 // live BPM, live recognition, imports, card recordings, sync, bounds, transcription (09-12-2026,
 // « une seule lecture, avance 0, partout »). What it hands out:
 //   notes          as known now (settled, then the provisional path to the last known frame) or as
@@ -43,7 +43,8 @@ export interface UnifiedConfig {
   /** Settled notes kept for takeSettled() (default true). False when nobody takes them: kept, they
    *  would pile up for as long as the stream goes on (hours live). */
   settled?: boolean;
-  /** The music hold of the level (recipe.ts MUSIC_HOLD; default true; false: research and tests). */
+  /** The music hold of the level and the level that follows the music (recipe.ts MUSIC_HOLD,
+   *  LEVEL_FOLLOW; default true; false: neither, research and tests). */
   musicHold?: boolean;
   /** Finalised notes kept for notes(from) readers, seconds behind the settled point (default 30). */
   keepSeconds?: number;

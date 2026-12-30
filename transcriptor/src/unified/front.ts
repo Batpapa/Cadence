@@ -5,9 +5,10 @@
 //
 // It is decoder.ts' prepare() + decode()'s per-frame part, every recording-wide statistic made
 // causal (the research front, incremental-decoder/onelane/lib/front.mjs frontOf in its look-ahead-0
-// regime with its tuningTau at TUNING_FOLLOW_S, outside the repo, of which this is a port that
-// gives bit-identical numbers): nothing is
-// read past the frame, every statistic over what has been heard since the start but the tuning —
+// regime with its tuningTau at TUNING_FOLLOW_S, its level at LEVEL_FOLLOW — softvoice/ —, outside
+// the repo, of which this is a port that gives bit-identical numbers): nothing is
+// read past the frame, every statistic over what has been heard since the start but the
+// tuning and a part of the level —
 //   tuning                circular mean of the peaks, the older ones fading (over ~60 s: it follows
 //                         the sound, recipe.ts TUNING_FOLLOW_S)
 //   salience floor        99th percentile of the peaks' magnitudes since the start, -50 dB
@@ -17,7 +18,8 @@
 //   voicing level         95th percentile of the short window's sqrt energy since the start, seeded by
 //                         the level prior, held at least at the prior and at the frames' own 95th
 //                         percentile + 30 dB until music is detected (recipe.ts MUSIC_HOLD: a silent
-//                         opening is not heard against itself)
+//                         opening is not heard against itself), and going down with the music when it
+//                         grows quieter (recipe.ts LEVEL_FOLLOW)
 //   our class view        the short window's autocorrelation (MIDI 48-95), its 10 s median removed
 //                         in full (the drone), folded to 12 classes, the 5 strongest kept
 // Each statistic is computed as soon as the frames it reads are in; the stream's end is known only
@@ -26,7 +28,7 @@
 import { DEFAULTS, ANALYSIS_DEFAULTS } from '../decoder.ts';
 import { pitchChange } from '../onsets.ts';
 import type { PeaksChunk } from '../spectrum.ts';
-import { RATE, SHORT_SIZE, HOP, LONG_SIZE, LONG_HOP, MUSIC_HOLD, TUNING_FOLLOW_S, type FrontConfig } from './recipe.ts';
+import { RATE, SHORT_SIZE, HOP, LONG_SIZE, LONG_HOP, LEVEL_FOLLOW, MUSIC_HOLD, TUNING_FOLLOW_S, type FrontConfig } from './recipe.ts';
 import { FrameRows, RunningQuantile, RunningMean, LocalMedian, SustainRemover, f32, f64, type Scalars } from './stats.ts';
 
 /** Salience range (MIDI) and the notes in it, as salience.ts' defaults. */
@@ -47,6 +49,8 @@ const norm12 = Math.log(1 + 12 * scoreFloor), restScore = Math.log(1 / 12);
 const floorScale = Math.pow(10, -o.peakFloorDb! / 20);
 /** The music hold (recipe.ts MUSIC_HOLD): the cue's notes in the autocorrelation row, the factor over the background. */
 const CUE_LO = VIEW_LOW - ACF_LOW, CUE_N = VIEW_N, holdOverBg = Math.pow(10, MUSIC_HOLD.overBg / 20);
+/** The level that follows the sound (recipe.ts LEVEL_FOLLOW): its frames, the most it goes down (a factor). */
+const FOLLOW_N = Math.round((LEVEL_FOLLOW.seconds * RATE) / HOP), followDown = Math.pow(10, -LEVEL_FOLLOW.maxDown / 20);
 const sustainSpanL = Math.round((o.sustainSpan! * HOP) / LONG_HOP), sustainStrideL = Math.max(1, Math.round((100 * HOP) / LONG_HOP));
 const pcLag = Math.max(1, Math.round((4 * HOP) / LONG_HOP)), pcSpan = Math.round((40 * HOP) / LONG_HOP);
 
@@ -140,6 +144,11 @@ export class StreamFront {
   private readonly susView: SustainRemover | null;
   private readonly rqLevel = new RunningQuantile();
   private lvUpto = 0;
+  /** The level that follows the sound: the last FOLLOW_N frames where the detector's rule holds (a
+   *  ring, and how many ever entered) and their quantile. */
+  private readonly recent = new Float64Array(FOLLOW_N);
+  private nRecent = 0;
+  private readonly rqRecent = new RunningQuantile();
   /** The music hold: the last W frames' pitched flags (a ring), their count, the first frame where
    *  music is detected. */
   private readonly pitched = new Uint8Array(MUSIC_HOLD.W);
@@ -430,7 +439,7 @@ export class StreamFront {
     if (t > 0) { br.cands.push({ t, odf: v, flux: br.fluxN.data[br.fluxN.at(t)]! }); this.tap?.cand?.(t); }
   }
   /** The voicing level at t: the 95th percentile of vx since the start, with the seed's K virtual
-   *  frames lying just before frame 0. */
+   *  frames lying just before frame 0; lower where the music has grown quieter (LEVEL_FOLLOW). */
   private levelAt(t: number, n: number): void {
     const rq = this.rqLevel;
     // (only the frames heard as music enter, the opening's all: the music hold's gate)
@@ -444,12 +453,22 @@ export class StreamFront {
       if (K > 0) lv = Math.max(lv, this.cfg.seedS);
       if (rq.count) lv = Math.max(lv, rq.q(levelPct) * holdOverBg);
     }
+    // the music grown quieter (a phone put in a pocket): the level goes down with it, for the frames
+    // where the detector's rule holds only (a noisy room is judged against the level since the start)
+    if (this.rqRecent.count > LEVEL_FOLLOW.minFrames && this.isMusic(t)) lv = Math.min(lv, Math.max(lv * followDown, this.rqRecent.q(levelPct)));
     this.level.push(); this.level.data[this.level.at(t)] = lv;
   }
-  /** Short frame u into the level's quantile, when it is heard as music. */
+  /** Short frame u into the level's quantiles, when it is heard as music (since the start; and over
+   *  the last seconds, from the music's onset on). */
   private levelFrame(u: number): void {
     if (!(this.heard.data[this.heard.at(u)]! > 0)) return;
-    this.rqLevel.add(this.vx.data[this.vx.at(u)]!);
+    const v = this.vx.data[this.vx.at(u)]!;
+    this.rqLevel.add(v);
+    if (!this.cfg.hold || u < this.musicAt) return;
+    const i = this.nRecent++ % FOLLOW_N;
+    if (this.nRecent > FOLLOW_N) this.rqRecent.remove(this.recent[i]!);
+    this.recent[i] = v;
+    this.rqRecent.add(v);
   }
   /** Frame t's scores appended to the prefix sums (decode()'s emission, with the view). */
   private emit(t: number): void {

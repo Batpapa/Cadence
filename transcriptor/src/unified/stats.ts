@@ -101,6 +101,12 @@ export class RunningQuantile {
     for (let i = this.binOf(v) + 1; i <= this.nb; i += i & -i) this.tree[i]!++;
     this.n++;
   }
+  /** Takes back a value added before. */
+  remove(v: number): void {
+    if (!(v > 0)) { this.zeros--; this.n--; return; }
+    for (let i = this.binOf(v) + 1; i <= this.nb; i += i & -i) this.tree[i]!--;
+    this.n--;
+  }
   /** The first bin whose count with the bins before it, plus `extra`, exceeds `need` (nb: none). */
   private firstOver(need: number, extra: number): number {
     const t = this.tree, nb = this.nb;

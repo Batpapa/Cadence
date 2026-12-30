@@ -158,6 +158,44 @@ describe('a silent opening', () => {
   });
 });
 
+describe('music that grows quieter', () => {
+  it('is still heard 30 dB lower (a phone put in a pocket), and the silence after it stays silent', { timeout: 120_000 }, () => {
+    // the synthetic session's reel, its jig three times 30 dB lower over the same noise floor, then 60 s of that floor
+    const s = synthSignal(), reel = s.subarray(3 * RATE, 22.2 * RATE), jig = s.subarray(27 * RATE, 50 * RATE);
+    const g = Math.pow(10, -30 / 20), quiet = reel.length, silence = quiet + 3 * jig.length, x = new Float32Array(silence + 60 * RATE);
+    x.set(reel, 0);
+    for (let i = quiet; i < x.length; i++) x[i] = s[i % (3 * RATE)]! + (i < silence ? jig[(i - quiet) % jig.length]! * g : 0);
+    const between = (ns: UnifiedNote[], a: number, b: number) => ns.filter(n => n.onset >= a / RATE + 0.3 && n.onset < b / RATE).length;
+    const now = decodeFile(x, RATE, { opinion: false }).notes, old = decodeFile(x, RATE, { opinion: false, musicHold: false }).notes;
+    // (the level comes down once the last 10 s of music are the quiet ones: the last two jigs whole)
+    const from = quiet + jig.length;
+    expect(between(now, from, silence)).toBeGreaterThan(240);
+    expect(between(old, from, silence)).toBeLessThan(40);
+    expect(between(now, silence, x.length)).toBeLessThan(40);
+  });
+
+  it('does not let a noisy room be written after it: only pitched sound is read at the lowered level', { timeout: 120_000 }, () => {
+    // the reel, 15 s of the jig 25 dB lower, then 30 s of a room with no music (pink noise, -50 dB rms)
+    const s = synthSignal(), reel = s.subarray(3 * RATE, 22.2 * RATE), jig = s.subarray(27 * RATE, 42 * RATE), room = new Float32Array(30 * RATE);
+    let seed = 7, a = 0, b = 0, c = 0, e = 0;
+    for (let i = 0; i < room.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      const w = (seed >>> 0) / 4294967296 - 0.5;
+      a = 0.99765 * a + w * 0.099046; b = 0.963 * b + w * 0.2965164; c = 0.57 * c + w * 1.0526913;
+      room[i] = a + b + c + w * 0.1848; e += room[i]! ** 2;
+    }
+    const g = Math.pow(10, -25 / 20), k = Math.pow(10, -50 / 20) / Math.sqrt(e / room.length), from = reel.length + jig.length;
+    const x = new Float32Array(from + room.length);
+    x.set(reel, 0);
+    for (let i = 0; i < jig.length; i++) x[reel.length + i] = jig[i]! * g;
+    for (let i = 0; i < room.length; i++) x[from + i] = room[i]! * k;
+    const notes = decodeFile(x, RATE, { opinion: false }).notes;
+    expect(notes.filter(n => n.onset >= reel.length / RATE && n.onset < from / RATE).length).toBeGreaterThan(60);
+    // (10 or so, as before any quiet music; with the lowered level read at every frame, over 200)
+    expect(notes.filter(n => n.onset >= from / RATE + 0.3).length).toBeLessThan(25);
+  });
+});
+
 describe('settled notes nobody takes', () => {
   it('are not kept with `settled: false`, and the readings as known now are unchanged', { timeout: 120_000 }, () => {
     const pcm = synthSignal().subarray(0, 30 * RATE);

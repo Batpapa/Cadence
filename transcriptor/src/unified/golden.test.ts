@@ -6,7 +6,7 @@ import { TempoTracker, TEMPO_OPTIONS } from '../../../src/session/liveTempo.ts';
 import { synthSignal } from './test/synthSignal.ts';
 import { createUnifiedDecoder, decodeFile, syncRoll, type UnifiedDecoder, type UnifiedNote } from './stream.ts';
 import { StreamFront } from './front.ts';
-import { RATE, FOLLOW_HOP, VIEW_WEIGHT, OPINION, LEVEL_PRIOR, MUSIC_HOLD, TUNING_FOLLOW_S } from './recipe.ts';
+import { RATE, FOLLOW_HOP, VIEW_WEIGHT, OPINION, LEVEL_PRIOR, LEVEL_FOLLOW, MUSIC_HOLD, TUNING_FOLLOW_S } from './recipe.ts';
 
 // The unified decoder against the research decoder it was ported from (the golden references made
 // by incremental-decoder/onelane/golden1.mjs, outside the repo, on the one reading — look-ahead 0,
@@ -18,7 +18,10 @@ import { RATE, FOLLOW_HOP, VIEW_WEIGHT, OPINION, LEVEL_PRIOR, MUSIC_HOLD, TUNING
 // the notes, F5 rows and BPM feed of the one reading are the same references as before, unchanged.
 // 23-12-2026: the tuning that follows the sound, recipe.ts TUNING_FOLLOW_S — references made again
 // by onelane/golden2.mjs: the notes, the notes at each read, the BPM feed and the sync roll of
-// both signals unchanged, only the frame scores and the F5 rows moved.)
+// both signals unchanged, only the frame scores and the F5 rows moved.
+// 30-12-2026: the level that goes down with the music, recipe.ts LEVEL_FOLLOW — references made
+// again by softvoice/golden3.mjs: the notes, the BPM feed and the sync roll unchanged; in
+// synth-60s, levels (by ~0.6 dB from 37 to 50 s), frame scores and F5 rows moved.)
 
 interface GoldenNotes { notes: number[][]; opinionNotes: number[][] }
 interface GoldenFront { frames: number; seedDb: number | null; candidates: number[]; Etotal: number[]; Ptotal: number[]; odfSum: number; vxSum: number; levelEvery100: number[] }
@@ -84,7 +87,7 @@ for (const [name, make] of [['golden-signal', goldenSignal], ['synth-60s', synth
 
     it('rebuilds the reference samples and recipe', () => {
       expect([pcm.length, hashF32(pcm)]).toEqual([G.samples, G.pcmHash]);
-      expect(G.recipe.RECIPE).toEqual({ view: 'acf', viewWeight: VIEW_WEIGHT, opinion: { ...OPINION }, levelPrior: { ...LEVEL_PRIOR }, musicHold: { ...MUSIC_HOLD }, tuningFollowS: TUNING_FOLLOW_S });
+      expect(G.recipe.RECIPE).toEqual({ view: 'acf', viewWeight: VIEW_WEIGHT, opinion: { ...OPINION }, levelPrior: { ...LEVEL_PRIOR }, musicHold: { ...MUSIC_HOLD }, tuningFollowS: TUNING_FOLLOW_S, levelFollow: { ...LEVEL_FOLLOW } });
     });
 
     it('Play-along: notes, F5 rows', { timeout: 120_000 }, () => {

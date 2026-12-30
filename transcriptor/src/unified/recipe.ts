@@ -7,7 +7,8 @@
 //
 // The reading: nothing read past the frame, every statistic since the start (the user's words: a
 // human decodes a note given the past and a short future) — but the tuning, which follows the sound
-// over ~60 s (TUNING_FOLLOW_S, 23-12-2026). A note's start and pitch are final
+// over ~60 s (TUNING_FOLLOW_S, 23-12-2026), and the voicing level, which goes down with it
+// (LEVEL_FOLLOW, 30-12-2026). A note's start and pitch are final
 // ~0.16 s after it starts, its end ~0.15 s after it ends (the decision of a candidate boundary waits
 // for its radius; the programme commits as soon as its paths agree). Measured against the files'
 // reading it replaced (60 s of past, 2 s ahead), within the noise on every judge (onelane, 09-12):
@@ -43,20 +44,45 @@ export const LEVEL_PRIOR = { K: 50, fallbackDb: 24, below: 12, overFloor: 30 } a
  *  row (MIDI 48..95) peaks over theta x its mean, a ratio that no microphone gain changes (a quiet
  *  capture is detected as soon as a loud one: 0.1 s after its first note on every corpus; never
  *  on room, phone, fan or handling noise; a steady tone in range is heard as music, and the level
- *  is then the recipe's, as before). From the onset on the level is the recipe's exactly: every
- *  frame since the start, the opening included, so that a quiet capture after a silence keeps every note — but
- *  for the gate (09-12-2026): after the onset only the frames where the detector's rule holds enter
- *  the level, so that a short sound followed by a long silence (a note tried, then the wait before
- *  playing) does not let the silence outnumber it (0.4 s of music then 60 s of silence: 18 junk
- *  notes, the whole-recording decoder's 19, instead of 540). On the pub sessions it moved 325 of
- *  498 934 notes, 85 % of them in the talk between tunes, and no judge. Since the start (no
- *  window): a silence of any length after the music stays silent, and the level costs a histogram;
- *  measured against the last 60 s under rising pub talk, 3-5 % fewer junk notes, the music's alike. */
+ *  is then the recipe's, as before). From the onset on the level is the recipe's: every frame since
+ *  the start, the opening included, so that a quiet capture after a silence keeps every note — but
+ *  for LEVEL_FOLLOW below and for the gate (09-12-2026): after the onset only the frames where the
+ *  detector's rule holds enter the level, so that a short sound followed by a long silence (a note
+ *  tried, then the wait before playing) does not let the silence outnumber it (0.4 s of music then
+ *  60 s of silence: 18 junk notes, the whole-recording decoder's 19, instead of 540). On the pub
+ *  sessions it moved 325 of 498 934 notes, 85 % of them in the talk between tunes, and no judge.
+ *  Since the start (no window): a silence of any length after the music stays silent, and the level
+ *  costs a histogram; measured against the last 60 s under rising pub talk, 3-5 % fewer junk notes,
+ *  the music's alike. */
 export const MUSIC_HOLD = { theta: 5, W: 40, m: 20, overBg: 30, gate: true } as const;
 
+/** The voicing level goes down with the music (30-12-2026, incremental-decoder/softvoice/ and
+ *  soft-music/, outside the repo). A level read since the start never came down: music that grew
+ *  20 dB quieter in the middle of a recording (a phone put in a pocket or a bag) was heard as
+ *  silence to its end. At a frame where MUSIC_HOLD's rule holds, the level is therefore at most the
+ *  same quantile over the last `seconds` of such frames (once more than minFrames of them are in),
+ *  never more than maxDown dB under the level since the start. Every other frame is judged against
+ *  the level since the start: with the lowered level everywhere, 10 s of quiet music, even in
+ *  scattered snatches, let a noisy room be written as notes (500 a minute instead of 19) until loud
+ *  music returned. The first ~0.1 s of a much quieter note after a silence is still judged at the loud
+ *  level (the rule needs m pitched frames): keeping the lowered level 0.3-1 s after the rule gained
+ *  0-3 points of notes there for 20-40 % more notes in quiet talk, not kept. A quiet beginning is also
+ *  heard sooner than the level prior alone allows.
+ *  Measured on real sessions made quieter half way: tunes covered at -20 / -30 / -40 dB 81 / 0 / 0 %
+ *  -> 98 / 96 / 94 %, with a low-pass (500, 1000 Hz) or a high-pass (800 Hz) on top 0-32 -> 84-97 %;
+ *  a real phone put away, 73 -> 96 %. Unchanged: the 18 annotated sessions' recognition (691 / 703,
+ *  8 FP, the same tunes), transcription (119 flute recordings, 170 extracts, the user's solos),
+ *  Play-along, BPM, bounds, sync, cello, silences; no false tune in 27 minutes of real pub talk made
+ *  10-30 dB quieter than the music before it. Quiet talk does give more notes (3 % more between the
+ *  sessions' tunes): it is pitched too.
+ *  Rejected: every pitched frame voiced whatever its level (the flute's notes f 75.0 -> 68.2, its
+ *  extra notes doubled: the tails of the notes became notes); maxDown 40 (thousands of junk notes in
+ *  a faint noise after quiet music); 20 and 30 s do as 10, more slowly. */
+export const LEVEL_FOLLOW = { seconds: 10, maxDown: 20, minFrames: 200 } as const;
+
 /** The running tuning's memory (s): each long frame, the sums of the peaks heard so far are
- *  multiplied by exp(-hop / this), so that the tuning FOLLOWS the sound (23-12-2026) — the one
- *  recording-wide statistic not over everything since the start. The notes are picked partly
+ *  multiplied by exp(-hop / this), so that the tuning FOLLOWS the sound (23-12-2026) — with the
+ *  level (LEVEL_FOLLOW), the one statistic not over everything since the start. The notes are picked partly
  *  against the tuning (the salience, 56 %) and partly against A = 440 itself (the autocorrelation
  *  and the view): a mean since the start lagged half a drift behind (a flute warming up over a
  *  session, a band tuned off A = 440 after another), and once the sound was a quarter tone off,
@@ -88,7 +114,7 @@ export const F5 = { temp: 0.3, w: 0.5, latAdj: 0.5 } as const;
 export const BPM_FEED = { lag: 8, gap: 1 } as const;
 
 /** How the front reads (recipe.ts' reading: nothing past the frame, every statistic since the start
- *  but the tuning). */
+ *  but the tuning and LEVEL_FOLLOW's part of the level). */
 export interface FrontConfig {
   /** Weight of our autocorrelation view in the main reading (0: not computed). */
   viewWeight: number;
@@ -97,7 +123,7 @@ export interface FrontConfig {
   /** The level prior: K virtual frames at S (linear, the voicing level's unit); K 0: none. */
   seedS: number;
   seedK: number;
-  /** The music hold of the level (MUSIC_HOLD). */
+  /** The music hold of the level (MUSIC_HOLD), and the level that follows the music (LEVEL_FOLLOW). */
   hold: boolean;
 }
 
@@ -111,7 +137,8 @@ export function seedDb(h: LevelHistory = {}): number {
   return Math.min(h.M, Math.max(h.M - LEVEL_PRIOR.below, F + LEVEL_PRIOR.overFloor));
 }
 
-/** The front of the one reading. `hold` false: without the music hold (research and tests). */
+/** The front of the one reading. `hold` false: without the music hold nor LEVEL_FOLLOW, which reads
+ *  the same detector (research and tests). */
 export function frontConfig(level: LevelHistory = {}, opinion = true, hold = true): FrontConfig {
   return { viewWeight: VIEW_WEIGHT, opinion, seedS: Math.pow(10, seedDb(level) / 20), seedK: LEVEL_PRIOR.K, hold };
 }
